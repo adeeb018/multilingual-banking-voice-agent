@@ -2,11 +2,9 @@
 
 from app.schemas import AgentResponseEvent, UserTranscriptEvent
 from app.nlu import nlu_service
+from app.handlers.intent_handlers import handle_route
+from app.router.intent_router import route_intent
 from app.state.conversation_state import ConversationState
-
-_CLARIFICATION_RESPONSE = (
-    "Could you please clarify how I can help you with your banking request?"
-)
 
 
 def create_initial_greeting(
@@ -27,23 +25,11 @@ async def process_turn(
     event: UserTranscriptEvent,
     state: ConversationState,
 ) -> AgentResponseEvent:
-    """Classify a turn with NLU, update context, and return a placeholder reply."""
+    """Classify a turn, route deterministically, and invoke a safe placeholder handler."""
     result = await nlu_service.analyze(
         transcript=event.transcript,
         detected_language=event.detected_language,
         state=state,
     )
-    state.current_language = result.language
-    state.current_intent = result.intent.value
-    state.entities = result.entities.model_dump(mode="json", exclude_none=True)
-    state.current_step = "awaiting_intent_routing"
-
-    return AgentResponseEvent(
-        event="agent_response",
-        call_session_id=event.call_session_id,
-        turn_id=event.turn_id,
-        spoken_response=_CLARIFICATION_RESPONSE,
-        response_language="en",
-        decision="clarify",
-        response_type="clarification",
-    )
+    decision = route_intent(result, state)
+    return handle_route(decision, event, result, state)

@@ -50,10 +50,10 @@ def test_non_greeting_returns_clarification(monkeypatch: pytest.MonkeyPatch) -> 
 
     assert response.event == "agent_response"
     assert response.spoken_response == (
-        "Could you please clarify how I can help you with your banking request?"
+        "Personal account information is not connected yet. No account data was accessed."
     )
-    assert response.decision == "clarify"
-    assert response.response_type == "clarification"
+    assert response.decision == "personal_banking_query"
+    assert response.response_type == "personal_banking_query"
     assert state.current_step == "awaiting_intent_routing"
     assert state.current_language == "en"
     assert state.current_intent == "PERSONAL_BANKING_QUERY"
@@ -84,5 +84,6 @@ def test_greeting_transcript_does_not_trigger_initial_greeting(
     )
 
     assert response.event == "agent_response"
-    assert response.decision != "greeting"
-    assert response.response_type != "greeting"
+    assert response.decision == "greeting"
+    assert response.response_type == "greeting"
+    assert response.spoken_response == "Hello! How can I help you today?"

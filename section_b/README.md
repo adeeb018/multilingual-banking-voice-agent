@@ -1,10 +1,11 @@
 # Section B: Conversation Backend
 
 A small FastAPI service that accepts transcript events from Section A, keeps
-per-call conversation state in memory, classifies each transcript with Gemini
-NLU, and sends response events back over a WebSocket. NLU is not an intent
-router: this stage still does not implement banking operations, authentication,
-RAG, Redis, or workflow execution.
+per-call conversation state in memory, classifies each transcript with an
+alternative Gemini/OpenRouter NLU provider, routes the result deterministically,
+and sends response events back over a WebSocket. Routing and handlers are
+placeholders only: banking operations, authentication, RAG, and workflow
+execution remain out of scope.
 
 ## Modules
 
@@ -21,8 +22,15 @@ RAG, Redis, or workflow execution.
 - `app/state/manager.py` keeps independent state snapshots in memory, limits
   history to six exchanges, and sanitizes retained text.
 - `app/handlers/conversation.py` sends the initial greeting and implements
-  asynchronous `process_turn(event, state)`. It runs NLU and updates state, then
-  returns a fixed English clarification; no intent router or operation exists.
+  asynchronous `process_turn(event, state)`. It runs NLU, passes the result and
+  state to the deterministic router, then calls the matching local handler.
+- `app/router/intent_router.py` is a pure routing layer with the priority:
+  human transfer, explicit cancellation, pending confirmation, active workflow,
+  confidence threshold, and new intent. It never authorizes or executes actions.
+- `app/handlers/intent_handlers.py` contains minimal response/state placeholders.
+  The card-blocking placeholder collects only card type/last-four context;
+  confirmations are handled in that active workflow. Local cancellation clears
+  Section B state only and does not claim to cancel a Section C prepared action.
 - `app/nlu/schemas.py` defines controlled intent, sentiment, and confirmation
   enums plus typed banking entities and the `NLUResult` output schema.
 - `app/nlu/prompts.py` contains Gemini instructions for English, Malayalam,
@@ -43,6 +51,11 @@ RAG, Redis, or workflow execution.
   copy behavior, bounded history, and redaction.
 - `tests/test_conversation.py` covers clarification and state updates with NLU
   mocked.
+- `tests/test_intent_router.py` and `tests/test_intent_handlers.py` cover route
+  priority, workflow continuation/switch prompts, confirmation, cancellation,
+  and non-operative response behavior.
+- `tests/test_conversation_routing.py` covers the async NLU-to-router-to-handler
+  flow and state updates without additional model calls.
 - `tests/test_nlu.py` covers classification schemas, multilingual samples,
   contextual card selection, confirmation signals, missing entities,
   sanitization, invalid output, and controlled Gemini errors using mocks.
@@ -103,10 +116,11 @@ existing cleanup path.
 
 On connect, the API creates a fresh state for the call and sends the initial
 greeting without calling Gemini. For each valid transcript it retrieves that
-call's state, calls asynchronous NLU processing, persists the updated state
-and sanitized history, then sends the existing clarification response. Session
-ownership prevents duplicate call IDs from overwriting or deleting another
-connection's state. Disconnect cleanup remains in `finally`.
+call's state, calls asynchronous NLU processing, routes the result using current
+workflow context, invokes a local placeholder handler, and persists the updated
+state and sanitized history before sending its response. Session ownership
+prevents duplicate call IDs from overwriting or deleting another connection's
+state. Disconnect cleanup remains in `finally`.
 
 State is process-local and in-memory only. It is lost on restart and is not
 shared among multiple server worker processes. History retention is limited to
