@@ -6,6 +6,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
 from app.handlers.conversation import create_initial_greeting, process_turn
+from app.nlu.errors import NLUServiceError
 from app.schemas import UserTranscriptEvent
 from app.state import state_manager
 
@@ -75,7 +76,18 @@ async def call_websocket(websocket: WebSocket, call_session_id: str) -> None:
                 )
                 continue
 
-            response = process_turn(event, state)
+            try:
+                response = await process_turn(event, state)
+            except NLUServiceError as exc:
+                await websocket.send_json(
+                    {
+                        "event": "error",
+                        "code": exc.code,
+                        "detail": str(exc),
+                    }
+                )
+                continue
+
             if not state_manager.record_exchange(
                 state,
                 turn_id=event.turn_id,

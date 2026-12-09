@@ -1,0 +1,320 @@
+"""Offline tests for schema validation, safe context, and Gemini failures."""
+
+import asyncio
+import json
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from app.nlu.errors import (
+    NLUConfigurationError,
+    NLUInvalidOutputError,
+    NLUNetworkError,
+    NLURateLimitError,
+    NLUTimeoutError,
+)
+from app.nlu.gemini_client import GeminiClient
+from app.nlu.schemas import (
+    ConfirmationSignal,
+    Intent,
+    NLUEntities,
+    NLUInput,
+    NLUResult,
+    Sentiment,
+)
+from app.nlu.service import NLUService
+from app.state.conversation_state import ConversationState
+
+
+def make_result(
+    intent: Intent,
+    *,
+    language: str = "en",
+    entities: NLUEntities | None = None,
+    confirmation: ConfirmationSignal = ConfirmationSignal.NOT_APPLICABLE,
+) -> dict[str, Any]:
+    return NLUResult(
+        intent=intent,
+        entities=entities or NLUEntities(),
+        language=language,
+        sentiment=Sentiment.NEUTRAL,
+        confidence=0.93,
+        confirmation_signal=confirmation,
+    ).model_dump(mode="json")
+
+
+class FakeGemini:
+    def __init__(self, response: Any) -> None:
+        self.response = response
+        self.last_input: NLUInput | None = None
+
+    async def generate_json(self, nlu_input: NLUInput) -> Any:
+        self.last_input = nlu_input
+        if isinstance(self.response, Exception):
+            raise self.response
+        return self.response
+
+
+@pytest.mark.parametrize(
+    ("transcript", "detected_language", "result"),
+    [
+        ("Hello, how are you?", "en", make_result(Intent.GREETING)),
+        (
+            "I want to block my debit card",
+            "en",
+            make_result(
+                Intent.BLOCK_CARD,
+                entities=NLUEntities(card_type="DEBIT"),
+            ),
+        ),
+        (
+            "What is my account balance?",
+            "en",
+            make_result(Intent.PERSONAL_BANKING_QUERY),
+        ),
+        ("എന്റെ ബാലൻസ് എത്രയാണ്?", "ml", make_result(Intent.PERSONAL_BANKING_QUERY, language="ml")),
+        ("Mera balance check karna hai", "hi-en", make_result(Intent.PERSONAL_BANKING_QUERY, language="hi-en")),
+    ],
+)
+def test_common_multilingual_classifications(
+    transcript: str,
+    detected_language: str,
+    result: dict[str, Any],
+) -> None:
+    service = NLUService(FakeGemini(json.dumps(result)))
+
+    nlu_result = asyncio.run(
+        service.analyze(
+            transcript,
+            detected_language,
+            ConversationState(call_session_id="call-1"),
+        )
+    )
+
+    assert nlu_result.intent.value == result["intent"]
+    assert nlu_result.language == result["language"]
+
+
+def test_context_dependent_card_selection_extracts_last_four() -> None:
+    fake = FakeGemini(
+        json.dumps(
+            make_result(
+                Intent.BLOCK_CARD,
+                entities=NLUEntities(card_type="DEBIT", card_last4="4821"),
+            )
+        )
+    )
+    service = NLUService(fake)
+    state = ConversationState(
+        call_session_id="call-1",
+        current_step="selecting_card",
+        current_intent="BLOCK_CARD",
+        conversation_history=[
+            {
+                "turn_id": "t1",
+                "customer_transcript": "I want to block my debit card",
+                "agent_response": "Which debit card?",
+                "language": "en",
+            }
+        ],
+    )
+
+    result = asyncio.run(service.analyze("The one ending in 4821", "en", state))
+
+    assert result.intent == Intent.BLOCK_CARD
+    assert result.entities.card_last4 == "4821"
+    assert fake.last_input is not None
+    assert fake.last_input.workflow_context.current_intent == "BLOCK_CARD"
+    assert fake.last_input.workflow_context.current_step == "selecting_card"
+    assert fake.last_input.conversation_history[0]["turn_id"] == "t1"
+
+
+def test_yes_and_no_are_signals_not_authorization() -> None:
+    for signal in (ConfirmationSignal.YES, ConfirmationSignal.NO):
+        service = NLUService(
+            FakeGemini(json.dumps(make_result(Intent.CONFIRMATION, confirmation=signal)))
+        )
+        result = asyncio.run(
+            service.analyze(
+                "Yes" if signal == ConfirmationSignal.YES else "No",
+                "en",
+                ConversationState(
+                    call_session_id="call-1",
+                    current_step="confirmation",
+                    current_intent="BLOCK_CARD",
+                    pending_action={"action": "block_card"},
+                ),
+            )
+        )
+        assert result.intent == Intent.CONFIRMATION
+        assert result.confirmation_signal == signal
+
+
+def test_unknown_intent_and_missing_entities_are_valid() -> None:
+    service = NLUService(FakeGemini(json.dumps(make_result(Intent.UNKNOWN))))
+
+    result = asyncio.run(
+        service.analyze(
+            "That thing from before",
+            "en",
+            ConversationState(call_session_id="call-1"),
+        )
+    )
+
+    assert result.intent == Intent.UNKNOWN
+    assert result.entities.card_type is None
+    assert result.entities.account_type is None
+    assert result.entities.amount is None
+    assert result.entities.currency is None
+    assert result.confirmation_signal == ConfirmationSignal.NOT_APPLICABLE
+
+
+def test_nlu_input_redacts_secrets_and_full_card_numbers_but_keeps_last_four() -> None:
+    fake = FakeGemini(json.dumps(make_result(Intent.BLOCK_CARD)))
+    service = NLUService(fake)
+    state = ConversationState(
+        call_session_id="call-1",
+        conversation_history=[
+            {
+                "turn_id": "t1",
+                "customer_transcript": "My OTP is 123456 and card 4111 1111 1111 1111",
+                "agent_response": "",
+                "language": "en",
+            }
+        ],
+    )
+
+    asyncio.run(
+        service.analyze(
+            "My CVV is 123, OTP code is 5678, 9876 is my PIN; "
+            "use card ending in 4821, full number 4111111111111111, "
+            "API key: abcdefghijklmnop, Google key AIza123456789012345678901234567890123",
+            "en",
+            state,
+        )
+    )
+
+    assert fake.last_input is not None
+    assert "123" not in fake.last_input.transcript
+    assert "5678" not in fake.last_input.transcript
+    assert "9876" not in fake.last_input.transcript
+    assert "4111111111111111" not in fake.last_input.transcript
+    assert "abcdefghijklmnop" not in fake.last_input.transcript
+    assert "AIza123456789012345678901234567890123" not in fake.last_input.transcript
+    assert "4821" in fake.last_input.transcript
+    safe_history = fake.last_input.conversation_history[0]["customer_transcript"]
+    assert "123456" not in safe_history
+    assert "4111 1111 1111 1111" not in safe_history
+
+
+def test_invalid_model_output_raises_controlled_error() -> None:
+    service = NLUService(FakeGemini('{"intent":"NOT_AN_INTENT"}'))
+
+    with pytest.raises(NLUInvalidOutputError):
+        asyncio.run(
+            service.analyze(
+                "Hello",
+                "en",
+                ConversationState(call_session_id="call-1"),
+            )
+        )
+
+
+def test_incomplete_model_output_raises_controlled_error() -> None:
+    service = NLUService(FakeGemini('{"intent":"GREETING"}'))
+
+    with pytest.raises(NLUInvalidOutputError):
+        asyncio.run(
+            service.analyze(
+                "Hello",
+                "en",
+                ConversationState(call_session_id="call-1"),
+            )
+        )
+
+
+def test_nlu_result_rejects_out_of_range_confidence() -> None:
+    with pytest.raises(ValidationError):
+        NLUResult.model_validate(
+            {
+                "intent": "GREETING",
+                "entities": {},
+                "language": "en",
+                "sentiment": "POSITIVE",
+                "confidence": 1.5,
+                "confirmation_signal": "NOT_APPLICABLE",
+            }
+        )
+
+
+def test_no_api_key_is_a_controlled_configuration_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    client = GeminiClient(api_key="")
+
+    with pytest.raises(NLUConfigurationError):
+        asyncio.run(
+            client.generate_json(
+                NLUInput(
+                    transcript="Hello",
+                    detected_language="en",
+                    workflow_context={"current_step": "awaiting_transcript"},
+                )
+            )
+        )
+
+
+class FakeModels:
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+        self.calls: list[dict[str, Any]] = []
+
+    async def generate_content(self, **kwargs: Any) -> Any:
+        self.calls.append(kwargs)
+        raise self.error
+
+
+class RateLimitError(Exception):
+    status_code = 429
+
+
+class AuthenticationError(Exception):
+    status_code = 401
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_error"),
+    [
+        (TimeoutError("late"), NLUTimeoutError),
+        (RateLimitError("quota exceeded"), NLURateLimitError),
+        (ConnectionError("offline"), NLUNetworkError),
+        (AuthenticationError("invalid API key: test-key"), NLUNetworkError),
+    ],
+)
+def test_gemini_timeout_and_api_errors_are_controlled(
+    error: Exception,
+    expected_error: type[Exception],
+) -> None:
+    models = FakeModels(error)
+    client = GeminiClient(
+        api_key="test-key",
+        sdk_client=SimpleNamespace(
+            aio=SimpleNamespace(models=models),
+        ),
+    )
+    nlu_input = NLUInput(
+        transcript="Hello",
+        detected_language="en",
+        workflow_context={"current_step": "awaiting_transcript"},
+    )
+
+    with pytest.raises(expected_error) as caught:
+        asyncio.run(client.generate_json(nlu_input))
+    assert "test-key" not in str(caught.value)
+
+    if models.calls:
+        config = models.calls[0]["config"]
+        assert config.response_schema is NLUResult
+        assert config.response_mime_type == "application/json"
+        assert config.http_options.timeout > 0

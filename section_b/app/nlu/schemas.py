@@ -1,0 +1,92 @@
+"""Typed input and structured output contracts for NLU."""
+
+from enum import StrEnum
+from typing import Annotated
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class Intent(StrEnum):
+    GREETING = "GREETING"
+    KB_QUERY = "KB_QUERY"
+    PERSONAL_BANKING_QUERY = "PERSONAL_BANKING_QUERY"
+    BLOCK_CARD = "BLOCK_CARD"
+    OTHER_BANKING_ACTION = "OTHER_BANKING_ACTION"
+    CONFIRMATION = "CONFIRMATION"
+    CANCELLATION = "CANCELLATION"
+    HUMAN_TRANSFER = "HUMAN_TRANSFER"
+    UNKNOWN = "UNKNOWN"
+
+
+class Sentiment(StrEnum):
+    POSITIVE = "POSITIVE"
+    NEUTRAL = "NEUTRAL"
+    NEGATIVE = "NEGATIVE"
+
+
+class ConfirmationSignal(StrEnum):
+    YES = "YES"
+    NO = "NO"
+    UNCLEAR = "UNCLEAR"
+    NOT_APPLICABLE = "NOT_APPLICABLE"
+
+
+class CardType(StrEnum):
+    DEBIT = "DEBIT"
+    CREDIT = "CREDIT"
+    PREPAID = "PREPAID"
+    UNKNOWN = "UNKNOWN"
+
+
+class AccountType(StrEnum):
+    SAVINGS = "SAVINGS"
+    CURRENT = "CURRENT"
+    CHECKING = "CHECKING"
+    CREDIT_CARD = "CREDIT_CARD"
+    OTHER = "OTHER"
+
+
+class NLUEntities(BaseModel):
+    """Banking-related values explicitly present or inferable from context."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    card_type: CardType | None = None
+    card_last4: Annotated[str, Field(pattern=r"^\d{4}$")] | None = None
+    account_type: AccountType | None = None
+    amount: Annotated[float, Field(gt=0)] | None = None
+    currency: Annotated[str, Field(min_length=3, max_length=3)] | None = None
+
+
+class NLUResult(BaseModel):
+    """Validated classification and entities for one customer transcript."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    intent: Intent
+    entities: NLUEntities = Field(default_factory=NLUEntities)
+    language: Annotated[str, Field(min_length=1)]
+    sentiment: Sentiment
+    confidence: Annotated[float, Field(ge=0.0, le=1.0)]
+    confirmation_signal: ConfirmationSignal
+
+
+class NLUWorkflowContext(BaseModel):
+    """Non-sensitive workflow context supplied to contextual classification."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    current_step: str
+    current_intent: str | None = None
+    confirmation_pending: bool = False
+
+
+class NLUInput(BaseModel):
+    """Safe subset of a turn and recent context sent to the model."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    transcript: str
+    detected_language: str
+    conversation_history: list[dict[str, str]] = Field(default_factory=list)
+    workflow_context: NLUWorkflowContext

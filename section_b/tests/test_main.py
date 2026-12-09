@@ -6,9 +6,36 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from app.main import app
+from app.nlu import nlu_service
+from app.nlu.errors import NLUTimeoutError
+from app.nlu.schemas import (
+    ConfirmationSignal,
+    Intent,
+    NLUResult,
+    Sentiment,
+)
 from app.state import state_manager
+from app.state.conversation_state import ConversationState
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def mock_nlu_for_websocket_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_analyze(
+        transcript: str,
+        detected_language: str,
+        state: ConversationState,
+    ) -> NLUResult:
+        return NLUResult(
+            intent=Intent.UNKNOWN,
+            language=detected_language,
+            sentiment=Sentiment.NEUTRAL,
+            confidence=0.5,
+            confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
+        )
+
+    monkeypatch.setattr(nlu_service, "analyze", fake_analyze)
 
 
 def test_health_endpoint_returns_ok() -> None:
@@ -221,6 +248,45 @@ def test_mismatched_call_id_returns_error() -> None:
 
     assert response["event"] == "error"
     assert response["detail"] == "call_session_id does not match the WebSocket path."
+
+
+def test_nlu_failure_returns_error_without_recording_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    call_id = "call-nlu-timeout"
+
+    async def timeout_nlu(
+        transcript: str,
+        detected_language: str,
+        state: ConversationState,
+    ) -> NLUResult:
+        raise NLUTimeoutError("Gemini request timed out.")
+
+    monkeypatch.setattr(nlu_service, "analyze", timeout_nlu)
+    with client.websocket_connect(f"/ws/call/{call_id}") as websocket:
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "event": "user_transcript",
+                "call_session_id": call_id,
+                "turn_id": "turn-timeout",
+                "transcript": "Yes",
+                "stt_confidence": 0.97,
+                "detected_language": "en",
+                "barge_in": False,
+            }
+        )
+        response = websocket.receive_json()
+        state = state_manager.get_state(call_id)
+        assert state is not None
+        assert state.conversation_history == []
+
+    assert response == {
+        "event": "error",
+        "code": "timeout",
+        "detail": "Gemini request timed out.",
+    }
+    assert state_manager.get_state(call_id) is None
 
 
 def test_missing_session_state_returns_error() -> None:

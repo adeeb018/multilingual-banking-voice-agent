@@ -1,6 +1,7 @@
 """Deterministic conversation logic, independent of the API transport."""
 
 from app.schemas import AgentResponseEvent, UserTranscriptEvent
+from app.nlu import nlu_service
 from app.state.conversation_state import ConversationState
 
 _CLARIFICATION_RESPONSE = (
@@ -22,13 +23,20 @@ def create_initial_greeting(
     )
 
 
-def process_turn(
+async def process_turn(
     event: UserTranscriptEvent,
     state: ConversationState,
 ) -> AgentResponseEvent:
-    """Update per-call context and return the current deterministic clarification."""
-    state.current_language = event.detected_language
-    state.current_step = "clarification"
+    """Classify a turn with NLU, update context, and return a placeholder reply."""
+    result = await nlu_service.analyze(
+        transcript=event.transcript,
+        detected_language=event.detected_language,
+        state=state,
+    )
+    state.current_language = result.language
+    state.current_intent = result.intent.value
+    state.entities = result.entities.model_dump(mode="json", exclude_none=True)
+    state.current_step = "awaiting_intent_routing"
 
     return AgentResponseEvent(
         event="agent_response",

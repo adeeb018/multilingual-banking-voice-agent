@@ -1,7 +1,18 @@
 
 """Tests for normal conversation processing."""
 
+import asyncio
+
+import pytest
+
 from app.handlers.conversation import process_turn
+from app.nlu import nlu_service
+from app.nlu.schemas import (
+    ConfirmationSignal,
+    Intent,
+    NLUResult,
+    Sentiment,
+)
 from app.schemas import UserTranscriptEvent
 from app.state.conversation_state import ConversationState
 
@@ -18,9 +29,24 @@ def make_event(transcript: str) -> UserTranscriptEvent:
     )
 
 
-def test_non_greeting_returns_clarification() -> None:
+def test_non_greeting_returns_clarification(monkeypatch: pytest.MonkeyPatch) -> None:
     state = ConversationState(call_session_id="call-123")
-    response = process_turn(make_event("What is my balance?"), state)
+
+    async def fake_analyze(
+        transcript: str,
+        detected_language: str,
+        state: ConversationState,
+    ) -> NLUResult:
+        return NLUResult(
+            intent=Intent.PERSONAL_BANKING_QUERY,
+            language=detected_language,
+            sentiment=Sentiment.NEUTRAL,
+            confidence=0.95,
+            confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
+        )
+
+    monkeypatch.setattr(nlu_service, "analyze", fake_analyze)
+    response = asyncio.run(process_turn(make_event("What is my balance?"), state))
 
     assert response.event == "agent_response"
     assert response.spoken_response == (
@@ -28,14 +54,33 @@ def test_non_greeting_returns_clarification() -> None:
     )
     assert response.decision == "clarify"
     assert response.response_type == "clarification"
-    assert state.current_step == "clarification"
+    assert state.current_step == "awaiting_intent_routing"
     assert state.current_language == "en"
+    assert state.current_intent == "PERSONAL_BANKING_QUERY"
 
 
-def test_greeting_transcript_does_not_trigger_initial_greeting() -> None:
-    response = process_turn(
-        make_event("Hello"),
-        ConversationState(call_session_id="call-123"),
+def test_greeting_transcript_does_not_trigger_initial_greeting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_analyze(
+        transcript: str,
+        detected_language: str,
+        state: ConversationState,
+    ) -> NLUResult:
+        return NLUResult(
+            intent=Intent.GREETING,
+            language=detected_language,
+            sentiment=Sentiment.POSITIVE,
+            confidence=0.99,
+            confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
+        )
+
+    monkeypatch.setattr(nlu_service, "analyze", fake_analyze)
+    response = asyncio.run(
+        process_turn(
+            make_event("Hello"),
+            ConversationState(call_session_id="call-123"),
+        )
     )
 
     assert response.event == "agent_response"
