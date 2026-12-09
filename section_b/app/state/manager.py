@@ -48,28 +48,66 @@ class StateManager:
 
     def __init__(self) -> None:
         self._states: dict[str, ConversationState] = {}
+        self._owners: dict[str, object] = {}
 
-    def create_state(self, call_session_id: str) -> ConversationState:
-        """Create or replace state for a newly established call session."""
+    def create_state(
+        self,
+        call_session_id: str,
+        *,
+        owner_token: object | None = None,
+    ) -> ConversationState | None:
+        """Create state unless the call ID is already active; never replace it."""
+        if call_session_id in self._states:
+            return None
+
         state = ConversationState(call_session_id=call_session_id)
         self._states[call_session_id] = _copy_and_sanitize_state(state)
+        self._owners[call_session_id] = owner_token if owner_token is not None else object()
         return state.model_copy(deep=True)
 
-    def get_state(self, call_session_id: str) -> ConversationState | None:
-        """Return an independent copy of state, or None if absent."""
+    def get_state(
+        self,
+        call_session_id: str,
+        *,
+        owner_token: object | None = None,
+    ) -> ConversationState | None:
+        """Return a state copy if present and, when provided, owned by caller."""
+        if not self._owns(call_session_id, owner_token):
+            return None
         state = self._states.get(call_session_id)
         return state.model_copy(deep=True) if state is not None else None
 
-    def update_state(self, state: ConversationState) -> bool:
-        """Replace existing state with a sanitized, bounded deep copy."""
-        if state.call_session_id not in self._states:
+    def update_state(
+        self,
+        state: ConversationState,
+        *,
+        owner_token: object | None = None,
+    ) -> bool:
+        """Update existing state if present and, when provided, owned by caller."""
+        if not self._owns(state.call_session_id, owner_token):
             return False
         self._states[state.call_session_id] = _copy_and_sanitize_state(state)
         return True
 
-    def delete_state(self, call_session_id: str) -> bool:
-        """Delete one call's state; return whether a state existed."""
-        return self._states.pop(call_session_id, None) is not None
+    def delete_state(
+        self,
+        call_session_id: str,
+        *,
+        owner_token: object | None = None,
+    ) -> bool:
+        """Delete state if present and, when provided, owned by caller."""
+        if not self._owns(call_session_id, owner_token):
+            return False
+        existed = self._states.pop(call_session_id, None) is not None
+        if existed:
+            self._owners.pop(call_session_id, None)
+        return existed
+
+    def _owns(self, call_session_id: str, owner_token: object | None) -> bool:
+        """Check session existence and optional connection ownership."""
+        if call_session_id not in self._states:
+            return False
+        return owner_token is None or self._owners.get(call_session_id) is owner_token
 
     def record_exchange(
         self,
@@ -79,9 +117,10 @@ class StateManager:
         customer_transcript: str,
         agent_response: str,
         language: str,
+        owner_token: object | None = None,
     ) -> bool:
         """Append a sanitized exchange and retain only the most recent turns."""
-        if state.call_session_id not in self._states:
+        if not self._owns(state.call_session_id, owner_token):
             return False
 
         exchange: dict[str, str] = {
@@ -91,7 +130,7 @@ class StateManager:
             "language": language,
         }
         state.conversation_history.append(exchange)
-        return self.update_state(state)
+        return self.update_state(state, owner_token=owner_token)
 
 
 state_manager = StateManager()

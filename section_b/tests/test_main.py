@@ -3,6 +3,7 @@
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from app.main import app
 from app.state import state_manager
@@ -92,10 +93,88 @@ def test_disconnect_does_not_remove_another_sessions_state() -> None:
             assert state_manager.get_state(first_call) is not None
             assert state_manager.get_state(second_call) is not None
 
+            second_websocket.send_json(
+                {
+                    "event": "user_transcript",
+                    "call_session_id": second_call,
+                    "turn_id": "second-turn",
+                    "transcript": "Second session",
+                    "stt_confidence": 0.9,
+                    "detected_language": "es",
+                    "barge_in": False,
+                }
+            )
+            second_websocket.receive_json()
+            second_state = state_manager.get_state(second_call)
+            assert second_state is not None
+            assert len(second_state.conversation_history) == 1
+            assert second_state.conversation_history[0]["turn_id"] == "second-turn"
+
         assert state_manager.get_state(first_call) is not None
         assert state_manager.get_state(second_call) is None
 
+        first_websocket.send_json(
+            {
+                "event": "user_transcript",
+                "call_session_id": first_call,
+                "turn_id": "first-turn",
+                "transcript": "First session",
+                "stt_confidence": 0.9,
+                "detected_language": "en",
+                "barge_in": False,
+            }
+        )
+        first_websocket.receive_json()
+        first_state = state_manager.get_state(first_call)
+        assert first_state is not None
+        assert len(first_state.conversation_history) == 1
+        assert first_state.conversation_history[0]["turn_id"] == "first-turn"
+
     assert state_manager.get_state(first_call) is None
+
+
+def test_duplicate_connection_is_rejected_without_affecting_original_state() -> None:
+    call_id = "call-duplicate-connection"
+    with client.websocket_connect(f"/ws/call/{call_id}") as original:
+        original.receive_json()
+        original_state = state_manager.get_state(call_id)
+        assert original_state is not None
+        original_state.current_language = "fr"
+        assert state_manager.update_state(original_state)
+
+        # A second live connection with the same ID is accepted only far enough
+        # to receive a clear rejection, then closed with policy code 1008.
+        with client.websocket_connect(f"/ws/call/{call_id}") as duplicate:
+            rejection = duplicate.receive_json()
+            assert rejection["event"] == "error"
+            assert rejection["detail"] == (
+                "An active connection already exists for this call_session_id."
+            )
+            with pytest.raises(WebSocketDisconnect):
+                duplicate.receive_json()
+
+        state_after_rejection = state_manager.get_state(call_id)
+        assert state_after_rejection is not None
+        assert state_after_rejection.current_language == "fr"
+        assert state_after_rejection.conversation_history == []
+
+        # The original connection remains usable after duplicate rejection.
+        original.send_json(
+            {
+                "event": "user_transcript",
+                "call_session_id": call_id,
+                "turn_id": "original-turn",
+                "transcript": "Please help",
+                "stt_confidence": 0.97,
+                "detected_language": "en",
+                "barge_in": False,
+            }
+        )
+        response = original.receive_json()
+        assert response["turn_id"] == "original-turn"
+        assert state_manager.get_state(call_id) is not None
+
+    assert state_manager.get_state(call_id) is None
 
 
 def test_invalid_transcript_event_returns_error_and_connection_continues() -> None:

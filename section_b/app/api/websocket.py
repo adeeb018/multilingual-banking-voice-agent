@@ -1,5 +1,7 @@
 """WebSocket transport for Section A call events."""
 
+from uuid import uuid4
+
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
@@ -13,9 +15,24 @@ router = APIRouter()
 @router.websocket("/ws/call/{call_session_id}")
 async def call_websocket(websocket: WebSocket, call_session_id: str) -> None:
     """Manage one call's state for the lifetime of its WebSocket connection."""
+    owner_token = uuid4().hex
+    owns_state = False
     try:
         await websocket.accept()
-        state_manager.create_state(call_session_id)
+        state = state_manager.create_state(
+            call_session_id,
+            owner_token=owner_token,
+        )
+        if state is None:
+            await websocket.send_json(
+                {
+                    "event": "error",
+                    "detail": "An active connection already exists for this call_session_id.",
+                }
+            )
+            await websocket.close(code=1008, reason="Duplicate active call session")
+            return
+        owns_state = True
 
         # New call: send greeting immediately
         greeting = create_initial_greeting(call_session_id)
@@ -45,7 +62,10 @@ async def call_websocket(websocket: WebSocket, call_session_id: str) -> None:
                 )
                 continue
 
-            state = state_manager.get_state(call_session_id)
+            state = state_manager.get_state(
+                call_session_id,
+                owner_token=owner_token,
+            )
             if state is None:
                 await websocket.send_json(
                     {
@@ -62,6 +82,7 @@ async def call_websocket(websocket: WebSocket, call_session_id: str) -> None:
                 customer_transcript=event.transcript,
                 agent_response=response.spoken_response,
                 language=state.current_language,
+                owner_token=owner_token,
             ):
                 await websocket.send_json(
                     {
@@ -75,4 +96,8 @@ async def call_websocket(websocket: WebSocket, call_session_id: str) -> None:
     except WebSocketDisconnect:
         pass
     finally:
-        state_manager.delete_state(call_session_id)
+        if owns_state:
+            state_manager.delete_state(
+                call_session_id,
+                owner_token=owner_token,
+            )
