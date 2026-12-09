@@ -27,8 +27,12 @@ RAG, Redis, or workflow execution.
   enums plus typed banking entities and the `NLUResult` output schema.
 - `app/nlu/prompts.py` contains Gemini instructions for English, Malayalam,
   Hindi, and Hinglish understanding, context use, and safe entity extraction.
-- `app/nlu/gemini_client.py` wraps Google's official async `google-genai` SDK,
-  structured JSON output, model selection, and request timeouts.
+- `app/nlu/provider.py` defines the provider-independent async `generate_json()`
+  interface; `provider_factory.py` selects Gemini or OpenRouter from settings.
+- `app/nlu/gemini_client.py` wraps Google's official async `google-genai` SDK.
+- `app/nlu/openrouter_client.py` wraps the official `openai` SDK's
+  `AsyncOpenAI` client pointed at OpenRouter, requesting strict JSON Schema
+  output and requiring providers to support the requested parameters.
 - `app/nlu/service.py` builds sanitized per-turn context, calls Gemini, and
   validates its output. API failures do not produce fabricated NLU results.
 - `app/nlu/errors.py` defines controlled configuration, timeout, rate-limit,
@@ -43,25 +47,35 @@ RAG, Redis, or workflow execution.
   contextual card selection, confirmation signals, missing entities,
   sanitization, invalid output, and controlled Gemini errors using mocks.
 - `tests/test_gemini_integration.py` contains a separate opt-in live API test.
+- `tests/test_openrouter_client.py` and `tests/test_provider_factory.py` mock
+  OpenRouter requests and check provider selection; the separate
+  `tests/test_openrouter_integration.py` is opt-in.
 - `requirements.txt` lists runtime/test dependencies; `pytest.ini` configures
   test discovery and the integration-test marker.
 
-## Gemini configuration and NLU contract
+## Provider configuration and NLU contract
 
-Set these environment variables for live use:
+Select the NLU provider with `NLU_PROVIDER=gemini` or
+`NLU_PROVIDER=openrouter`. Gemini remains the default. Configure credentials
+and model/timeouts for the selected provider:
 
-- `GEMINI_API_KEY` is required. Do not commit or log this secret.
-- `GEMINI_MODEL` optionally overrides the model; the default is
-  `gemini-3.8-flash`.
-- `GEMINI_TIMEOUT_SECONDS` optionally sets the positive request timeout in
-  seconds; it defaults to `20`.
+- Gemini: `GEMINI_API_KEY`, `GEMINI_MODEL` (default `gemini-3.8-flash`), and
+  `GEMINI_TIMEOUT_SECONDS` (default `20`).
+- OpenRouter: `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` (default
+  `openrouter/free`), and `OPENROUTER_TIMEOUT_SECONDS` (default `20`).
+
+Both API keys use Pydantic `SecretStr`, are never logged, and must be kept out
+of source control. OpenRouter uses `https://openrouter.ai/api/v1` through the
+official OpenAI `AsyncOpenAI` SDK. Its request includes `NLUResult`'s generated
+JSON Schema and provider routing with `require_parameters=true`, so routing
+requires support for the requested structured-output parameters.
 
 For local development, copy `section_b/.env.example` to `section_b/.env` and
-replace the placeholder API key. The actual `.env` is ignored by Git. Settings
-are centrally loaded by `app/settings.py`; the API key is held as Pydantic
-`SecretStr` and is revealed only when passed to the SDK client. Tests can
-override settings directly or supply a fake SDK client without accessing or
-printing a real key.
+replace only the provider key you intend to use. The actual `.env` is ignored
+by Git. Settings are centrally loaded by `app/settings.py`; each API key is
+held as Pydantic `SecretStr` and is revealed only when passed to its SDK client.
+Tests can override settings directly or supply a fake SDK client without
+accessing or printing a real key.
 
 `NLUResult` contains a controlled `intent`, structured optional entities
 (`card_type`, `card_last4`, `account_type`, `amount`, `currency`), `language`,
@@ -79,8 +93,8 @@ last four digits. Labeled API secrets and Google API key formats are redacted as
 well. A clearly stated card suffix can remain available for card-selection
 context.
 
-Missing keys, timeouts, rate limits, API/network errors, and malformed or
-schema-invalid output become controlled NLU errors. The WebSocket sends an
+Missing provider keys, timeouts, rate limits, API/network errors, and malformed
+or schema-invalid output become controlled NLU errors. The WebSocket sends an
 error event and does not record an invented response or interpret an API
 failure as confirmation. Unexpected errors still propagate through the
 existing cleanup path.
@@ -115,7 +129,7 @@ The health endpoint is at `http://127.0.0.1:8000/health`. Connect to
 
 ## Run tests
 
-The regular suite uses mocked Gemini responses and does not require an API key
+The regular suite uses mocked provider responses and does not require API keys
 or network access:
 
 ```bash
@@ -127,4 +141,11 @@ To opt into the separate live API test, configure `GEMINI_API_KEY` and set
 
 ```bash
 python3 -m pytest -c section_b/pytest.ini -m gemini_integration
+```
+
+For the separate live OpenRouter test, set `OPENROUTER_API_KEY` and
+`RUN_OPENROUTER_INTEGRATION=1`, then run:
+
+```bash
+python3 -m pytest -c section_b/pytest.ini -m openrouter_integration
 ```

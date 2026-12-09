@@ -2,12 +2,12 @@
 
 import json
 import re
-from typing import Any
 
 from pydantic import ValidationError
 
 from app.nlu.errors import NLUInvalidOutputError
-from app.nlu.gemini_client import GeminiClient
+from app.nlu.provider import NLUProvider
+from app.nlu.provider_factory import create_nlu_provider
 from app.nlu.schemas import NLUInput, NLUResult, NLUWorkflowContext
 from app.state.conversation_state import ConversationState
 
@@ -62,9 +62,9 @@ def _sanitize_for_model(text: str) -> str:
 class NLUService:
     """Asynchronous NLU facade; failures are explicit and never fabricated."""
 
-    def __init__(self, gemini_client: Any | None = None) -> None:
-        self._gemini_client = (
-            gemini_client if gemini_client is not None else GeminiClient()
+    def __init__(self, provider_client: NLUProvider | None = None) -> None:
+        self._provider_client = (
+            provider_client if provider_client is not None else create_nlu_provider()
         )
 
     async def analyze(
@@ -86,19 +86,19 @@ class NLUService:
         )
 
         try:
-            raw_result = await self._gemini_client.generate_json(nlu_input)
+            raw_result = await self._provider_client.generate_json(nlu_input)
             if isinstance(raw_result, NLUResult):
                 return raw_result
             if isinstance(raw_result, dict):
                 return NLUResult.model_validate(raw_result)
             if not isinstance(raw_result, str) or not raw_result.strip():
-                raise NLUInvalidOutputError("Gemini returned empty NLU output.")
+                raise NLUInvalidOutputError("NLU provider returned empty output.")
             return NLUResult.model_validate_json(raw_result)
         except NLUInvalidOutputError:
             raise
         except (ValidationError, json.JSONDecodeError, TypeError, ValueError) as exc:
             raise NLUInvalidOutputError(
-                "Gemini returned output that does not match the NLU schema."
+                "NLU provider output does not match the NLU schema."
             ) from exc
 
     @staticmethod

@@ -27,7 +27,11 @@ def test_settings_load_values_from_dotenv_file(tmp_path: Path) -> None:
     env_file.write_text(
         "GEMINI_API_KEY=dotenv-test-key\n"
         "GEMINI_MODEL=dotenv-model\n"
-        "GEMINI_TIMEOUT_SECONDS=12.5\n",
+        "GEMINI_TIMEOUT_SECONDS=12.5\n"
+        "NLU_PROVIDER=openrouter\n"
+        "OPENROUTER_API_KEY=openrouter-test-key\n"
+        "OPENROUTER_MODEL=test/free-model\n"
+        "OPENROUTER_TIMEOUT_SECONDS=7.5\n",
         encoding="utf-8",
     )
 
@@ -44,6 +48,11 @@ def test_settings_load_values_from_dotenv_file(tmp_path: Path) -> None:
     assert config.gemini_api_key.get_secret_value() == "dotenv-test-key"
     assert config.gemini_model == "dotenv-model"
     assert config.gemini_timeout_seconds == 12.5
+    assert config.nlu_provider == "openrouter"
+    assert config.openrouter_api_key is not None
+    assert config.openrouter_api_key.get_secret_value() == "openrouter-test-key"
+    assert config.openrouter_model == "test/free-model"
+    assert config.openrouter_timeout_seconds == 7.5
     assert "dotenv-test-key" not in repr(config)
 
 
@@ -91,6 +100,10 @@ def test_settings_defaults_and_client_configuration_overrides(
     assert config.gemini_api_key is None
     assert config.gemini_model == "gemini-3.8-flash"
     assert config.gemini_timeout_seconds == 20.0
+    assert config.nlu_provider == "gemini"
+    assert config.openrouter_api_key is None
+    assert config.openrouter_model == "openrouter/free"
+    assert config.openrouter_timeout_seconds == 20.0
     assert client._api_key == "injected-key"
     assert client.model == "injected-model"
     assert client.timeout_seconds == 4.5

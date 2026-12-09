@@ -3,7 +3,7 @@
 from enum import StrEnum
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class Intent(StrEnum):
@@ -54,9 +54,15 @@ class NLUEntities(BaseModel):
     card_type: CardType | None = None
     card_last4: Annotated[str, Field(pattern=r"^\d{4}$")] | None = None
     account_type: AccountType | None = None
-    amount: Annotated[float, Field(gt=0)] | None = None
+    amount: float | None = None
     currency: Annotated[str, Field(min_length=3, max_length=3)] | None = None
 
+    @field_validator("amount")
+    @classmethod
+    def validate_positive_amount(cls, value: float | None) -> float | None:
+        if value is not None and value <= 0:
+            raise ValueError("Amount must be greater than zero.")
+        return value
 
 class NLUResult(BaseModel):
     """Validated classification and entities for one customer transcript."""
