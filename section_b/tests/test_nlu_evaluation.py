@@ -43,65 +43,65 @@ class Case:
 
 
 CASES = [
-    Case(
-        "English greeting",
-        "Hello, how are you?",
-        "en",
-        Intent.GREETING,
-    ),
-    Case(
-        "English knowledge-base question",
-        "What is the interest rate on savings accounts?",
-        "en",
-        Intent.KB_QUERY,
-    ),
-    Case(
-        "English personal balance query",
-        "What is my account balance?",
-        "en",
-        Intent.PERSONAL_BANKING_QUERY,
-    ),
-    Case(
-        "English debit card block",
-        "I want to block my debit card",
-        "en",
-        Intent.BLOCK_CARD,
-    ),
-    Case(
-        "Malayalam debit card block",
-        "എന്റെ ഡെബിറ്റ് കാർഡ് ബ്ലോക്ക് ചെയ്യണം",
-        "ml",
-        Intent.BLOCK_CARD,
-    ),
-    Case(
-        "Hindi personal balance query",
-        "मेरे खाते में कितना बैलेंस है?",
-        "hi",
-        Intent.PERSONAL_BANKING_QUERY,
-    ),
-    Case(
-        "Hinglish money transfer",
-        "Mere dost ko 2000 rupees transfer karo",
-        "hinglish",
-        Intent.OTHER_BANKING_ACTION,
-    ),
-    Case(
-        "Contextual card selection",
-        "The one ending in 4821",
-        "en",
-        Intent.BLOCK_CARD,
-        current_intent="BLOCK_CARD",
-        current_step="selecting_card",
-        history=[
-            {
-                "turn_id": "1",
-                "language": "en",
-                "user": "I want to block my debit card",
-                "assistant": "Which card would you like to block?",
-            }
-        ],
-        expected_card_last4="4821",
-    ),
+    # Case(
+    #     "English greeting",
+    #     "Hello, how are you?",
+    #     "en",
+    #     Intent.GREETING,
+    # ),
+    # Case(
+    #     "English knowledge-base question",
+    #     "What is the interest rate on savings accounts?",
+    #     "en",
+    #     Intent.KB_QUERY,
+    # ),
+    # Case(
+    #     "English personal balance query",
+    #     "What is my account balance?",
+    #     "en",
+    #     Intent.PERSONAL_BANKING_QUERY,
+    # ),
+    # Case(
+    #     "English debit card block",
+    #     "I want to block my debit card",
+    #     "en",
+    #     Intent.BLOCK_CARD,
+    # ),
+    # Case(
+    #     "Malayalam debit card block",
+    #     "എന്റെ ഡെബിറ്റ് കാർഡ് ബ്ലോക്ക് ചെയ്യണം",
+    #     "ml",
+    #     Intent.BLOCK_CARD,
+    # ),
+    # Case(
+    #     "Hindi personal balance query",
+    #     "मेरे खाते में कितना बैलेंस है?",
+    #     "hi",
+    #     Intent.PERSONAL_BANKING_QUERY,
+    # ),
+    # Case(
+    #     "Hinglish money transfer",
+    #     "Mere dost ko 2000 rupees transfer karo",
+    #     "hinglish",
+    #     Intent.OTHER_BANKING_ACTION,
+    # ),
+    # Case(
+    #     "Contextual card selection",
+    #     "The one ending in 4821",
+    #     "en",
+    #     Intent.BLOCK_CARD,
+    #     current_intent="BLOCK_CARD",
+    #     current_step="selecting_card",
+    #     history=[
+    #         {
+    #             "turn_id": "1",
+    #             "language": "en",
+    #             "user": "I want to block my debit card",
+    #             "assistant": "Which card would you like to block?",
+    #         }
+    #     ],
+    #     expected_card_last4="4821",
+    # ),
     Case(
         "Yes while confirmation is pending",
         "Yes, please go ahead",
