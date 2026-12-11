@@ -1,0 +1,14 @@
+{
+  "greeting": "Hello! Welcome to AU Bank. How can I help you today?",
+  "clarification": "Sorry, I didn't quite understand. Could you please tell me how I can help?",
+  "ask_card_last_four": "Which card do you mean? Please share only its last four digits, never the full card number or CVV.",
+  "ask_confirmation": "Would you like me to continue with {action}?",
+  "action_success": "Your request has been completed successfully.",
+  "action_failure": "I couldn't complete your request just now. Please try again or contact our support team.",
+  "kb_unavailable": "I can't access that banking information right now. Please try again later.",
+  "personal_data_unavailable": "I can't access your personal account information right now.",
+  "workflow_unavailable": "That service isn't available right now. No changes have been made to your account.",
+  "human_transfer": "I'll connect you with a customer support representative.",
+  "unknown_intent": "I'm not sure what you'd like help with. Could you explain it another way?",
+  "security_warning": "For your security, never share your PIN, one-time password, CVV, or full card number."
+}
