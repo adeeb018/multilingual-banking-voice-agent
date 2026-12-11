@@ -31,6 +31,11 @@ execution remain out of scope.
   The card-blocking placeholder collects only card type/last-four context;
   confirmations are handled in that active workflow. Local cancellation clears
   Section B state only and does not claim to cancel a Section C prepared action.
+- `app/response/response_service.py` resolves predefined text from JSON catalogs
+  for English, Malayalam, Hindi, and Hinglish, with safe English fallback and
+  the actual selected language returned alongside response text.
+- `app/response/template_responses.py` defines supported languages and response
+  keys; `app/response/translations/` contains the localized catalogs.
 - `app/nlu/schemas.py` defines controlled intent, sentiment, and confirmation
   enums plus typed banking entities and the `NLUResult` output schema.
 - `app/nlu/prompts.py` contains Gemini instructions for English, Malayalam,
@@ -53,7 +58,9 @@ execution remain out of scope.
   mocked.
 - `tests/test_intent_router.py` and `tests/test_intent_handlers.py` cover route
   priority, workflow continuation/switch prompts, confirmation, cancellation,
-  and non-operative response behavior.
+  non-operative response behavior, and response language selection.
+- `tests/test_response_service.py` checks catalog completeness, locale lookup,
+  fallbacks, and safe template formatting.
 - `tests/test_conversation_routing.py` covers the async NLU-to-router-to-handler
   flow and state updates without additional model calls.
 - `tests/test_nlu.py` covers classification schemas, multilingual samples,
@@ -118,7 +125,10 @@ On connect, the API creates a fresh state for the call and sends the initial
 greeting without calling Gemini. For each valid transcript it retrieves that
 call's state, calls asynchronous NLU processing, routes the result using current
 workflow context, invokes a local placeholder handler, and persists the updated
-state and sanitized history before sending its response. Session ownership
+state and sanitized history before sending its localized response. The NLU
+language is preferred; Section A's detected language is used only when the NLU
+language is missing or unsupported. The response event reports the actual
+catalog language selected. Session ownership
 prevents duplicate call IDs from overwriting or deleting another connection's
 state. Disconnect cleanup remains in `finally`.
 

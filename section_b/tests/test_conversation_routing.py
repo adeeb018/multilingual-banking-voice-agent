@@ -36,11 +36,12 @@ def make_result(
     entities: NLUEntities | None = None,
     confidence: float = 0.95,
     signal: ConfirmationSignal = ConfirmationSignal.NOT_APPLICABLE,
+    language: str = "en",
 ) -> NLUResult:
     return NLUResult(
         intent=intent,
         entities=entities or NLUEntities(),
-        language="en",
+        language=language,
         sentiment=Sentiment.NEUTRAL,
         confidence=confidence,
         confirmation_signal=signal,
@@ -104,7 +105,7 @@ def test_next_turn_continues_active_workflow_with_contextual_entity(
 
     assert first.response_type == "missing_information"
     assert second.response_type == "workflow_unavailable"
-    assert "no change has been made" in second.spoken_response
+    assert "No changes have been made" in second.spoken_response
     assert state.current_intent == "BLOCK_CARD"
     assert state.current_step == "awaiting_intent_routing"
     assert state.entities == {"card_type": "DEBIT", "card_last4": "4821"}
@@ -172,3 +173,31 @@ def test_cancellation_resets_local_workflow_without_claiming_external_cancel(
     assert state.current_step == "awaiting_transcript"
     assert state.entities == {}
     assert state.pending_action is None
+
+
+@pytest.mark.parametrize(
+    ("language", "expected_fragment"),
+    [
+        ("en", "Hello! Welcome"),
+        ("ml", "നമസ്കാരം"),
+        ("hi", "नमस्ते"),
+        ("hinglish", "Namaste"),
+    ],
+)
+def test_process_turn_returns_localized_response_for_nlu_language(
+    monkeypatch: pytest.MonkeyPatch,
+    language: str,
+    expected_fragment: str,
+) -> None:
+    install_results(
+        monkeypatch,
+        [make_result(Intent.GREETING, language=language)],
+    )
+    state = ConversationState(call_session_id="call-routing")
+
+    response = asyncio.run(process_turn(make_event("Hello"), state))
+
+    assert response.response_language == language
+    assert expected_fragment in response.spoken_response
+    assert response.response_type == "greeting"
+    assert state.current_language == language

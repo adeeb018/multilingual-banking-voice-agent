@@ -1,5 +1,7 @@
 """Unit tests for local-only deterministic intent handlers."""
 
+import pytest
+
 from app.handlers.intent_handlers import handle_route
 from app.nlu.schemas import (
     ConfirmationSignal,
@@ -30,11 +32,12 @@ def make_result(
     *,
     entities: NLUEntities | None = None,
     signal: ConfirmationSignal = ConfirmationSignal.NOT_APPLICABLE,
+    language: str = "en",
 ) -> NLUResult:
     return NLUResult(
         intent=intent,
         entities=entities or NLUEntities(),
-        language="en",
+        language=language,
         sentiment=Sentiment.NEUTRAL,
         confidence=0.95,
         confirmation_signal=signal,
@@ -53,7 +56,7 @@ def test_block_card_handler_requests_missing_information_without_action() -> Non
     response = handle_route(decision, make_event("Block my debit card"), result, state)
 
     assert response.response_type == "missing_information"
-    assert "last four digits only" in response.spoken_response
+    assert "last four digits" in response.spoken_response
     assert state.current_intent == "BLOCK_CARD"
     assert state.current_step == "selecting_card"
     assert state.pending_action is None
@@ -84,7 +87,7 @@ def test_active_block_card_handler_merges_context_and_does_not_execute() -> None
     )
 
     assert response.response_type == "workflow_unavailable"
-    assert "no change has been made" in response.spoken_response
+    assert "No changes have been made" in response.spoken_response
     assert state.entities == {"card_type": "DEBIT", "card_last4": "4821"}
     assert state.pending_action is None
 
@@ -197,7 +200,8 @@ def test_confident_competing_intent_asks_before_switching_and_preserves_state() 
     )
 
     assert response.response_type == "workflow_switch_confirmation"
-    assert "continue it or switch" in response.spoken_response
+    assert "continue with" in response.spoken_response
+    assert "switch to a different request" in response.spoken_response
     assert state.current_intent == "BLOCK_CARD"
     assert state.current_step == "selecting_card"
     assert state.entities == {"card_type": "DEBIT"}
@@ -226,3 +230,76 @@ def test_human_transfer_is_placeholder_without_state_reset() -> None:
     assert "not connected" in response.spoken_response
     assert state.current_intent == "BLOCK_CARD"
     assert state.current_step == "selecting_card"
+
+
+@pytest.mark.parametrize(
+    ("language", "expected_fragment"),
+    [
+        ("en", "Hello! Welcome"),
+        ("ml", "നമസ്കാരം"),
+        ("hi", "नमस्ते"),
+        ("hinglish", "Namaste"),
+    ],
+)
+def test_handler_uses_nlu_language_and_reports_actual_response_language(
+    language: str,
+    expected_fragment: str,
+) -> None:
+    state = ConversationState(call_session_id="call-1")
+    decision = RouteDecision(
+        target=RouteTarget.GREETING,
+        intent=Intent.GREETING,
+        reason="test",
+    )
+
+    response = handle_route(
+        decision,
+        make_event(),
+        make_result(Intent.GREETING, language=language),
+        state,
+    )
+
+    assert response.response_language == language
+    assert expected_fragment in response.spoken_response
+    assert state.current_language == language
+
+
+@pytest.mark.parametrize(
+    ("nlu_language", "detected_language", "expected_language", "expected_fragment"),
+    [
+        ("unsupported", "hi", "hi", "नमस्ते"),
+        (None, "hinglish", "hinglish", "Namaste"),
+        ("unsupported", "also-unsupported", "en", "Hello! Welcome"),
+    ],
+)
+def test_invalid_nlu_language_falls_back_to_detected_then_english(
+    nlu_language: str | None,
+    detected_language: str,
+    expected_language: str,
+    expected_fragment: str,
+) -> None:
+    state = ConversationState(call_session_id="call-1")
+    result = make_result(Intent.GREETING)
+    # Construct with an invalid/missing language to verify defensive boundary
+    # behavior even though normal NLU output validation requires a nonempty string.
+    result = NLUResult.model_construct(
+        intent=result.intent,
+        entities=NLUEntities(),
+        language=nlu_language,
+        sentiment=result.sentiment,
+        confidence=result.confidence,
+        confirmation_signal=result.confirmation_signal,
+    )
+    event = make_event()
+    event = event.model_copy(update={"detected_language": detected_language})
+    decision = RouteDecision(
+        target=RouteTarget.GREETING,
+        intent=Intent.GREETING,
+        reason="test",
+    )
+
+    response = handle_route(decision, event, result, state)
+
+    assert response.response_language == expected_language
+    assert expected_fragment in response.spoken_response
+    assert state.current_language == expected_language

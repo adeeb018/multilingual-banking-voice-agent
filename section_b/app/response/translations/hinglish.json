@@ -1,14 +1,19 @@
 {
   "greeting": "Namaste! AU Bank mein aapka swagat hai. Aaj main aapki kaise help kar sakta hoon?",
   "clarification": "Sorry, main theek se samajh nahi paaya. Aap bata sakte hain ki main kaise help karoon?",
+  "ask_card_type_or_last_four": "Aapko kis card ke baare mein help chahiye? Debit ya credit card batayein; chahein toh sirf last four digits batayein. Poora card number ya CVV share na karein.",
   "ask_card_last_four": "Aap kis card ki baat kar rahe hain? Sirf last four digits batayein; poora card number ya CVV share na karein.",
   "ask_confirmation": "Kya main {action} aage badhaoon?",
+  "confirmation_clarification": "Aapki confirmation record karne ke liye please haan ya nahi mein jawab dein.",
+  "workflow_switch_confirmation": "Kya aap {current_request} continue karna chahenge, ya kisi doosre request par switch karein?",
+  "confirmation_recorded": "Aapki confirmation record kar li hai, lekin card par koi action execute nahi hua. Banking service ko ise validate karke process karna hoga.",
+  "local_cancellation_notice": "Maine sirf local conversation step clear kiya hai. Agar koi action prepare hua tha, toh uska cancellation banking service se confirm karna hoga.",
   "action_success": "Aapka request successfully complete ho gaya hai.",
   "action_failure": "Abhi aapka request complete nahi ho paaya. Thodi der baad try karein ya hamari support team se baat karein.",
   "kb_unavailable": "Banking ki yeh information abhi available nahi hai. Thodi der baad try karein.",
   "personal_data_unavailable": "Abhi aapke personal account ki information access nahi ho pa rahi hai.",
   "workflow_unavailable": "Yeh service abhi available nahi hai. Aapke account mein koi change nahi kiya gaya hai.",
-  "human_transfer": "Main aapko customer support representative se connect karta hoon.",
+  "human_transfer": "Human support representative se connect karne ki service abhi available nahi hai.",
   "unknown_intent": "Mujhe clear nahi hua ki aapko kis cheez mein help chahiye. Kya aap thoda aur bata sakte hain?",
   "security_warning": "Aapki security ke liye apna PIN, OTP, CVV ya poora card number kisi ke saath share na karein."
 }

@@ -3,6 +3,7 @@
 from app.schemas import AgentResponseEvent, UserTranscriptEvent
 from app.nlu import nlu_service
 from app.handlers.intent_handlers import handle_route
+from app.response import ResponseKey, response_service
 from app.router.intent_router import route_intent
 from app.state.conversation_state import ConversationState
 
@@ -10,12 +11,13 @@ from app.state.conversation_state import ConversationState
 def create_initial_greeting(
     call_session_id: str,
 ) -> AgentResponseEvent:
+    localized = response_service.get_response(ResponseKey.GREETING, "en")
     return AgentResponseEvent(
         event="agent_response",
         call_session_id=call_session_id,
         turn_id="initial",
-        spoken_response="Welcome to AU Bank. How can I help you today?",
-        response_language="en",
+        spoken_response=localized.text,
+        response_language=localized.language,
         decision="greeting",
         response_type="greeting",
     )

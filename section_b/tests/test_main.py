@@ -60,7 +60,8 @@ def test_new_websocket_creates_state_and_sends_initial_greeting() -> None:
     assert response["turn_id"] == "initial"
     assert response["decision"] == "greeting"
     assert response["response_type"] == "greeting"
-    assert response["spoken_response"] == "Welcome to AU Bank. How can I help you today?"
+    assert response["spoken_response"] == "Hello! Welcome to AU Bank. How can I help you today?"
+    assert response["response_language"] == "en"
     assert state_manager.get_state(call_id) is None
 
 
@@ -83,13 +84,14 @@ def test_transcript_uses_existing_state_and_updates_history() -> None:
 
         state = state_manager.get_state(call_id)
         assert state is not None
-        assert state.current_language == "es"
+        # Unsupported detected language falls back to the English catalog.
+        assert state.current_language == "en"
         assert len(state.conversation_history) == 1
         assert state.conversation_history[0] == {
             "turn_id": "turn-12",
             "customer_transcript": "I want to block my debit card",
-            "agent_response": "Could you please clarify how I can help you with your banking request?",
-            "language": "es",
+            "agent_response": "Sorry, I didn't quite understand. Could you please tell me how I can help?",
+            "language": "en",
         }
 
     assert greeting["decision"] == "greeting"

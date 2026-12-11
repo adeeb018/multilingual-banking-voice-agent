@@ -9,6 +9,7 @@ from typing import NamedTuple
 
 from app.response.template_responses import (
     DEFAULT_ACTION_DESCRIPTIONS,
+    DEFAULT_CURRENT_REQUEST_DESCRIPTIONS,
     EMERGENCY_RESPONSE,
     ResponseKey,
     SUPPORTED_LANGUAGES,
@@ -114,11 +115,11 @@ class ResponseService:
                     continue
                 value = values.get(field_name)
                 if value is None:
-                    value = (
-                        DEFAULT_ACTION_DESCRIPTIONS.get(language, "this request")
-                        if field_name == "action"
-                        else ""
-                    )
+                    defaults = {
+                        "action": DEFAULT_ACTION_DESCRIPTIONS,
+                        "current_request": DEFAULT_CURRENT_REQUEST_DESCRIPTIONS,
+                    }
+                    value = defaults.get(field_name, {}).get(language, "")
                 if type(value) not in (str, int, float, bool):
                     value = ""
                 safe_values[field_name] = value

@@ -155,11 +155,11 @@ async def main():
 
     # for name, transcript, language in test_cases:
     #     await run_single_turn_test(name, transcript, language)
-    # await run_single_turn_test(
-    #     "Malayalam card blocking",
-    #     "എന്റെ ഡെബിറ്റ് കാർഡ് ബ്ലോക്ക് ചെയ്യണം",
-    #     "ml",
-    # ),
+    await run_single_turn_test(
+        "Malayalam card blocking",
+        "എന്റെ ഡെബിറ്റ് കാർഡ് ബ്ലോക്ക് ചെയ്യണം",
+        "ml",
+    ),
 
     # Same WebSocket connection tests multi-turn state.
     # await run_multiturn_test()
