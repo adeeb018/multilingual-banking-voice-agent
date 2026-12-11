@@ -1,0 +1,146 @@
+"""Pure deterministic routing rules for NLU results and call state."""
+
+from enum import StrEnum
+
+from pydantic import BaseModel, ConfigDict
+
+from app.nlu.schemas import Intent, NLUResult
+from app.state.conversation_state import ConversationState
+
+MIN_INTENT_CONFIDENCE = 0.65
+_INACTIVE_STEPS = {
+    "awaiting_transcript",
+    "awaiting_intent_routing",
+    "cancelled",
+    "completed",
+}
+
+
+class RouteTarget(StrEnum):
+    HUMAN_TRANSFER = "human_transfer"
+    CANCEL_WORKFLOW = "cancel_workflow"
+    CONTINUE_WORKFLOW = "continue_workflow"
+    SWITCH_WORKFLOW_CONFIRMATION = "switch_workflow_confirmation"
+    LOW_CONFIDENCE = "low_confidence"
+    GREETING = "greeting"
+    KB_QUERY = "kb_query"
+    PERSONAL_BANKING_QUERY = "personal_banking_query"
+    BLOCK_CARD = "block_card"
+    OTHER_BANKING_ACTION = "other_banking_action"
+    CLARIFICATION = "clarification"
+
+
+class RouteDecision(BaseModel):
+    """Routing destination and context; deliberately contains no action authority."""
+
+    model_config = ConfigDict(frozen=True)
+
+    target: RouteTarget
+    intent: Intent
+    workflow_intent: Intent | None = None
+    reason: str
+
+
+def route_intent(
+    result: NLUResult,
+    state: ConversationState,
+    *,
+    confidence_threshold: float = MIN_INTENT_CONFIDENCE,
+) -> RouteDecision:
+    """Choose a deterministic route using the approved priority order."""
+    if result.intent == Intent.HUMAN_TRANSFER:
+        return RouteDecision(
+            target=RouteTarget.HUMAN_TRANSFER,
+            intent=result.intent,
+            reason="Human transfer requests take precedence over other routing.",
+        )
+
+    if result.intent == Intent.CANCELLATION:
+        return RouteDecision(
+            target=RouteTarget.CANCEL_WORKFLOW,
+            intent=result.intent,
+            workflow_intent=_active_intent(state),
+            reason="Explicit cancellation takes precedence over workflow continuation.",
+        )
+
+    workflow_intent = _active_intent(state)
+    confirmation_pending = (
+        state.pending_action is not None
+        or state.current_step == "awaiting_confirmation"
+    )
+    if workflow_intent is not None and confirmation_pending:
+        return RouteDecision(
+            target=RouteTarget.CONTINUE_WORKFLOW,
+            intent=result.intent,
+            workflow_intent=workflow_intent,
+            reason="Pending confirmation is handled by the active workflow handler.",
+        )
+
+    if workflow_intent is not None:
+        if result.intent not in {workflow_intent, Intent.UNKNOWN, Intent.CONFIRMATION}:
+            if result.confidence < confidence_threshold:
+                return RouteDecision(
+                    target=RouteTarget.CONTINUE_WORKFLOW,
+                    intent=result.intent,
+                    workflow_intent=workflow_intent,
+                    reason=(
+                        "A competing intent is below threshold; preserve the active workflow."
+                    ),
+                )
+            return RouteDecision(
+                target=RouteTarget.SWITCH_WORKFLOW_CONFIRMATION,
+                intent=result.intent,
+                workflow_intent=workflow_intent,
+                reason="A different intent arrived during an active workflow.",
+            )
+        return RouteDecision(
+            target=RouteTarget.CONTINUE_WORKFLOW,
+            intent=result.intent,
+            workflow_intent=workflow_intent,
+            reason="Active workflow state takes precedence over new-intent routing.",
+        )
+
+    if result.confidence < confidence_threshold:
+        return RouteDecision(
+            target=RouteTarget.LOW_CONFIDENCE,
+            intent=result.intent,
+            reason="Intent confidence is below the configured routing threshold.",
+        )
+
+    target_by_intent = {
+        Intent.GREETING: RouteTarget.GREETING,
+        Intent.KB_QUERY: RouteTarget.KB_QUERY,
+        Intent.PERSONAL_BANKING_QUERY: RouteTarget.PERSONAL_BANKING_QUERY,
+        Intent.BLOCK_CARD: RouteTarget.BLOCK_CARD,
+        Intent.OTHER_BANKING_ACTION: RouteTarget.OTHER_BANKING_ACTION,
+    }
+    target = target_by_intent.get(result.intent, RouteTarget.CLARIFICATION)
+    return RouteDecision(
+        target=target,
+        intent=result.intent,
+        reason="No active workflow; route the confident new intent.",
+    )
+
+
+def _active_intent(state: ConversationState) -> Intent | None:
+    """Return a recognized workflow intent only while its step is active."""
+    if state.current_intent is None:
+        return None
+    if state.current_step in _INACTIVE_STEPS:
+        return None
+    try:
+        intent = Intent(state.current_intent)
+    except ValueError:
+        return None
+    if intent in {
+        Intent.GREETING,
+        Intent.KB_QUERY,
+        Intent.PERSONAL_BANKING_QUERY,
+        Intent.OTHER_BANKING_ACTION,
+        Intent.UNKNOWN,
+        Intent.CONFIRMATION,
+        Intent.CANCELLATION,
+        Intent.HUMAN_TRANSFER,
+    }:
+        return None
+    return intent

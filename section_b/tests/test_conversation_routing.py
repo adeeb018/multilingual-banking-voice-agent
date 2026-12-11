@@ -1,0 +1,203 @@
+"""Integration tests connecting NLU results, routing, handlers, and state."""
+
+import asyncio
+from collections.abc import Sequence
+
+import pytest
+
+from app.handlers.conversation import process_turn
+from app.nlu import nlu_service
+from app.nlu.schemas import (
+    ConfirmationSignal,
+    Intent,
+    NLUEntities,
+    NLUResult,
+    Sentiment,
+)
+from app.schemas import UserTranscriptEvent
+from app.state.conversation_state import ConversationState
+
+
+def make_event(transcript: str, turn_id: str = "turn-1") -> UserTranscriptEvent:
+    return UserTranscriptEvent(
+        event="user_transcript",
+        call_session_id="call-routing",
+        turn_id=turn_id,
+        transcript=transcript,
+        stt_confidence=0.98,
+        detected_language="en",
+        barge_in=False,
+    )
+
+
+def make_result(
+    intent: Intent,
+    *,
+    entities: NLUEntities | None = None,
+    confidence: float = 0.95,
+    signal: ConfirmationSignal = ConfirmationSignal.NOT_APPLICABLE,
+    language: str = "en",
+) -> NLUResult:
+    return NLUResult(
+        intent=intent,
+        entities=entities or NLUEntities(),
+        language=language,
+        sentiment=Sentiment.NEUTRAL,
+        confidence=confidence,
+        confirmation_signal=signal,
+    )
+
+
+def install_results(
+    monkeypatch: pytest.MonkeyPatch,
+    results: Sequence[NLUResult],
+) -> list[tuple[str, str, str | None]]:
+    calls: list[tuple[str, str, str | None]] = []
+    remaining = iter(results)
+
+    async def fake_analyze(
+        transcript: str,
+        detected_language: str,
+        state: ConversationState,
+    ) -> NLUResult:
+        calls.append((transcript, detected_language, state.current_intent))
+        return next(remaining)
+
+    monkeypatch.setattr(nlu_service, "analyze", fake_analyze)
+    return calls
+
+
+def test_new_block_card_intent_enters_selection_workflow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = install_results(
+        monkeypatch,
+        [make_result(Intent.BLOCK_CARD, entities=NLUEntities(card_type="DEBIT"))],
+    )
+    state = ConversationState(call_session_id="call-routing")
+
+    response = asyncio.run(process_turn(make_event("Block my debit card"), state))
+
+    assert len(calls) == 1
+    assert response.response_type == "missing_information"
+    assert state.current_intent == "BLOCK_CARD"
+    assert state.current_step == "selecting_card"
+    assert state.entities == {"card_type": "DEBIT"}
+    assert state.pending_action is None
+
+
+def test_next_turn_continues_active_workflow_with_contextual_entity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = install_results(
+        monkeypatch,
+        [
+            make_result(Intent.BLOCK_CARD, entities=NLUEntities(card_type="DEBIT")),
+            make_result(Intent.BLOCK_CARD, entities=NLUEntities(card_last4="4821")),
+        ],
+    )
+    state = ConversationState(call_session_id="call-routing")
+
+    first = asyncio.run(process_turn(make_event("Block my debit card"), state))
+    second = asyncio.run(
+        process_turn(make_event("The one ending in 4821", "turn-2"), state)
+    )
+
+    assert first.response_type == "missing_information"
+    assert second.response_type == "workflow_unavailable"
+    assert "No changes have been made" in second.spoken_response
+    assert state.current_intent == "BLOCK_CARD"
+    assert state.current_step == "awaiting_intent_routing"
+    assert state.entities == {"card_type": "DEBIT", "card_last4": "4821"}
+    assert len(calls) == 2  # one NLU call per customer transcript
+
+
+def test_pending_confirmation_is_delegated_and_does_not_authorize(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_results(
+        monkeypatch,
+        [make_result(Intent.CONFIRMATION, signal=ConfirmationSignal.YES)],
+    )
+    state = ConversationState(
+        call_session_id="call-routing",
+        current_intent="BLOCK_CARD",
+        current_step="awaiting_confirmation",
+        pending_action={"action": "BLOCK_CARD", "status": "PENDING_CONFIRMATION"},
+    )
+
+    response = asyncio.run(process_turn(make_event("Yes"), state))
+
+    assert response.response_type == "confirmation_received"
+    assert "no card action has been executed" in response.spoken_response
+    assert state.pending_action is not None
+    assert state.current_step == "confirmation_received_pending_section_c"
+
+
+def test_confident_different_intent_prompts_to_switch_without_losing_workflow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_results(monkeypatch, [make_result(Intent.PERSONAL_BANKING_QUERY)])
+    state = ConversationState(
+        call_session_id="call-routing",
+        current_intent="BLOCK_CARD",
+        current_step="selecting_card",
+        entities={"card_type": "DEBIT"},
+    )
+
+    response = asyncio.run(process_turn(make_event("What is my balance?"), state))
+
+    assert response.response_type == "workflow_switch_confirmation"
+    assert state.current_intent == "BLOCK_CARD"
+    assert state.current_step == "selecting_card"
+    assert state.entities == {"card_type": "DEBIT"}
+
+
+def test_cancellation_resets_local_workflow_without_claiming_external_cancel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_results(monkeypatch, [make_result(Intent.CANCELLATION)])
+    state = ConversationState(
+        call_session_id="call-routing",
+        current_intent="BLOCK_CARD",
+        current_step="awaiting_confirmation",
+        entities={"card_type": "DEBIT"},
+        pending_action={"action": "BLOCK_CARD", "status": "PENDING_CONFIRMATION"},
+    )
+
+    response = asyncio.run(process_turn(make_event("Cancel"), state))
+
+    assert response.response_type == "cancelled"
+    assert "banking service" in response.spoken_response
+    assert state.current_intent is None
+    assert state.current_step == "awaiting_transcript"
+    assert state.entities == {}
+    assert state.pending_action is None
+
+
+@pytest.mark.parametrize(
+    ("language", "expected_fragment"),
+    [
+        ("en", "Hello! Welcome"),
+        ("ml", "നമസ്കാരം"),
+        ("hi", "नमस्ते"),
+        ("hinglish", "Namaste"),
+    ],
+)
+def test_process_turn_returns_localized_response_for_nlu_language(
+    monkeypatch: pytest.MonkeyPatch,
+    language: str,
+    expected_fragment: str,
+) -> None:
+    install_results(
+        monkeypatch,
+        [make_result(Intent.GREETING, language=language)],
+    )
+    state = ConversationState(call_session_id="call-routing")
+
+    response = asyncio.run(process_turn(make_event("Hello"), state))
+
+    assert response.response_language == language
+    assert expected_fragment in response.spoken_response
+    assert response.response_type == "greeting"
+    assert state.current_language == language

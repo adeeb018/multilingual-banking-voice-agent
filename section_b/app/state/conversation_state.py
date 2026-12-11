@@ -1,0 +1,21 @@
+"""Pydantic model for the mutable state of one call session."""
+
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class ConversationState(BaseModel):
+    """State retained only for the lifetime of a single call connection."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    call_session_id: str
+    current_language: str = "en"
+    conversation_history: list[dict[str, str]] = Field(default_factory=list)
+    current_intent: str | None = None
+    current_step: str = "awaiting_transcript"
+    entities: dict[str, Any] = Field(default_factory=dict)
+    auth_status: str = "not_started"
+    pending_action: dict[str, Any] | None = None
+    failed_turns: int = Field(default=0, ge=0)

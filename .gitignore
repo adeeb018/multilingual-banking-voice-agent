@@ -38,3 +38,6 @@ dist/
 
 # Jupyter-generated checkpoint directories
 .ipynb_checkpoints/
+
+## section_b test scripting documents
+section_b/scripts

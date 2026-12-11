@@ -1,46 +1,37 @@
 """Deterministic conversation logic, independent of the API transport."""
 
-import re
-
 from app.schemas import AgentResponseEvent, UserTranscriptEvent
+from app.nlu import nlu_service
+from app.handlers.intent_handlers import handle_route
+from app.response import ResponseKey, response_service
+from app.router.intent_router import route_intent
+from app.state.conversation_state import ConversationState
 
-# _GREETING_PATTERN = re.compile(
-#     r"(?<!\w)(?:hello|hi|hey|good morning|good afternoon|good evening|"
-#     r"greetings|hola|buenos días|buenas tardes|buenas noches|bonjour|salut|"
-#     r"bonsoir|ciao|olá|bom dia|добрый день|здравствуйте|नमस्ते|مرحبا|"
-#     r"السلام عليكم)(?!\w)",
-#     flags=re.IGNORECASE,
-# )
-
-_GREETING_RESPONSE = "Hello! How can I help you today?"
-_CLARIFICATION_RESPONSE = (
-    "Could you please clarify how I can help you with your banking request?"
-)
 
 def create_initial_greeting(
     call_session_id: str,
 ) -> AgentResponseEvent:
+    localized = response_service.get_response(ResponseKey.GREETING, "en")
     return AgentResponseEvent(
         event="agent_response",
         call_session_id=call_session_id,
         turn_id="initial",
-        spoken_response="Welcome to AU Bank. How can I help you today?",
-        response_language="en",
+        spoken_response=localized.text,
+        response_language=localized.language,
         decision="greeting",
         response_type="greeting",
     )
 
 
-def process_turn(event: UserTranscriptEvent) -> AgentResponseEvent:
-    """Return a deterministic greeting or clarification for a transcript."""
-    
-
-    return AgentResponseEvent(
-        event="agent_response",
-        call_session_id=event.call_session_id,
-        turn_id=event.turn_id,
-        spoken_response=_CLARIFICATION_RESPONSE,
-        response_language="en",
-        decision="clarify",
-        response_type="clarification",
+async def process_turn(
+    event: UserTranscriptEvent,
+    state: ConversationState,
+) -> AgentResponseEvent:
+    """Classify a turn, route deterministically, and invoke a safe placeholder handler."""
+    result = await nlu_service.analyze(
+        transcript=event.transcript,
+        detected_language=event.detected_language,
+        state=state,
     )
+    decision = route_intent(result, state)
+    return handle_route(decision, event, result, state)
