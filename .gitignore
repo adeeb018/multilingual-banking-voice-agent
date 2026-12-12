@@ -39,5 +39,5 @@ dist/
 # Jupyter-generated checkpoint directories
 .ipynb_checkpoints/
 
-## section_b test scripting documents
-section_b/scripts
+## Section B test scripting documents
+services/conversation/scripts

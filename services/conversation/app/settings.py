@@ -1,4 +1,4 @@
-"""Central application settings loaded from environment and section_b/.env."""
+"""Central settings loaded from environment and services/conversation/.env."""
 
 from pathlib import Path
 from typing import Literal

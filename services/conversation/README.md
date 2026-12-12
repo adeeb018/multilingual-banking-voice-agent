@@ -11,7 +11,7 @@ execution remain out of scope.
 
 - `app/main.py` creates the FastAPI application and exposes `GET /health`.
 - `app/settings.py` defines central Pydantic Settings, loading environment
-  variables and the absolute `section_b/.env` path derived from its location.
+  variables and the absolute `services/conversation/.env` path derived from its location.
 - `app/api/websocket.py` implements `WS /ws/call/{call_session_id}`. It validates
   incoming JSON, protects session ownership, creates state on connect, awaits
   turn processing, records history, and cleans up state on disconnect.
@@ -90,7 +90,7 @@ official OpenAI `AsyncOpenAI` SDK. Its request includes `NLUResult`'s generated
 JSON Schema and provider routing with `require_parameters=true`, so routing
 requires support for the requested structured-output parameters.
 
-For local development, copy `section_b/.env.example` to `section_b/.env` and
+For local development, copy `services/conversation/.env.example` to `services/conversation/.env` and
 replace only the provider key you intend to use. The actual `.env` is ignored
 by Git. Settings are centrally loaded by `app/settings.py`; each API key is
 held as Pydantic `SecretStr` and is revealed only when passed to its SDK client.
@@ -141,9 +141,9 @@ six exchanges; existing storage sanitization may also redact ordinary numbers.
 From the repository root:
 
 ```bash
-python3 -m pip install -r section_b/requirements.txt
-cp section_b/.env.example section_b/.env  # then edit section_b/.env locally
-cd section_b
+python3 -m pip install -r services/conversation/requirements.txt
+cp services/conversation/.env.example services/conversation/.env  # then edit services/conversation/.env locally
+cd services/conversation
 uvicorn app.main:app --reload
 ```
 
@@ -157,19 +157,19 @@ The regular suite uses mocked provider responses and does not require API keys
 or network access:
 
 ```bash
-python3 -m pytest -c section_b/pytest.ini
+python3 -m pytest -c services/conversation/pytest.ini
 ```
 
 To opt into the separate live API test, configure `GEMINI_API_KEY` and set
 `RUN_GEMINI_INTEGRATION=1` in the test process environment, then run:
 
 ```bash
-python3 -m pytest -c section_b/pytest.ini -m gemini_integration
+python3 -m pytest -c services/conversation/pytest.ini -m gemini_integration
 ```
 
 For the separate live OpenRouter test, set `OPENROUTER_API_KEY` and
 `RUN_OPENROUTER_INTEGRATION=1`, then run:
 
 ```bash
-python3 -m pytest -c section_b/pytest.ini -m openrouter_integration
+python3 -m pytest -c services/conversation/pytest.ini -m openrouter_integration
 ```
