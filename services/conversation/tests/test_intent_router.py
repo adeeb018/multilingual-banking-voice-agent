@@ -13,7 +13,7 @@ from app.router.intent_router import (
     RouteTarget,
     route_intent,
 )
-from app.state.conversation_state import ConversationState
+from app.state.conversation_state import ConversationState, PendingWorkflowSwitch
 
 
 def make_result(
@@ -133,3 +133,34 @@ def test_unknown_or_low_confidence_intent_is_safe() -> None:
     decision = route_intent(make_result(Intent.BLOCK_CARD, confidence=0.1), state)
 
     assert decision.target == RouteTarget.LOW_CONFIDENCE
+
+
+def test_pending_switch_confirmation_takes_precedence_over_old_workflow() -> None:
+    state = active_card_state(
+        current_step="awaiting_workflow_switch_confirmation",
+        pending_switch=PendingWorkflowSwitch(
+            target_intent=Intent.PERSONAL_BANKING_QUERY,
+            previous_intent=Intent.BLOCK_CARD,
+            previous_step="selecting_card",
+            previous_entities={"card_type": "DEBIT"},
+        ),
+    )
+
+    decision = route_intent(
+        make_result(Intent.CONFIRMATION, confirmation=ConfirmationSignal.YES),
+        state,
+    )
+
+    assert decision.target == RouteTarget.HANDLE_WORKFLOW_SWITCH_CONFIRMATION
+
+
+def test_pending_action_prevents_new_switch_and_is_preserved() -> None:
+    state = active_card_state(
+        current_step="awaiting_confirmation",
+        pending_action={"action": "BLOCK_CARD", "status": "PENDING_CONFIRMATION"},
+    )
+
+    decision = route_intent(make_result(Intent.PERSONAL_BANKING_QUERY), state)
+
+    assert decision.target == RouteTarget.CONTINUE_WORKFLOW
+    assert state.pending_action is not None

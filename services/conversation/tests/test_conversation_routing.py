@@ -155,8 +155,10 @@ def test_confident_different_intent_prompts_to_switch_without_losing_workflow(
 
     assert response.response_type == "workflow_switch_confirmation"
     assert state.current_intent == "BLOCK_CARD"
-    assert state.current_step == "selecting_card"
+    assert state.current_step == "awaiting_workflow_switch_confirmation"
     assert state.entities == {"card_type": "DEBIT"}
+    assert state.pending_switch is not None
+    assert state.pending_switch.target_intent == Intent.PERSONAL_BANKING_QUERY
 
 
 def test_cancellation_resets_local_workflow_without_claiming_external_cancel(
@@ -207,3 +209,118 @@ def test_process_turn_returns_localized_response_for_nlu_language(
     assert expected_fragment in response.spoken_response
     assert response.response_type == "greeting"
     assert state.current_language == language
+
+
+def test_yes_accepts_switch_and_resets_old_entities(monkeypatch: pytest.MonkeyPatch) -> None:
+    install_results(
+        monkeypatch,
+        [
+            make_result(Intent.BLOCK_CARD, entities=NLUEntities(card_type="DEBIT")),
+            make_result(Intent.PERSONAL_BANKING_QUERY),
+            make_result(Intent.CONFIRMATION, signal=ConfirmationSignal.YES),
+        ],
+    )
+    state = ConversationState(call_session_id="call-routing")
+
+    asyncio.run(process_turn(make_event("I want to block my debit card"), state))
+    asyncio.run(process_turn(make_event("What is my account balance?", "turn-2"), state))
+    response = asyncio.run(process_turn(make_event("Yes", "turn-3"), state))
+
+    assert response.response_type == "personal_banking_query"
+    assert state.current_intent == "PERSONAL_BANKING_QUERY"
+    assert state.pending_switch is None
+    assert state.entities == {}
+
+
+def test_no_rejects_switch_and_restores_previous_workflow(monkeypatch: pytest.MonkeyPatch) -> None:
+    install_results(
+        monkeypatch,
+        [
+            make_result(Intent.BLOCK_CARD, entities=NLUEntities(card_type="DEBIT")),
+            make_result(Intent.PERSONAL_BANKING_QUERY),
+            make_result(Intent.CONFIRMATION, signal=ConfirmationSignal.NO),
+        ],
+    )
+    state = ConversationState(call_session_id="call-routing")
+
+    asyncio.run(process_turn(make_event("I want to block my debit card"), state))
+    asyncio.run(process_turn(make_event("What is my account balance?", "turn-2"), state))
+    response = asyncio.run(process_turn(make_event("No", "turn-3"), state))
+
+    assert response.response_type == "missing_information"
+    assert state.current_intent == "BLOCK_CARD"
+    assert state.current_step == "selecting_card"
+    assert state.entities == {"card_type": "DEBIT"}
+    assert state.pending_switch is None
+
+
+@pytest.mark.parametrize(
+    ("transcript", "signal", "expected_intent"),
+    [
+        ("I'm not sure", ConfirmationSignal.UNCLEAR, Intent.CONFIRMATION),
+        ("I don't understand", ConfirmationSignal.NOT_APPLICABLE, Intent.UNKNOWN),
+    ],
+)
+def test_unclear_or_unknown_retains_pending_switch(
+    monkeypatch: pytest.MonkeyPatch,
+    transcript: str,
+    signal: ConfirmationSignal,
+    expected_intent: Intent,
+) -> None:
+    install_results(
+        monkeypatch,
+        [
+            make_result(Intent.BLOCK_CARD, entities=NLUEntities(card_type="DEBIT")),
+            make_result(Intent.PERSONAL_BANKING_QUERY),
+            make_result(expected_intent, signal=signal),
+        ],
+    )
+    state = ConversationState(call_session_id="call-routing")
+
+    asyncio.run(process_turn(make_event("I want to block my debit card"), state))
+    asyncio.run(process_turn(make_event("What is my account balance?", "turn-2"), state))
+    response = asyncio.run(process_turn(make_event(transcript, "turn-3"), state))
+
+    assert response.response_type == "confirmation_clarification"
+    assert state.pending_switch is not None
+    assert state.current_intent == "BLOCK_CARD"
+
+
+def test_cancellation_during_switch_restores_previous_workflow(monkeypatch: pytest.MonkeyPatch) -> None:
+    install_results(
+        monkeypatch,
+        [
+            make_result(Intent.BLOCK_CARD, entities=NLUEntities(card_type="DEBIT")),
+            make_result(Intent.PERSONAL_BANKING_QUERY),
+            make_result(Intent.CANCELLATION),
+        ],
+    )
+    state = ConversationState(call_session_id="call-routing")
+
+    asyncio.run(process_turn(make_event("I want to block my debit card"), state))
+    asyncio.run(process_turn(make_event("What is my account balance?", "turn-2"), state))
+    response = asyncio.run(process_turn(make_event("Cancel", "turn-3"), state))
+
+    assert response.response_type == "missing_information"
+    assert state.pending_switch is None
+    assert state.current_intent == "BLOCK_CARD"
+    assert state.entities == {"card_type": "DEBIT"}
+
+
+def test_completed_kb_request_is_not_retained_as_active_workflow(monkeypatch: pytest.MonkeyPatch) -> None:
+    install_results(
+        monkeypatch,
+        [make_result(Intent.KB_QUERY), make_result(Intent.KB_QUERY)],
+    )
+    state = ConversationState(call_session_id="call-routing")
+
+    first = asyncio.run(process_turn(make_event("Tell me about fixed deposits"), state))
+    assert first.response_type == "kb_query"
+    assert state.current_intent is None
+    assert state.current_step == "completed"
+    assert state.pending_switch is None
+
+    second = asyncio.run(process_turn(make_event("What is a savings account?", "turn-2"), state))
+    assert second.response_type == "kb_query"
+    assert state.current_intent is None
+    assert state.pending_switch is None

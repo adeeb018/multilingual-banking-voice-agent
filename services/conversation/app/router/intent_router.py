@@ -21,6 +21,7 @@ class RouteTarget(StrEnum):
     CANCEL_WORKFLOW = "cancel_workflow"
     CONTINUE_WORKFLOW = "continue_workflow"
     SWITCH_WORKFLOW_CONFIRMATION = "switch_workflow_confirmation"
+    HANDLE_WORKFLOW_SWITCH_CONFIRMATION = "handle_workflow_switch_confirmation"
     LOW_CONFIDENCE = "low_confidence"
     GREETING = "greeting"
     KB_QUERY = "kb_query"
@@ -56,11 +57,26 @@ def route_intent(
         )
 
     if result.intent == Intent.CANCELLATION:
+        if state.pending_switch is not None:
+            return RouteDecision(
+                target=RouteTarget.HANDLE_WORKFLOW_SWITCH_CONFIRMATION,
+                intent=result.intent,
+                workflow_intent=_active_intent(state),
+                reason="Cancellation while a switch is pending rejects the proposed switch.",
+            )
         return RouteDecision(
             target=RouteTarget.CANCEL_WORKFLOW,
             intent=result.intent,
             workflow_intent=_active_intent(state),
             reason="Explicit cancellation takes precedence over workflow continuation.",
+        )
+
+    if state.pending_switch is not None:
+        return RouteDecision(
+            target=RouteTarget.HANDLE_WORKFLOW_SWITCH_CONFIRMATION,
+            intent=result.intent,
+            workflow_intent=_active_intent(state),
+            reason="Pending workflow-switch confirmation takes precedence.",
         )
 
     workflow_intent = _active_intent(state)

@@ -85,6 +85,8 @@ class NLUWorkflowContext(BaseModel):
     current_step: str
     current_intent: str | None = None
     confirmation_pending: bool = False
+    pending_switch: bool = False
+    proposed_switch_intent: str | None = None
 
 
 class NLUInput(BaseModel):

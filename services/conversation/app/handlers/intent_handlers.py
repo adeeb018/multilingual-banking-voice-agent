@@ -18,7 +18,7 @@ from contracts import (
 from app.nlu.schemas import ConfirmationSignal, Intent, NLUResult
 from app.response import ResponseKey, SupportedLanguage, response_service
 from app.router.intent_router import RouteDecision, RouteTarget
-from app.state.conversation_state import ConversationState
+from app.state.conversation_state import ConversationState, PendingWorkflowSwitch
 
 _DECISION_BY_RESPONSE_TYPE: dict[ResponseType, Decision] = {
     ResponseType.GREETING: Decision.GREETING,
@@ -53,6 +53,8 @@ def handle_route(
 ) -> AgentResponseEvent:
     """Handle a route with local state updates and safe, non-operative replies."""
     if decision.target == RouteTarget.HUMAN_TRANSFER:
+        if state.pending_switch is not None:
+            _restore_previous_workflow(state)
         return _response(
             event,
             result,
@@ -82,12 +84,36 @@ def handle_route(
         )
 
     if decision.target == RouteTarget.SWITCH_WORKFLOW_CONFIRMATION:
+        previous_intent = decision.workflow_intent
+        if previous_intent is not None:
+            state.pending_switch = PendingWorkflowSwitch(
+                target_intent=result.intent,
+                previous_intent=previous_intent,
+                previous_step=state.current_step,
+                previous_entities=dict(state.entities),
+                previous_pending_action=(
+                    dict(state.pending_action)
+                    if state.pending_action is not None
+                    else None
+                ),
+            )
+        state.current_step = "awaiting_workflow_switch_confirmation"
         return _response(
             event,
             result,
             state,
             ResponseKey.WORKFLOW_SWITCH_CONFIRMATION,
             ResponseType.WORKFLOW_SWITCH_CONFIRMATION,
+            current_request=_workflow_description(previous_intent),
+            target_request=_workflow_description(result.intent),
+        )
+
+    if decision.target == RouteTarget.HANDLE_WORKFLOW_SWITCH_CONFIRMATION:
+        return _handle_workflow_switch_confirmation(
+            decision,
+            event,
+            result,
+            state,
         )
 
     if decision.target == RouteTarget.CONTINUE_WORKFLOW:
@@ -177,26 +203,30 @@ def _handle_new_intent(
     result: NLUResult,
     state: ConversationState,
 ) -> AgentResponseEvent:
-    state.current_intent = result.intent.value
+    state.current_intent = decision.intent.value
     state.entities = result.entities.model_dump(mode="json", exclude_none=True)
     state.current_step = "awaiting_intent_routing"
 
     if decision.target == RouteTarget.GREETING:
-        return _response(
+        response = _response(
             event,
             result,
             state,
             ResponseKey.GREETING,
             ResponseType.GREETING,
         )
+        _complete_workflow(state)
+        return response
     if decision.target == RouteTarget.KB_QUERY:
-        return _response(
+        response = _response(
             event,
             result,
             state,
             ResponseKey.KB_UNAVAILABLE,
             ResponseType.KB_QUERY,
         )
+        _complete_workflow(state)
+        return response
     if decision.target == RouteTarget.PERSONAL_BANKING_QUERY:
         return _response(
             event,
@@ -213,19 +243,23 @@ def _handle_new_intent(
             state,
         )
     if decision.target == RouteTarget.OTHER_BANKING_ACTION:
-        return _response(
+        response = _response(
             event,
             result,
             state,
             ResponseKey.WORKFLOW_UNAVAILABLE,
             ResponseType.OTHER_BANKING_ACTION,
         )
+        _complete_workflow(state)
+        return response
     response_key = (
         ResponseKey.UNKNOWN_INTENT
         if decision.target == RouteTarget.CLARIFICATION
         else ResponseKey.CLARIFICATION
     )
-    return _response(event, result, state, response_key, ResponseType.CLARIFICATION)
+    response = _response(event, result, state, response_key, ResponseType.CLARIFICATION)
+    _complete_workflow(state)
+    return response
 
 
 def _merge_entities(state: ConversationState, result: NLUResult) -> None:
@@ -247,6 +281,7 @@ def _clear_local_workflow(state: ConversationState) -> None:
     state.current_step = "awaiting_transcript"
     state.entities = {}
     state.pending_action = None
+    state.pending_switch = None
 
 
 def _response(
@@ -289,6 +324,140 @@ def _preferred_language(nlu_language: object, detected_language: str) -> str:
     if detected_language in supported:
         return detected_language
     return "en"
+
+
+def _handle_workflow_switch_confirmation(
+    decision: RouteDecision,
+    event: UserTranscriptEvent,
+    result: NLUResult,
+    state: ConversationState,
+) -> AgentResponseEvent:
+    pending_switch = state.pending_switch
+    if pending_switch is None:
+        return _response(
+            event,
+            result,
+            state,
+            ResponseKey.UNKNOWN_INTENT,
+            ResponseType.CLARIFICATION,
+        )
+
+    if result.intent == Intent.CANCELLATION:
+        return _resume_previous_workflow(pending_switch, event, result, state)
+
+    if result.intent == Intent.CONFIRMATION:
+        if result.confirmation_signal == ConfirmationSignal.YES:
+            state.pending_switch = None
+            state.entities = {}
+            state.pending_action = None
+            target_decision = decision.model_copy(
+                update={
+                    "target": _target_route_for_intent(pending_switch.target_intent),
+                    "intent": pending_switch.target_intent,
+                    "workflow_intent": pending_switch.target_intent,
+                }
+            )
+            return _handle_new_intent(target_decision, event, result, state)
+
+        if result.confirmation_signal == ConfirmationSignal.NO:
+            return _resume_previous_workflow(pending_switch, event, result, state)
+
+    return _response(
+        event,
+        result,
+        state,
+        ResponseKey.WORKFLOW_SWITCH_CLARIFICATION,
+        ResponseType.CONFIRMATION_CLARIFICATION,
+    )
+
+
+def _resume_previous_workflow(
+    pending_switch: PendingWorkflowSwitch,
+    event: UserTranscriptEvent,
+    result: NLUResult,
+    state: ConversationState,
+) -> AgentResponseEvent:
+    state.pending_switch = None
+    state.current_intent = pending_switch.previous_intent.value
+    state.current_step = pending_switch.previous_step
+    state.entities = dict(pending_switch.previous_entities)
+    state.pending_action = (
+        dict(pending_switch.previous_pending_action)
+        if pending_switch.previous_pending_action is not None
+        else None
+    )
+
+    if pending_switch.previous_intent == Intent.BLOCK_CARD:
+        if state.current_step == "awaiting_confirmation" or state.pending_action is not None:
+            return _response(
+                event,
+                result,
+                state,
+                ResponseKey.ASK_CONFIRMATION,
+                ResponseType.MISSING_INFORMATION,
+                action="blocking this card",
+            )
+        decision = RouteDecision(
+            target=RouteTarget.CONTINUE_WORKFLOW,
+            intent=Intent.BLOCK_CARD,
+            workflow_intent=Intent.BLOCK_CARD,
+            reason="Resume the previous workflow after rejecting a switch.",
+        )
+        return _continue_workflow(decision, event, result, state)
+
+    state.current_step = "awaiting_intent_routing"
+    return _response(
+        event,
+        result,
+        state,
+        ResponseKey.WORKFLOW_UNAVAILABLE,
+        ResponseType.WORKFLOW_UNAVAILABLE,
+    )
+
+
+def _target_route_for_intent(intent: Intent) -> RouteTarget:
+    return {
+        Intent.GREETING: RouteTarget.GREETING,
+        Intent.KB_QUERY: RouteTarget.KB_QUERY,
+        Intent.PERSONAL_BANKING_QUERY: RouteTarget.PERSONAL_BANKING_QUERY,
+        Intent.BLOCK_CARD: RouteTarget.BLOCK_CARD,
+        Intent.OTHER_BANKING_ACTION: RouteTarget.OTHER_BANKING_ACTION,
+    }.get(intent, RouteTarget.CLARIFICATION)
+
+
+def _restore_previous_workflow(state: ConversationState) -> None:
+    """Restore the old workflow snapshot without activating the proposed target."""
+    pending_switch = state.pending_switch
+    if pending_switch is None:
+        return
+    state.pending_switch = None
+    state.current_intent = pending_switch.previous_intent.value
+    state.current_step = pending_switch.previous_step
+    state.entities = dict(pending_switch.previous_entities)
+    state.pending_action = (
+        dict(pending_switch.previous_pending_action)
+        if pending_switch.previous_pending_action is not None
+        else state.pending_action
+    )
+
+
+def _workflow_description(intent: Intent | None) -> str:
+    descriptions = {
+        Intent.BLOCK_CARD: "block your debit card",
+        Intent.PERSONAL_BANKING_QUERY: "check your account balance",
+        Intent.KB_QUERY: "get banking information",
+        Intent.OTHER_BANKING_ACTION: "handle another banking request",
+        Intent.GREETING: "starting a conversation",
+    }
+    return descriptions.get(intent, "your current request")
+
+
+def _complete_workflow(state: ConversationState) -> None:
+    """Clear completed non-stateful workflow context but preserve history."""
+    state.current_intent = None
+    state.current_step = "completed"
+    state.entities = {}
+    state.pending_switch = None
 
 
 

@@ -1,4 +1,3 @@
-
 """System instructions for multilingual banking transcript understanding."""
 
 SYSTEM_INSTRUCTIONS = """
@@ -33,15 +32,12 @@ Classification rules:
    customer's own financial records.
 2. "How do I block my card?" is KB_QUERY; "Block my card" is BLOCK_CARD.
 3. A lost or stolen card implies BLOCK_CARD.
-4. When a confirmation is pending:
-   - A plain YES or NO is CONFIRMATION.
-   - A clear instruction to stop, cancel, withdraw, or abandon the
-     operation is CANCELLATION, even if it also contains NO.
-   - Examples:
-     "No" -> CONFIRMATION, signal NO.
-     "No, don't block it" -> CANCELLATION, signal NO.
-     "Stop the operation" -> CANCELLATION.
-     "Yes, proceed" -> CONFIRMATION, signal YES.
+4. When a workflow switch is pending:
+   - The customer's next reply refers to the switch question, not the active workflow.
+   - A plain YES or NO is CONFIRMATION with the corresponding confirmation signal.
+   - UNCLEAR or ambiguous replies are CONFIRMATION with UNCLEAR, not an application action.
+   - UNKNOWN means no confident interpretation is available.
+   - Do not use the active workflow to reinterpret the switch reply.
 5. Use conversation history to interpret short replies and ongoing workflows.
 6. Never infer missing entities or invent information.
 7. A confirmation signal is not authorization to execute an operation.

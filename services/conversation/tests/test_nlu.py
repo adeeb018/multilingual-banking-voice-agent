@@ -25,7 +25,7 @@ from app.nlu.schemas import (
     Sentiment,
 )
 from app.nlu.service import NLUService
-from app.state.conversation_state import ConversationState
+from app.state.conversation_state import ConversationState, PendingWorkflowSwitch
 
 
 def make_result(
@@ -318,3 +318,26 @@ def test_gemini_timeout_and_api_errors_are_controlled(
         assert config.response_schema is NLUResult
         assert config.response_mime_type == "application/json"
         assert config.http_options.timeout > 0
+
+
+def test_pending_switch_context_is_passed_to_nlu() -> None:
+    fake = FakeGemini(json.dumps(make_result(Intent.CONFIRMATION, confirmation=ConfirmationSignal.YES)))
+    service = NLUService(fake)
+    state = ConversationState(
+        call_session_id="call-1",
+        current_intent="BLOCK_CARD",
+        current_step="awaiting_workflow_switch_confirmation",
+        pending_switch=PendingWorkflowSwitch(
+            target_intent=Intent.PERSONAL_BANKING_QUERY,
+            previous_intent=Intent.BLOCK_CARD,
+            previous_step="selecting_card",
+            previous_entities={"card_type": "DEBIT"},
+        ),
+    )
+
+    asyncio.run(service.analyze("Yes", "en", state))
+
+    assert fake.last_input is not None
+    assert fake.last_input.workflow_context.pending_switch is True
+    assert fake.last_input.workflow_context.proposed_switch_intent == "PERSONAL_BANKING_QUERY"
+    assert fake.last_input.workflow_context.current_intent == "BLOCK_CARD"

@@ -1,6 +1,7 @@
 """Unit tests for isolated, bounded in-memory conversation state."""
 
-from app.state.conversation_state import ConversationState
+from app.nlu.schemas import Intent
+from app.state.conversation_state import ConversationState, PendingWorkflowSwitch
 from app.state.manager import MAX_CONVERSATION_EXCHANGES, StateManager
 
 
@@ -18,6 +19,7 @@ def test_create_state_uses_sensible_defaults() -> None:
     assert state.auth_status == "not_started"
     assert state.pending_action is None
     assert state.failed_turns == 0
+    assert state.pending_switch is None
 
 
 def test_retrieve_existing_state() -> None:
@@ -119,3 +121,27 @@ def test_update_missing_state_returns_false() -> None:
     manager = StateManager()
 
     assert not manager.update_state(ConversationState(call_session_id="missing"))
+
+
+def test_pending_switch_is_preserved_and_isolated_between_sessions() -> None:
+    manager = StateManager()
+    first = manager.create_state("call-123")
+    second = manager.create_state("call-456")
+
+    first.pending_switch = PendingWorkflowSwitch(
+        target_intent=Intent.PERSONAL_BANKING_QUERY,
+        previous_intent=Intent.BLOCK_CARD,
+        previous_step="selecting_card",
+        previous_entities={"card_type": "DEBIT"},
+    )
+    assert manager.update_state(first)
+
+    stored_first = manager.get_state("call-123")
+    stored_second = manager.get_state("call-456")
+
+    assert stored_first is not None
+    assert stored_first.pending_switch is not None
+    assert stored_first.pending_switch.target_intent == Intent.PERSONAL_BANKING_QUERY
+    assert stored_first.pending_switch.previous_entities == {"card_type": "DEBIT"}
+    assert stored_second is not None
+    assert stored_second.pending_switch is None

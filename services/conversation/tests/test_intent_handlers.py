@@ -238,11 +238,13 @@ def test_confident_competing_intent_asks_before_switching_and_preserves_state() 
     )
 
     assert response.response_type == "workflow_switch_confirmation"
-    assert "continue with" in response.spoken_response
-    assert "switch to a different request" in response.spoken_response
+    assert "trying to block your debit card" in response.spoken_response
+    assert "check your account balance" in response.spoken_response
     assert state.current_intent == "BLOCK_CARD"
-    assert state.current_step == "selecting_card"
+    assert state.current_step == "awaiting_workflow_switch_confirmation"
     assert state.entities == {"card_type": "DEBIT"}
+    assert state.pending_switch is not None
+    assert state.pending_switch.target_intent == Intent.PERSONAL_BANKING_QUERY
 
 
 def test_human_transfer_is_placeholder_without_state_reset() -> None:

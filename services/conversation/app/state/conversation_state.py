@@ -4,6 +4,20 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.nlu.schemas import Intent
+
+
+class PendingWorkflowSwitch(BaseModel):
+    """Snapshot of the workflow to restore if a proposed switch is rejected."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    target_intent: Intent
+    previous_intent: Intent
+    previous_step: str
+    previous_entities: dict[str, Any] = Field(default_factory=dict)
+    previous_pending_action: dict[str, Any] | None = None
+
 
 class ConversationState(BaseModel):
     """State retained only for the lifetime of a single call connection."""
@@ -19,3 +33,4 @@ class ConversationState(BaseModel):
     auth_status: str = "not_started"
     pending_action: dict[str, Any] | None = None
     failed_turns: int = Field(default=0, ge=0)
+    pending_switch: PendingWorkflowSwitch | None = None

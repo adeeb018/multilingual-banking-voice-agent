@@ -81,7 +81,16 @@ class NLUService:
             workflow_context=NLUWorkflowContext(
                 current_step=state.current_step,
                 current_intent=state.current_intent,
-                confirmation_pending=state.pending_action is not None,
+                confirmation_pending=(
+                    state.pending_action is not None
+                    or state.current_step == "awaiting_confirmation"
+                ),
+                pending_switch=state.pending_switch is not None,
+                proposed_switch_intent=(
+                    state.pending_switch.target_intent.value
+                    if state.pending_switch is not None
+                    else None
+                ),
             ),
         )
 

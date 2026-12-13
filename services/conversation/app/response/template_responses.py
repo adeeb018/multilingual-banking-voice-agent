@@ -28,6 +28,9 @@ class ResponseKey(StrEnum):
     HUMAN_TRANSFER = "human_transfer"
     UNKNOWN_INTENT = "unknown_intent"
     SECURITY_WARNING = "security_warning"
+    WORKFLOW_SWITCH_CLARIFICATION = "workflow_switch_clarification"
+    WORKFLOW_SWITCH_ACCEPTED = "workflow_switch_accepted"
+    WORKFLOW_SWITCH_REJECTED = "workflow_switch_rejected"
 
 SUPPORTED_LANGUAGES = tuple(language.value for language in SupportedLanguage)
 EMERGENCY_RESPONSE = "I'm sorry, I can't provide that response right now."
