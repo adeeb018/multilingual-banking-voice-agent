@@ -4,10 +4,11 @@ These handlers only update Section B's local conversation context. They do not
 call Section C, authorize, prepare, or execute banking operations.
 """
 
+from contracts import AgentResponseEvent, UserTranscriptEvent
+
 from app.nlu.schemas import ConfirmationSignal, Intent, NLUResult
 from app.response import ResponseKey, SupportedLanguage, response_service
 from app.router.intent_router import RouteDecision, RouteTarget
-from app.schemas import AgentResponseEvent, UserTranscriptEvent
 from app.state.conversation_state import ConversationState
 
 

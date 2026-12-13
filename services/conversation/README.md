@@ -97,6 +97,36 @@ held as Pydantic `SecretStr` and is revealed only when passed to its SDK client.
 Tests can override settings directly or supply a fake SDK client without
 accessing or printing a real key.
 
+### Install and run
+
+The shared contracts package requires Python 3.11 or newer. The repository has
+no declared Python floor; Section B uses `enum.StrEnum`, which requires Python
+3.11, so the shared package declares `requires-python = ">=3.11"`. Its Pydantic
+dependency is compatible with Section B's existing Pydantic 2 dependency.
+
+For standalone Section B work, run these commands from
+`services/conversation`:
+
+```sh
+python -m pip install -r requirements-standalone.txt
+python -m uvicorn app.main:app --reload
+python -m pytest
+```
+
+From the monorepo root, install the Section B and local contracts dependencies,
+then run the service and its tests with the service directory on the import
+path:
+
+```sh
+python -m pip install -r requirements-conversation.txt
+python -m uvicorn app.main:app --app-dir services/conversation --reload
+python -m pytest -c services/conversation/pytest.ini services/conversation/tests
+```
+
+The two dependency manifests use paths appropriate to their respective
+working directories. Section B's `app.*` imports, absolute `.env` resolution,
+and existing `pytest.ini` are unchanged.
+
 `NLUResult` contains a controlled `intent`, structured optional entities
 (`card_type`, `card_last4`, `account_type`, `amount`, `currency`), `language`,
 controlled `sentiment`, confidence from 0 to 1, and a controlled

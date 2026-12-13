@@ -2,6 +2,8 @@
 
 import pytest
 
+from contracts import UserTranscriptEvent
+
 from app.handlers.intent_handlers import handle_route
 from app.nlu.schemas import (
     ConfirmationSignal,
@@ -11,7 +13,6 @@ from app.nlu.schemas import (
     Sentiment,
 )
 from app.router.intent_router import RouteDecision, RouteTarget
-from app.schemas import UserTranscriptEvent
 from app.state.conversation_state import ConversationState
 
 

@@ -18,6 +18,15 @@ from app.state import state_manager
 from app.state.conversation_state import ConversationState
 
 client = TestClient(app)
+AGENT_RESPONSE_FIELDS = {
+    "event",
+    "call_session_id",
+    "turn_id",
+    "spoken_response",
+    "response_language",
+    "decision",
+    "response_type",
+}
 
 
 @pytest.fixture(autouse=True)
@@ -56,6 +65,7 @@ def test_new_websocket_creates_state_and_sends_initial_greeting() -> None:
         assert state.conversation_history == []
 
     assert response["event"] == "agent_response"
+    assert set(response) == AGENT_RESPONSE_FIELDS
     assert response["call_session_id"] == call_id
     assert response["turn_id"] == "initial"
     assert response["decision"] == "greeting"
@@ -96,6 +106,7 @@ def test_transcript_uses_existing_state_and_updates_history() -> None:
 
     assert greeting["decision"] == "greeting"
     assert response["event"] == "agent_response"
+    assert set(response) == AGENT_RESPONSE_FIELDS
     assert response["call_session_id"] == call_id
     assert response["turn_id"] == "turn-12"
     assert response["decision"] == "clarify"

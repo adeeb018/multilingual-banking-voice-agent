@@ -5,9 +5,10 @@ from uuid import uuid4
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
+from contracts import UserTranscriptEvent
+
 from app.handlers.conversation import create_initial_greeting, process_turn
 from app.nlu.errors import NLUServiceError
-from app.schemas import UserTranscriptEvent
 from app.state import state_manager
 
 router = APIRouter()

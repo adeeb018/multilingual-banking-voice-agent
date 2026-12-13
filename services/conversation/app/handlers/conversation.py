@@ -1,6 +1,7 @@
 """Deterministic conversation logic, independent of the API transport."""
 
-from app.schemas import AgentResponseEvent, UserTranscriptEvent
+from contracts import AgentResponseEvent, UserTranscriptEvent
+
 from app.nlu import nlu_service
 from app.handlers.intent_handlers import handle_route
 from app.response import ResponseKey, response_service

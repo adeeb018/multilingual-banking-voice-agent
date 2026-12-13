@@ -5,6 +5,8 @@ from collections.abc import Sequence
 
 import pytest
 
+from contracts import UserTranscriptEvent
+
 from app.handlers.conversation import process_turn
 from app.nlu import nlu_service
 from app.nlu.schemas import (
@@ -14,7 +16,6 @@ from app.nlu.schemas import (
     NLUResult,
     Sentiment,
 )
-from app.schemas import UserTranscriptEvent
 from app.state.conversation_state import ConversationState
 
 
