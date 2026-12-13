@@ -9,6 +9,7 @@ from pydantic import BaseModel, ValidationError
 from contracts import (
     AgentResponseEvent,
     Decision,
+    DtmfEvent,
     ErrorCode,
     ErrorEvent,
     EventType,
@@ -41,6 +42,13 @@ AGENT_RESPONSE = {
     "decision": "clarify",
     "response_type": "missing_information",
 }
+DTMF = {
+    **ENVELOPE,
+    "event": "dtmf",
+    "purpose": "tpin_entry",
+    "digits": "4821",
+    "complete": True,
+}
 ERROR_EVENT = {
     **ENVELOPE,
     "event": "error",
@@ -54,8 +62,22 @@ def test_event_enum_values_are_exact() -> None:
     assert [event.value for event in EventType] == [
         "user_transcript",
         "agent_response",
+        "dtmf",
         "error",
     ]
+
+
+def test_dtmf_digits_stay_out_of_repr_but_still_serialize() -> None:
+    event = DtmfEvent.model_validate(DTMF)
+
+    assert "4821" not in repr(event)
+    assert event.model_dump()["digits"] == "4821"
+
+
+@pytest.mark.parametrize("digits", ["", "12a4", "1" * 33])
+def test_dtmf_rejects_anything_that_is_not_keypad_input(digits: str) -> None:
+    with pytest.raises(ValidationError):
+        DtmfEvent.model_validate({**DTMF, "digits": digits})
 
 
 def test_decision_values_are_exact() -> None:
