@@ -1,0 +1,328 @@
+import { useEffect, useRef, useState } from 'react'
+import { initialBank, redact, route, samples } from './engine/mockBankRouter.js'
+import { openCapture } from './services/capture.js'
+import { synthesize, transcribe } from './services/sarvamClient.js'
+
+import { createDemoPin } from './engine/demoPin.js'
+
+const clock = () => new Date().toISOString()
+const elapsed = (start) => Math.round(performance.now() - start)
+const read = (name, fallback) => {
+  try { return localStorage.getItem(name) ?? fallback } catch { return fallback }
+}
+const save = (name, value) => {
+  try { localStorage.setItem(name, value) } catch { /* Keep settings in this tab. */ }
+}
+const inputPhases = ['ready', 'speaking', 'synthesizing']
+
+export default function useVoiceDesk() {
+  const [key, setKey] = useState(() => read('vyuha-key', import.meta.env.VITE_SARVAM_API_KEY || ''))
+  const [offline, setOffline] = useState(() => read('vyuha-offline', 'true') === 'true')
+  const [bank, setBank] = useState(initialBank)
+  const [status, setStatus] = useState('idle')
+  const [turns, setTurns] = useState([])
+  const [audit, setAudit] = useState([])
+  const [pinLength, setPinLength] = useState(0)
+  const [demoPin, setDemoPin] = useState('')
+  const [level, setLevel] = useState(0)
+  const [error, setError] = useState('')
+  const [barge, setBarge] = useState(null)
+  const [auto, setAuto] = useState(false)
+  const [sample, setSample] = useState('')
+  const [seconds, setSeconds] = useState(0)
+  const audio = useRef(null)
+  const rt = useRef({ bank: initialBank(), session: 0, status: 'idle', pin: '', sequence: 0 }).current
+  const latest = useRef({})
+  latest.current = { key, offline, auto, sample, tick, beginRecording }
+
+  function phase(value) {
+    rt.status = value
+    setStatus(value)
+  }
+  function log(event, details = {}) {
+    const item = { id: ++rt.sequence, timestamp: clock(), event, ...details }
+    setAudit((items) => [item, ...items])
+  }
+  function stopSpeech(interrupt = false) {
+    if (interrupt && rt.status === 'speaking' && rt.playback) {
+      rt.barge = { barge_in: true, interrupted_text: rt.playback.text }
+      setBarge(rt.barge)
+      log('BARGE_IN', rt.barge)
+    }
+    rt.playback?.finish()
+    rt.playback = null
+    if (audio.current) {
+      audio.current.pause()
+      audio.current.removeAttribute('src')
+      audio.current.load()
+    }
+    if (rt.utterance) {
+      rt.utterance = null
+      window.speechSynthesis?.cancel()
+    }
+  }
+
+  async function speak(text, language, start, update) {
+    const controller = new AbortController()
+    const playback = {
+      text,
+      finish() {
+        controller.abort()
+        update({ turn_latency_ms: elapsed(start) })
+      },
+    }
+    rt.playback = playback
+    const done = () => {
+      if (rt.playback !== playback) return
+      playback.finish()
+      rt.playback = null
+      rt.utterance = null
+      phase('ready')
+    }
+    const began = () => {
+      if (rt.playback !== playback) return
+      update({ ttfa_ms: elapsed(start) })
+      phase('speaking')
+    }
+    const fail = (cause) => {
+      if (rt.playback !== playback) return
+      setError(cause)
+      log('PLAYBACK_ERROR')
+      done()
+    }
+    const { offline: mock, key: subscription } = latest.current
+    if (mock) {
+      const voice = window.speechSynthesis?.getVoices().find((item) =>
+        item.localService && item.lang.startsWith(language.slice(0, 2)))
+      if (!voice) return done()
+      const utterance = new SpeechSynthesisUtterance(text)
+      utterance.voice = voice
+      utterance.lang = language
+      utterance.onstart = began
+      utterance.onend = done
+      utterance.onerror = () => fail('The installed browser voice could not play this reply.')
+      rt.utterance = utterance
+      phase('synthesizing')
+      window.speechSynthesis.speak(utterance)
+      return
+    }
+
+    phase('synthesizing')
+    const timeout = setTimeout(() => fail('Sarvam speech playback timed out.'), 20_000)
+    controller.signal.addEventListener('abort', () => clearTimeout(timeout), { once: true })
+    try {
+      const source = await synthesize(text, language, subscription, controller.signal)
+      if (controller.signal.aborted) return
+      const player = audio.current
+      player.onplaying = began
+      player.onended = done
+      player.onerror = () => fail('The Sarvam audio could not be played.')
+      player.src = source
+      await player.play()
+    } catch (cause) {
+      fail(cause.message)
+    } finally {
+      clearTimeout(timeout)
+    }
+  }
+
+  function dispatch(event, start = performance.now()) {
+    const result = route(rt.bank, event)
+    if (!result) {
+      if (event.type === 'speech') phase('ready')
+      return
+    }
+    rt.bank = result.state
+    setBank(result.state)
+    setSeconds(result.state.pending ? Math.max(0, Math.ceil((result.state.pending.expires_at - Date.now()) / 1000)) : 0)
+    if (!result.state.after_pin) {
+      rt.pin = ''
+      setPinLength(0)
+    }
+    const id = ++rt.sequence
+    const base = { call_session_id: rt.callId, turn_id: id }
+    const interruption = rt.barge || { barge_in: false }
+    const incoming = event.type === 'speech'
+      ? { ...base, type: 'user_transcript', transcript: redact(event.transcript), language_code: event.language_code, stt_confidence: event.stt_confidence, source: event.source, ...interruption }
+      : event.type === 'pin' ? { ...base, type: 'dtmf_verification', verified: event.verified, ...interruption }
+        : event.type === 'push' ? { ...base, type: 'app_approval', approved: event.approved, ...interruption } : null
+    if (incoming) rt.barge = null
+    const outgoing = {
+      ...base, action: result.action, spoken_response: result.text, auth_level: result.state.auth_level,
+      confirmation_token: result.state.pending?.confirmation_token ?? null,
+      expires_at: result.state.pending?.expires_at ?? null,
+      card_status: result.state.card_status, channels: result.state.channels,
+      warm_transfer: result.state.transfer, ttfa_ms: null, turn_latency_ms: elapsed(start),
+    }
+    const stamp = clock()
+    setTurns((items) => [...items, { id, stamp, incoming, outgoing }])
+    log(result.action, { turn_id: id, auth_level: outgoing.auth_level, confirmation_token: outgoing.confirmation_token })
+    const update = (patch) => setTurns((items) => items.map((item) => item.id === id
+      ? { ...item, outgoing: { ...item.outgoing, ...patch } } : item))
+    if (event.type !== 'tick') void speak(result.text, rt.language || 'hi-IN', start, update)
+  }
+
+  async function recorded(blob, session) {
+    if (rt.session !== session) return
+    const start = performance.now()
+    phase('transcribing')
+    const config = latest.current
+    const controller = new AbortController()
+    rt.request = controller
+    const timeout = setTimeout(() => controller.abort(), 20_000)
+    try {
+      if (!blob.size) throw new Error('The microphone returned an empty recording.')
+      const fixture = config.offline ? samples[config.sample] : null
+      if (config.offline && !fixture) return phase('ready')
+      const event = fixture
+        ? { transcript: fixture[1], language_code: fixture[2], stt_confidence: .96, source: 'mock_mic' }
+        : { ...await transcribe(blob, config.key, controller.signal), source: 'sarvam' }
+      if (rt.session !== session) return
+      rt.language = event.language_code
+      dispatch({ ...event, type: 'speech' }, start)
+    } catch (cause) {
+      if (rt.session !== session) return
+      setError(controller.signal.aborted ? 'Sarvam transcription timed out. Try again.' : cause.message)
+      log('CAPTURE_ERROR')
+      phase('ready')
+    } finally {
+      clearTimeout(timeout)
+      if (rt.request === controller) rt.request = null
+    }
+  }
+
+  function beginRecording() {
+    if (!rt.capture || !inputPhases.includes(rt.status)) return
+    stopSpeech(true)
+    setError('')
+    const session = rt.session
+    const failed = (cause) => {
+      if (rt.session !== session) return
+      rt.capture?.close()
+      rt.capture = null
+      log('CAPTURE_ERROR')
+      setError(cause.message)
+      phase('ready')
+    }
+    try {
+      rt.capture.start((blob) => void recorded(blob, session), failed)
+      phase('recording')
+    } catch (cause) { failed(cause) }
+  }
+
+  async function mic() {
+    if (rt.status === 'recording') return rt.capture?.stop()
+    if (!inputPhases.includes(rt.status) || (latest.current.offline && latest.current.sample === '')) return
+    if (rt.capture) return beginRecording()
+    stopSpeech(true)
+    setError('')
+    phase('connecting')
+    const session = rt.session
+    try {
+      const capture = await openCapture({
+        level: (value) => { if (rt.session === session) setLevel(value) },
+        voice: () => {
+          if (rt.session === session && !latest.current.offline && (rt.status === 'speaking' ||
+              (latest.current.auto && rt.status === 'ready'))) latest.current.beginRecording()
+        },
+        quiet: () => { if (rt.session === session) rt.capture?.stop() },
+      })
+      if (rt.session !== session) return capture.close()
+      rt.capture = capture
+      phase('ready')
+      beginRecording()
+    } catch (cause) {
+      if (rt.session !== session) return
+      setError(cause.name === 'NotAllowedError' ? 'Microphone permission was denied. Allow access or try a sample.' : cause.message)
+      log('CAPTURE_ERROR')
+      phase('ready')
+    }
+  }
+
+  function tick() {
+    if (rt.status === 'idle' || !rt.bank.pending) return
+    setSeconds(Math.max(0, Math.ceil((rt.bank.pending.expires_at - Date.now()) / 1000)))
+    dispatch({ type: 'tick' })
+  }
+
+  function close() {
+    rt.session += 1
+    rt.request?.abort()
+    rt.request = null
+    rt.capture?.close()
+    rt.capture = null
+    rt.pin = ''
+    rt.demoPin = ''
+    stopSpeech()
+  }
+  useEffect(() => {
+    const timer = setInterval(() => latest.current.tick(), 200)
+    return () => { clearInterval(timer); close() }
+  }, [])
+
+  function toggleCall() {
+    if (rt.status !== 'idle') {
+      close()
+      rt.bank = { ...rt.bank, pending: null, after_pin: null, auth_level: 'L0' }
+      setBank(rt.bank)
+      setPinLength(0)
+      setDemoPin('')
+      setLevel(0)
+      setSeconds(0)
+      setError('')
+      log('CALL_ENDED')
+      phase('idle')
+      return
+    }
+    if (!latest.current.offline && !latest.current.key.trim()) return
+    rt.session += 1
+    rt.callId = crypto.randomUUID?.() || 'demo-' + Date.now()
+    rt.bank = initialBank()
+    rt.barge = null
+    rt.language = 'en-IN'
+    rt.demoPin = createDemoPin()
+    setDemoPin(rt.demoPin)
+    setBank(rt.bank)
+    setTurns([])
+    setAudit([])
+    setBarge(null)
+    setError('')
+    phase('ready')
+    log('CALL_STARTED', { mode: latest.current.offline ? 'mock' : 'live' })
+  }
+
+  function send(event) {
+    if (!inputPhases.includes(rt.status)) return
+    stopSpeech(true)
+    setError('')
+    phase('ready')
+    if (event.language_code) rt.language = event.language_code
+    dispatch(event)
+  }
+
+  function keypad(value) {
+    if (!inputPhases.includes(rt.status) || !rt.bank.after_pin) return
+    if (value === '*') rt.pin = rt.pin.slice(0, -1)
+    else if (value === '#') {
+      if (rt.pin.length !== 4) return setError('Enter four digits before pressing #.')
+      const verified = rt.pin === rt.demoPin
+      rt.pin = ''
+      setPinLength(0)
+      return send({ type: 'pin', verified })
+    } else if (rt.pin.length < 4) rt.pin += value
+    setPinLength(rt.pin.length)
+  }
+
+  return {
+    active: status !== 'idle', canStart: offline || Boolean(key.trim()), canInput: inputPhases.includes(status),
+    micAvailable: !offline || sample !== '',
+    key, offline, bank, status, turns, audit, demoPin, pinLength, level, error, barge, auto, sample, seconds, audio,
+    toggleCall, mic, keypad, setAuto, setSample,
+    setKey(value) { setKey(value); save('vyuha-key', value) },
+    setOffline(value) { setOffline(value); save('vyuha-offline', String(value)) },
+    quick(transcript, language_code, stt_confidence = .97) {
+      send({ type: 'speech', transcript, language_code, stt_confidence, source: 'sample' })
+    },
+    push(approved) { send({ type: 'push', approved }) },
+  }
+}
