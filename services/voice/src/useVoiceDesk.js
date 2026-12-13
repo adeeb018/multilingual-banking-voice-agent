@@ -16,7 +16,6 @@ const save = (name, value) => {
 const inputPhases = ['ready', 'speaking', 'synthesizing']
 
 export default function useVoiceDesk() {
-  const [key, setKey] = useState(() => read('vyuha-key', import.meta.env.VITE_SARVAM_API_KEY || ''))
   const [offline, setOffline] = useState(() => read('vyuha-offline', 'true') === 'true')
   const [bank, setBank] = useState(initialBank)
   const [status, setStatus] = useState('idle')
@@ -33,7 +32,7 @@ export default function useVoiceDesk() {
   const audio = useRef(null)
   const rt = useRef({ bank: initialBank(), session: 0, status: 'idle', pin: '', sequence: 0 }).current
   const latest = useRef({})
-  latest.current = { key, offline, auto, sample, tick, beginRecording }
+  latest.current = { offline, auto, sample, tick, beginRecording }
 
   function phase(value) {
     rt.status = value
@@ -90,7 +89,7 @@ export default function useVoiceDesk() {
       log('PLAYBACK_ERROR')
       done()
     }
-    const { offline: mock, key: subscription } = latest.current
+    const { offline: mock } = latest.current
     if (mock) {
       const voice = window.speechSynthesis?.getVoices().find((item) =>
         item.localService && item.lang.startsWith(language.slice(0, 2)))
@@ -111,7 +110,7 @@ export default function useVoiceDesk() {
     const timeout = setTimeout(() => fail('Sarvam speech playback timed out.'), 20_000)
     controller.signal.addEventListener('abort', () => clearTimeout(timeout), { once: true })
     try {
-      const source = await synthesize(text, language, subscription, controller.signal)
+      const source = await synthesize(text, language, controller.signal)
       if (controller.signal.aborted) return
       const player = audio.current
       player.onplaying = began
@@ -176,7 +175,7 @@ export default function useVoiceDesk() {
       if (config.offline && !fixture) return phase('ready')
       const event = fixture
         ? { transcript: fixture[1], language_code: fixture[2], stt_confidence: .96, source: 'mock_mic' }
-        : { ...await transcribe(blob, config.key, controller.signal), source: 'sarvam' }
+        : { ...await transcribe(blob, controller.signal), source: 'sarvam' }
       if (rt.session !== session) return
       rt.language = event.language_code
       dispatch({ ...event, type: 'speech' }, start)
@@ -256,6 +255,7 @@ export default function useVoiceDesk() {
     stopSpeech()
   }
   useEffect(() => {
+    try { localStorage.removeItem('vyuha-key') } catch { /* Storage can be unavailable. */ }
     const timer = setInterval(() => latest.current.tick(), 200)
     return () => { clearInterval(timer); close() }
   }, [])
@@ -274,7 +274,6 @@ export default function useVoiceDesk() {
       phase('idle')
       return
     }
-    if (!latest.current.offline && !latest.current.key.trim()) return
     rt.session += 1
     rt.callId = crypto.randomUUID?.() || 'demo-' + Date.now()
     rt.bank = initialBank()
@@ -314,11 +313,10 @@ export default function useVoiceDesk() {
   }
 
   return {
-    active: status !== 'idle', canStart: offline || Boolean(key.trim()), canInput: inputPhases.includes(status),
+    active: status !== 'idle', canInput: inputPhases.includes(status),
     micAvailable: !offline || sample !== '',
-    key, offline, bank, status, turns, audit, demoPin, pinLength, level, error, barge, auto, sample, seconds, audio,
+    offline, bank, status, turns, audit, demoPin, pinLength, level, error, barge, auto, sample, seconds, audio,
     toggleCall, mic, keypad, setAuto, setSample,
-    setKey(value) { setKey(value); save('vyuha-key', value) },
     setOffline(value) { setOffline(value); save('vyuha-offline', String(value)) },
     quick(transcript, language_code, stt_confidence = .97) {
       send({ type: 'speech', transcript, language_code, stt_confidence, source: 'sample' })

@@ -15,10 +15,9 @@ export default function CallerConsole({ desk }) {
     <section className="panel caller">
       <h2 className="panel-title"><Phone size={18} /> Caller console</h2>
       <div className="panel-body stack">
-        <button type="button" className={desk.active ? 'button danger full' : 'button primary full'} disabled={!desk.active && !desk.canStart} onClick={desk.toggleCall}>
+        <button type="button" className={desk.active ? 'button danger full' : 'button primary full'} onClick={desk.toggleCall}>
           {desk.active ? <PhoneOff size={17} /> : <Phone size={17} />}{desk.active ? 'End call' : 'Start call'}
         </button>
-        {!desk.active && !desk.canStart && <p className="muted small">Enter your Sarvam API key to start a live call.</p>}
         <div className="voice-box">
           <div className="voice-label"><AudioLines size={15} /> {statuses[desk.status]}</div>
           <div className={'wave ' + (recording || speaking ? 'wave-live' : '')} aria-hidden="true">
