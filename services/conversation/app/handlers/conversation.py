@@ -1,6 +1,15 @@
 """Deterministic conversation logic, independent of the API transport."""
 
-from contracts import AgentResponseEvent, UserTranscriptEvent
+from datetime import UTC, datetime
+from uuid import uuid4
+
+from contracts import (
+    AgentResponseEvent,
+    Decision,
+    EventType,
+    ResponseType,
+    UserTranscriptEvent,
+)
 
 from app.nlu import nlu_service
 from app.handlers.intent_handlers import handle_route
@@ -14,13 +23,16 @@ def create_initial_greeting(
 ) -> AgentResponseEvent:
     localized = response_service.get_response(ResponseKey.GREETING, "en")
     return AgentResponseEvent(
-        event="agent_response",
+        event=EventType.AGENT_RESPONSE,
+        schema_version=1,
+        message_id=uuid4(),
         call_session_id=call_session_id,
         turn_id="initial",
+        occurred_at=datetime.now(UTC),
         spoken_response=localized.text,
         response_language=localized.language,
-        decision="greeting",
-        response_type="greeting",
+        decision=Decision.GREETING,
+        response_type=ResponseType.GREETING,
     )
 
 

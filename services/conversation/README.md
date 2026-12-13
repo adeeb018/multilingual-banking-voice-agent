@@ -15,9 +15,9 @@ execution remain out of scope.
 - `app/api/websocket.py` implements `WS /ws/call/{call_session_id}`. It validates
   incoming JSON, protects session ownership, creates state on connect, awaits
   turn processing, records history, and cleans up state on disconnect.
-- `app/schemas.py` defines the Pydantic `UserTranscriptEvent` and
-  `AgentResponseEvent` protocol models. The repository's shared schema modules
-  are currently empty, so these models stay local to Section B.
+- `packages/contracts/src/contracts/` defines the shared Section A/B event
+  envelope, event models, and public wire enums. Section B imports these models
+  from `contracts`; its NLU, routing, and workflow schemas remain local.
 - `app/state/conversation_state.py` defines per-call `ConversationState`.
 - `app/state/manager.py` keeps independent state snapshots in memory, limits
   history to six exchanges, and sanitizes retained text.
@@ -52,6 +52,9 @@ execution remain out of scope.
   API, and invalid-output errors returned by the WebSocket as error events.
 - `tests/test_main.py` covers health, greeting, stateful WebSocket processing,
   cleanup, isolation, and validation with NLU mocked.
+- `tests/test_contract_events.py` pins the shared envelope, enum vocabularies,
+  serialization, timestamp/UUID validation, optional error turn ID, and strict
+  unknown-field handling.
 - `tests/test_state_manager.py` covers state defaults, lifecycle, isolation,
   copy behavior, bounded history, and redaction.
 - `tests/test_conversation.py` covers clarification and state updates with NLU
@@ -145,9 +148,110 @@ context.
 
 Missing provider keys, timeouts, rate limits, API/network errors, and malformed
 or schema-invalid output become controlled NLU errors. The WebSocket sends an
-error event and does not record an invented response or interpret an API
-failure as confirmation. Unexpected errors still propagate through the
-existing cleanup path.
+`ErrorEvent` and does not record an invented response or interpret an API
+failure as confirmation. Unexpected turn-processing and persistence errors
+also return the same safe error envelope; connection cleanup remains in
+`finally`.
+
+## Shared Section A/B WebSocket contract
+
+Every event uses a common JSON envelope:
+
+- `event`: required discriminator: `user_transcript`, `agent_response`, or
+  `error`.
+- `schema_version`: required integer literal `1` for this initial protocol.
+- `message_id`: required UUID identifying this individual message.
+- `call_session_id`: required nonempty call identifier.
+- `turn_id`: required nonempty turn identifier for transcript and response
+  messages; nullable/omitted only for connection-level errors.
+- `occurred_at`: required timezone-aware ISO-8601 datetime with UTC offset.
+  Send UTC, conventionally using the `Z` suffix.
+
+Models reject unrecognized fields. All timestamps are normalized to UTC for
+Python consumers. `detected_language` means the language identified for the
+incoming transcript; `response_language` means the catalog language actually
+selected for speech. Both are nonempty strings, not a closed enum, so new
+language identifiers can be introduced without changing this contract.
+
+### A → B: user transcript
+
+`stt_confidence` is required and inclusive from 0 to 1. `barge_in` is required
+and indicates whether the caller interrupted speech. `transcript` is the
+recognized text; `detected_language` is its language identifier.
+
+```json
+{
+  "event": "user_transcript",
+  "schema_version": 1,
+  "message_id": "c0a80123-4567-7890-abcd-ef0123456789",
+  "call_session_id": "CS-8841",
+  "turn_id": "7",
+  "occurred_at": "2026-12-13T10:15:30Z",
+  "transcript": "Mera debit card kho gaya hai",
+  "stt_confidence": 0.94,
+  "detected_language": "hinglish",
+  "barge_in": false
+}
+```
+
+### B → A: agent response
+
+`decision` is the high-level outcome (a client may use it for coarse UI
+behavior). `response_type` is the more specific category of this response.
+They are separate informational fields; neither authorizes or executes an
+operation, and Section A may consume either, both, or neither.
+
+Exact `decision` values: `greeting`, `human_transfer`, `cancelled`, `clarify`,
+`confirmation_received`, `workflow_unavailable`, `kb_query`,
+`personal_banking_query`, `other_banking_action`.
+
+Exact `response_type` values: `greeting`, `human_transfer`, `cancelled`,
+`clarification`, `workflow_switch_confirmation`, `confirmation_received`,
+`confirmation_clarification`, `missing_information`, `workflow_unavailable`,
+`kb_query`, `personal_banking_query`, `other_banking_action`.
+
+```json
+{
+  "event": "agent_response",
+  "schema_version": 1,
+  "message_id": "d0a80123-4567-7890-abcd-ef0123456789",
+  "call_session_id": "CS-8841",
+  "turn_id": "7",
+  "occurred_at": "2026-12-13T10:15:31Z",
+  "spoken_response": "Do debit card hain. Kaunsa block karun?",
+  "response_language": "hinglish",
+  "decision": "clarify",
+  "response_type": "missing_information"
+}
+```
+
+### Error event
+
+All WebSocket error branches use the same schema; internal Pydantic details and
+provider exception names are not sent to Section A. `turn_id` is `null` when an
+error cannot be associated with a turn. `retryable` is advisory.
+
+Exact public `code` values: `invalid_message`, `session_conflict`,
+`service_unavailable`, `internal_error`.
+
+```json
+{
+  "event": "error",
+  "schema_version": 1,
+  "message_id": "e0a80123-4567-7890-abcd-ef0123456789",
+  "call_session_id": "CS-8841",
+  "turn_id": null,
+  "occurred_at": "2026-12-13T10:15:32Z",
+  "code": "invalid_message",
+  "detail": "The message is not a valid user transcript event.",
+  "retryable": false
+}
+```
+
+`invalid_message` covers malformed JSON, invalid event payloads, and call-ID
+mismatches. `session_conflict` means the call ID is already active.
+`service_unavailable` covers failures in Section B's NLU dependency.
+`internal_error` covers conversation-state, processing, or persistence failures.
 
 ## Conversation state flow and storage
 
@@ -156,9 +260,9 @@ greeting without calling Gemini. For each valid transcript it retrieves that
 call's state, calls asynchronous NLU processing, routes the result using current
 workflow context, invokes a local placeholder handler, and persists the updated
 state and sanitized history before sending its localized response. The NLU
-language is preferred; Section A's detected language is used only when the NLU
-language is missing or unsupported. The response event reports the actual
-catalog language selected. Session ownership
+language is preferred; Section A's detected language is used when the NLU
+language is unsupported by the response catalog. The response event reports
+the actual catalog language selected. Session ownership
 prevents duplicate call IDs from overwriting or deleting another connection's
 state. Disconnect cleanup remains in `finally`.
 
@@ -168,18 +272,18 @@ six exchanges; existing storage sanitization may also redact ordinary numbers.
 
 ## Install and run
 
-From the repository root:
+From the monorepo root, install the service plus editable shared contract:
 
 ```bash
-python3 -m pip install -r services/conversation/requirements.txt
+python3 -m pip install -r requirements-conversation.txt
 cp services/conversation/.env.example services/conversation/.env  # then edit services/conversation/.env locally
-cd services/conversation
-uvicorn app.main:app --reload
+python3 -m uvicorn app.main:app --app-dir services/conversation --reload
 ```
 
 The health endpoint is at `http://127.0.0.1:8000/health`. Connect to
 `ws://127.0.0.1:8000/ws/call/{call_session_id}` and send a JSON object matching
-`UserTranscriptEvent` to receive an `AgentResponseEvent`.
+the shared `UserTranscriptEvent` envelope to receive an `AgentResponseEvent` or
+the standardized `ErrorEvent`.
 
 ## Run tests
 

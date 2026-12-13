@@ -2,6 +2,7 @@
 import asyncio
 import json
 import uuid
+from datetime import UTC, datetime
 
 import websockets
 
@@ -11,8 +12,11 @@ BASE_URL = "ws://127.0.0.1:8000"
 def create_transcript_payload(session_id, transcript, language):
     return {
         "event": "user_transcript",
+        "schema_version": 1,
+        "message_id": str(uuid.uuid4()),
         "call_session_id": session_id,
         "turn_id": str(uuid.uuid4()),
+        "occurred_at": datetime.now(UTC).isoformat(),
         "transcript": transcript,
         "stt_confidence": 0.95,
         "detected_language": language,

@@ -1,10 +1,16 @@
 """Unit tests for local-only deterministic intent handlers."""
 
+from datetime import UTC, datetime
+from uuid import uuid4
+
 import pytest
 
-from contracts import UserTranscriptEvent
+from contracts import Decision, ResponseType, UserTranscriptEvent
 
-from app.handlers.intent_handlers import handle_route
+from app.handlers.intent_handlers import (
+    _DECISION_BY_RESPONSE_TYPE,
+    handle_route,
+)
 from app.nlu.schemas import (
     ConfirmationSignal,
     Intent,
@@ -16,11 +22,42 @@ from app.router.intent_router import RouteDecision, RouteTarget
 from app.state.conversation_state import ConversationState
 
 
+@pytest.mark.parametrize(
+    ("response_type", "decision"),
+    [
+        (ResponseType.GREETING, Decision.GREETING),
+        (ResponseType.HUMAN_TRANSFER, Decision.HUMAN_TRANSFER),
+        (ResponseType.CANCELLED, Decision.CANCELLED),
+        (ResponseType.CLARIFICATION, Decision.CLARIFY),
+        (ResponseType.WORKFLOW_SWITCH_CONFIRMATION, Decision.CLARIFY),
+        (ResponseType.CONFIRMATION_RECEIVED, Decision.CONFIRMATION_RECEIVED),
+        (ResponseType.CONFIRMATION_CLARIFICATION, Decision.CLARIFY),
+        (ResponseType.MISSING_INFORMATION, Decision.CLARIFY),
+        (ResponseType.WORKFLOW_UNAVAILABLE, Decision.WORKFLOW_UNAVAILABLE),
+        (ResponseType.KB_QUERY, Decision.KB_QUERY),
+        (ResponseType.PERSONAL_BANKING_QUERY, Decision.PERSONAL_BANKING_QUERY),
+        (ResponseType.OTHER_BANKING_ACTION, Decision.OTHER_BANKING_ACTION),
+    ],
+)
+def test_every_response_type_has_its_intended_decision(
+    response_type: ResponseType,
+    decision: Decision,
+) -> None:
+    assert _DECISION_BY_RESPONSE_TYPE[response_type] is decision
+
+
+def test_decision_mapping_covers_every_response_type() -> None:
+    assert set(_DECISION_BY_RESPONSE_TYPE) == set(ResponseType)
+
+
 def make_event(transcript: str = "Please help") -> UserTranscriptEvent:
     return UserTranscriptEvent(
         event="user_transcript",
+        schema_version=1,
+        message_id=uuid4(),
         call_session_id="call-1",
         turn_id="turn-1",
+        occurred_at=datetime.now(UTC),
         transcript=transcript,
         stt_confidence=0.98,
         detected_language="en",

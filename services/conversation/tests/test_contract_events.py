@@ -1,117 +1,329 @@
-"""Compatibility tests for the shared Section A/B event models."""
+"""Compatibility and validation tests for shared A/B event contracts."""
+
+from datetime import datetime
+from uuid import UUID
 
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from contracts import AgentResponseEvent, UserTranscriptEvent
+from contracts import (
+    AgentResponseEvent,
+    Decision,
+    ErrorCode,
+    ErrorEvent,
+    EventType,
+    ResponseType,
+    UserTranscriptEvent,
+)
 
-
+MESSAGE_ID = "c0a80123-4567-7890-abcd-ef0123456789"
+OCCURRED_AT = "2026-12-13T10:15:30Z"
+ENVELOPE = {
+    "schema_version": 1,
+    "message_id": MESSAGE_ID,
+    "call_session_id": "CS-8841",
+    "turn_id": "7",
+    "occurred_at": OCCURRED_AT,
+}
 USER_TRANSCRIPT = {
+    **ENVELOPE,
     "event": "user_transcript",
-    "call_session_id": "call-123",
-    "turn_id": "turn-7",
     "transcript": "Mera debit card kho gaya hai",
     "stt_confidence": 0.94,
     "detected_language": "hinglish",
     "barge_in": False,
 }
-
 AGENT_RESPONSE = {
+    **ENVELOPE,
     "event": "agent_response",
-    "call_session_id": "call-123",
-    "turn_id": "turn-7",
     "spoken_response": "Do debit card hain. Kaunsa block karun?",
     "response_language": "hinglish",
     "decision": "clarify",
     "response_type": "missing_information",
 }
+ERROR_EVENT = {
+    **ENVELOPE,
+    "event": "error",
+    "code": "invalid_message",
+    "detail": "The message is not a valid user transcript event.",
+    "retryable": False,
+}
 
 
-def test_user_transcript_event_preserves_exact_payload() -> None:
-    event = UserTranscriptEvent.model_validate(USER_TRANSCRIPT)
+def test_event_enum_values_are_exact() -> None:
+    assert [event.value for event in EventType] == [
+        "user_transcript",
+        "agent_response",
+        "error",
+    ]
+
+
+def test_decision_values_are_exact() -> None:
+    assert [value.value for value in Decision] == [
+        "greeting",
+        "human_transfer",
+        "cancelled",
+        "clarify",
+        "confirmation_received",
+        "workflow_unavailable",
+        "kb_query",
+        "personal_banking_query",
+        "other_banking_action",
+    ]
+
+
+def test_response_type_values_are_exact() -> None:
+    assert [value.value for value in ResponseType] == [
+        "greeting",
+        "human_transfer",
+        "cancelled",
+        "clarification",
+        "workflow_switch_confirmation",
+        "confirmation_received",
+        "confirmation_clarification",
+        "missing_information",
+        "workflow_unavailable",
+        "kb_query",
+        "personal_banking_query",
+        "other_banking_action",
+    ]
+
+
+def test_public_error_code_values_are_exact() -> None:
+    assert [code.value for code in ErrorCode] == [
+        "invalid_message",
+        "session_conflict",
+        "service_unavailable",
+        "internal_error",
+    ]
+
+
+def test_user_transcript_json_round_trip_is_exact() -> None:
+    event = UserTranscriptEvent.model_validate_json(
+        UserTranscriptEvent.model_validate(USER_TRANSCRIPT).model_dump_json()
+    )
 
     assert event.model_dump(mode="json") == USER_TRANSCRIPT
+    assert event.event is EventType.USER_TRANSCRIPT
+    assert isinstance(event.message_id, UUID)
+    assert isinstance(event.occurred_at, datetime)
 
 
-def test_agent_response_event_serializes_exact_payload() -> None:
-    event = AgentResponseEvent.model_validate(AGENT_RESPONSE)
+def test_agent_response_json_round_trip_is_exact() -> None:
+    event = AgentResponseEvent.model_validate_json(
+        AgentResponseEvent.model_validate(AGENT_RESPONSE).model_dump_json()
+    )
 
     assert event.model_dump(mode="json") == AGENT_RESPONSE
+    assert event.event is EventType.AGENT_RESPONSE
 
 
-@pytest.mark.parametrize(
-    ("model", "payload"),
-    [
-        (UserTranscriptEvent, USER_TRANSCRIPT),
-        (AgentResponseEvent, AGENT_RESPONSE),
-    ],
-)
-def test_event_field_is_required(
-    model: type[BaseModel],
-    payload: dict[str, object],
-) -> None:
-    incomplete_payload = {key: value for key, value in payload.items() if key != "event"}
+def test_error_json_round_trip_is_exact() -> None:
+    event = ErrorEvent.model_validate_json(
+        ErrorEvent.model_validate(ERROR_EVENT).model_dump_json()
+    )
 
-    with pytest.raises(ValidationError) as error:
-        model.model_validate(incomplete_payload)
-
-    assert any(item["loc"] == ("event",) for item in error.value.errors())
-    assert model.model_fields["event"].is_required()
-    assert all(field.is_required() for field in model.model_fields.values())
+    assert event.model_dump(mode="json") == ERROR_EVENT
+    assert event.event is EventType.ERROR
 
 
-@pytest.mark.parametrize(
-    ("model", "payload", "field", "invalid_value"),
-    [
-        (UserTranscriptEvent, USER_TRANSCRIPT, "call_session_id", ""),
-        (UserTranscriptEvent, USER_TRANSCRIPT, "turn_id", ""),
-        (UserTranscriptEvent, USER_TRANSCRIPT, "detected_language", ""),
-        (UserTranscriptEvent, USER_TRANSCRIPT, "stt_confidence", -0.01),
-        (UserTranscriptEvent, USER_TRANSCRIPT, "stt_confidence", 1.01),
-        (AgentResponseEvent, AGENT_RESPONSE, "call_session_id", ""),
-        (AgentResponseEvent, AGENT_RESPONSE, "turn_id", ""),
-        (AgentResponseEvent, AGENT_RESPONSE, "response_language", ""),
-    ],
-)
-def test_existing_field_constraints_are_preserved(
-    model: type[BaseModel],
-    payload: dict[str, object],
-    field: str,
-    invalid_value: object,
-) -> None:
-    invalid_payload = {**payload, field: invalid_value}
+@pytest.mark.parametrize("field", ["schema_version", "message_id", "call_session_id", "occurred_at"])
+def test_common_envelope_fields_are_required_on_transcript(field: str) -> None:
+    payload = {key: value for key, value in USER_TRANSCRIPT.items() if key != field}
 
     with pytest.raises(ValidationError):
-        model.model_validate(invalid_payload)
+        UserTranscriptEvent.model_validate(payload)
+
+
+def test_envelope_uuid_and_utc_timestamp_parse_as_typed_values() -> None:
+    event = UserTranscriptEvent.model_validate(USER_TRANSCRIPT)
+
+    assert event.schema_version == 1
+    assert isinstance(event.message_id, UUID)
+    assert event.occurred_at.utcoffset().total_seconds() == 0
 
 
 @pytest.mark.parametrize(
-    ("model", "payload"),
+    ("model", "payload", "required_fields"),
     [
-        (UserTranscriptEvent, USER_TRANSCRIPT),
-        (AgentResponseEvent, AGENT_RESPONSE),
+        (
+            UserTranscriptEvent,
+            USER_TRANSCRIPT,
+            ("event", "turn_id", "transcript", "stt_confidence", "detected_language", "barge_in"),
+        ),
+        (
+            AgentResponseEvent,
+            AGENT_RESPONSE,
+            ("event", "turn_id", "spoken_response", "response_language", "decision", "response_type"),
+        ),
     ],
 )
-def test_extra_fields_are_rejected(
+def test_conversation_events_require_all_payload_fields(
     model: type[BaseModel],
     payload: dict[str, object],
+    required_fields: tuple[str, ...],
 ) -> None:
+    for field in required_fields:
+        incomplete = {key: value for key, value in payload.items() if key != field}
+        with pytest.raises(ValidationError):
+            model.model_validate(incomplete)
+
+
+@pytest.mark.parametrize("confidence", [-0.01, 1.01])
+def test_stt_confidence_out_of_range_is_rejected(confidence: float) -> None:
     with pytest.raises(ValidationError):
-        model.model_validate({**payload, "unexpected": "value"})
-
-
-def test_event_remains_a_required_unconstrained_string() -> None:
-    payload = {**USER_TRANSCRIPT, "event": "future_event"}
-
-    event = UserTranscriptEvent.model_validate(payload)
-
-    assert event.event == "future_event"
+        UserTranscriptEvent.model_validate(
+            {**USER_TRANSCRIPT, "stt_confidence": confidence}
+        )
 
 
 @pytest.mark.parametrize("confidence", [0.0, 1.0])
-def test_confidence_range_endpoints_remain_valid(confidence: float) -> None:
+def test_stt_confidence_boundaries_are_valid(confidence: float) -> None:
     event = UserTranscriptEvent.model_validate(
         {**USER_TRANSCRIPT, "stt_confidence": confidence}
     )
 
     assert event.stt_confidence == confidence
+
+
+@pytest.mark.parametrize(
+    ("model", "payload", "field", "invalid"),
+    [
+        (UserTranscriptEvent, USER_TRANSCRIPT, "event", "agent_response"),
+        (AgentResponseEvent, AGENT_RESPONSE, "event", "future_event"),
+        (UserTranscriptEvent, USER_TRANSCRIPT, "message_id", "not-a-uuid"),
+        (AgentResponseEvent, AGENT_RESPONSE, "message_id", "not-a-uuid"),
+        (UserTranscriptEvent, USER_TRANSCRIPT, "occurred_at", "not-a-date"),
+        (AgentResponseEvent, AGENT_RESPONSE, "occurred_at", "not-a-date"),
+        (UserTranscriptEvent, USER_TRANSCRIPT, "occurred_at", 1797156930),
+        (UserTranscriptEvent, USER_TRANSCRIPT, "occurred_at", "2026-12-13T10:15:30"),
+        (AgentResponseEvent, AGENT_RESPONSE, "occurred_at", "2026-12-13T10:15:30+02:00"),
+        (UserTranscriptEvent, USER_TRANSCRIPT, "schema_version", 2),
+    ],
+)
+def test_invalid_discriminator_envelope_uuid_or_timestamp_is_rejected(
+    model: type[BaseModel],
+    payload: dict[str, object],
+    field: str,
+    invalid: object,
+) -> None:
+    with pytest.raises(ValidationError):
+        model.model_validate({**payload, field: invalid})
+
+
+def test_error_turn_id_can_be_null_or_omitted() -> None:
+    for payload in (
+        {**ERROR_EVENT, "turn_id": None},
+        {key: value for key, value in ERROR_EVENT.items() if key != "turn_id"},
+    ):
+        event = ErrorEvent.model_validate(payload)
+        assert event.turn_id is None
+
+
+def test_error_turn_id_must_be_nonempty_when_present() -> None:
+    with pytest.raises(ValidationError):
+        ErrorEvent.model_validate({**ERROR_EVENT, "turn_id": ""})
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid_value"),
+    [
+        ("message_id", "not-a-uuid"),
+        ("occurred_at", "2026-12-13T10:15:30"),
+        ("occurred_at", "2026-12-13T10:15:30+02:00"),
+    ],
+)
+def test_error_event_rejects_invalid_uuid_and_non_utc_timestamps(
+    field: str,
+    invalid_value: str,
+) -> None:
+    with pytest.raises(ValidationError):
+        ErrorEvent.model_validate({**ERROR_EVENT, field: invalid_value})
+
+
+def test_error_event_accepts_utc_timestamp_and_normalizes_it() -> None:
+    event = ErrorEvent.model_validate(
+        {**ERROR_EVENT, "occurred_at": "2026-12-13T10:15:30Z"}
+    )
+
+    assert event.occurred_at.utcoffset().total_seconds() == 0
+    assert event.model_dump(mode="json")["occurred_at"] == "2026-12-13T10:15:30Z"
+
+
+@pytest.mark.parametrize(
+    ("model", "payload", "required_fields"),
+    [
+        (
+            UserTranscriptEvent,
+            USER_TRANSCRIPT,
+            ("event", "schema_version", "message_id", "call_session_id", "turn_id", "occurred_at"),
+        ),
+        (
+            AgentResponseEvent,
+            AGENT_RESPONSE,
+            ("event", "schema_version", "message_id", "call_session_id", "turn_id", "occurred_at"),
+        ),
+        (
+            ErrorEvent,
+            ERROR_EVENT,
+            ("event", "schema_version", "message_id", "call_session_id", "occurred_at", "code", "detail", "retryable"),
+        ),
+    ],
+)
+def test_required_protocol_fields_cannot_be_omitted(
+    model: type[BaseModel],
+    payload: dict[str, object],
+    required_fields: tuple[str, ...],
+) -> None:
+    for field in required_fields:
+        incomplete = {key: value for key, value in payload.items() if key != field}
+        with pytest.raises(ValidationError):
+            model.model_validate(incomplete)
+
+
+@pytest.mark.parametrize("decision", list(Decision))
+def test_every_decision_value_round_trips(decision: Decision) -> None:
+    event = AgentResponseEvent.model_validate(
+        {**AGENT_RESPONSE, "decision": decision.value}
+    )
+
+    assert event.decision is decision
+    assert event.model_dump(mode="json")["decision"] == decision.value
+
+
+@pytest.mark.parametrize("response_type", list(ResponseType))
+def test_every_response_type_value_round_trips(response_type: ResponseType) -> None:
+    event = AgentResponseEvent.model_validate(
+        {**AGENT_RESPONSE, "response_type": response_type.value}
+    )
+
+    assert event.response_type is response_type
+    assert event.model_dump(mode="json")["response_type"] == response_type.value
+
+
+@pytest.mark.parametrize("code", list(ErrorCode))
+def test_every_public_error_code_is_valid(code: ErrorCode) -> None:
+    event = ErrorEvent.model_validate({**ERROR_EVENT, "code": code.value})
+
+    assert event.code is code
+
+
+def test_unknown_error_code_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        ErrorEvent.model_validate({**ERROR_EVENT, "code": "timeout"})
+
+
+@pytest.mark.parametrize(
+    ("model", "payload"),
+    [
+        (UserTranscriptEvent, USER_TRANSCRIPT),
+        (AgentResponseEvent, AGENT_RESPONSE),
+        (ErrorEvent, ERROR_EVENT),
+    ],
+)
+def test_unexpected_fields_are_rejected(
+    model: type[BaseModel],
+    payload: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError):
+        model.model_validate({**payload, "unexpected": "value"})
