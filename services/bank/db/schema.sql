@@ -97,9 +97,10 @@ CREATE TABLE IF NOT EXISTS audit_log (
     audit_id             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     recorded_at          timestamptz NOT NULL DEFAULT now(),
     schema_version       smallint NOT NULL DEFAULT 1,
+    layer                text NOT NULL CHECK (layer IN ('voice', 'conversation', 'control')),
 
     call_session_id      text NOT NULL,
-    turn_id              text NOT NULL,
+    turn_id              text,
     occurred_at          timestamptz NOT NULL,
     channel              text NOT NULL,
 
@@ -107,8 +108,8 @@ CREATE TABLE IF NOT EXISTS audit_log (
     auth_method          text,
     auth_id              text,
 
-    masked_transcript    text NOT NULL,
-    language             text NOT NULL,
+    masked_transcript    text NOT NULL DEFAULT '',
+    language             text,
     stt_confidence       real CHECK (stt_confidence BETWEEN 0 AND 1),
 
     intent               text,

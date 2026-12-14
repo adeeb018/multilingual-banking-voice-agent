@@ -159,10 +159,14 @@ def test_audit_log_is_append_only(conn):
     psycopg = pytest.importorskip("psycopg")
     with conn.transaction():
         audit_id = conn.execute(
-            "INSERT INTO audit_log (call_session_id, turn_id, occurred_at, channel, auth_level,"
-            " masked_transcript, language) VALUES ('CS-1', '1', now(), 'phone', 'L0', 'hello', 'en')"
+            "INSERT INTO audit_log (layer, call_session_id, turn_id, occurred_at, channel, auth_level,"
+            " masked_transcript, language) VALUES ('conversation', 'CS-1', '1', now(), 'phone', 'L0', 'hello', 'en')"
             " RETURNING audit_id"
         ).fetchone()[0]
+        conn.execute(
+            "INSERT INTO audit_log (layer, call_session_id, occurred_at, channel, auth_level)"
+            " VALUES ('control', 'CS-1', now(), 'phone', 'L0')"
+        )
 
     for statement in (
         f"UPDATE audit_log SET masked_transcript = 'x' WHERE audit_id = {audit_id}",
@@ -172,8 +176,10 @@ def test_audit_log_is_append_only(conn):
         with pytest.raises(psycopg.errors.RaiseException), conn.transaction():
             conn.execute(statement)
 
-    with pytest.raises(psycopg.errors.CheckViolation), conn.transaction():
-        conn.execute(
-            "INSERT INTO audit_log (call_session_id, turn_id, occurred_at, channel, auth_level,"
-            " masked_transcript, language, bank_mode) VALUES ('CS-1', '2', now(), 'phone', 'L0', 'x', 'en', 'live')"
-        )
+    for layer, mode in (("control", "live"), ("model", "simulated")):
+        with pytest.raises(psycopg.errors.CheckViolation), conn.transaction():
+            conn.execute(
+                "INSERT INTO audit_log (layer, call_session_id, occurred_at, channel, auth_level, bank_mode)"
+                " VALUES (%s, 'CS-1', now(), 'phone', 'L0', %s)",
+                (layer, mode),
+            )
