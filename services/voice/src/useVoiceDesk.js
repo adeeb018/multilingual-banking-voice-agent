@@ -3,6 +3,7 @@ import { initialBank, redact, route, samples } from './engine/mockBankRouter.js'
 import { openCapture } from './services/capture.js'
 import { synthesize, transcribe } from './services/sarvamClient.js'
 
+import { openConversation, responseLocale } from './services/conversationClient.js'
 import { createDemoPin } from './engine/demoPin.js'
 
 const clock = () => new Date().toISOString()
@@ -13,6 +14,7 @@ const read = (name, fallback) => {
 const save = (name, value) => {
   try { localStorage.setItem(name, value) } catch { /* Keep settings in this tab. */ }
 }
+const conversationUrl = import.meta.env.VITE_CONVERSATION_WS_URL?.trim()
 const inputPhases = ['ready', 'speaking', 'synthesizing']
 
 export default function useVoiceDesk() {
@@ -125,6 +127,54 @@ export default function useVoiceDesk() {
     }
   }
 
+  function presentRemote(id, incoming, reply, start, interruption) {
+    const outgoing = { ...reply, ttfa_ms: null, turn_latency_ms: elapsed(start) }
+    const stamp = clock()
+    setTurns((items) => [...items, { id, stamp, incoming, outgoing, interruption }])
+    log(reply.decision || 'SECTION_B_REPLY', { turn_id: id })
+    const update = (patch) => setTurns((items) => items.map((item) => item.id === id
+      ? { ...item, outgoing: { ...item.outgoing, ...patch } } : item))
+    void speak(reply.spoken_response, responseLocale(reply.response_language, rt.language), start, update)
+  }
+
+  async function sendRemote(event, start, session) {
+    const id = ++rt.sequence
+    const interruption = rt.barge
+    rt.barge = null
+    const packet = {
+      event: 'user_transcript', call_session_id: rt.callId, turn_id: String(id),
+      transcript: redact(event.transcript), stt_confidence: event.stt_confidence,
+      detected_language: event.language_code, barge_in: Boolean(interruption),
+    }
+    phase('waiting')
+    try {
+      if (!rt.conversation) throw new Error('Section B is disconnected. End the call and reconnect.')
+      const reply = await rt.conversation.send(packet)
+      if (rt.session === session) presentRemote(id, packet, reply, start, interruption)
+    } catch (cause) {
+      if (rt.session !== session) return
+      setError(cause.message)
+      log('CONVERSATION_ERROR', { turn_id: id })
+      phase('ready')
+    }
+  }
+
+  async function connectConversation(session) {
+    phase('waiting')
+    const start = performance.now()
+    try {
+      const connection = openConversation(conversationUrl, rt.callId)
+      rt.conversation = connection
+      const greeting = await connection.greeting
+      if (rt.session === session) presentRemote(++rt.sequence, null, greeting, start)
+    } catch (cause) {
+      if (rt.session !== session) return
+      setError(cause.message)
+      log('CONVERSATION_ERROR')
+      phase('ready')
+    }
+  }
+
   function dispatch(event, start = performance.now()) {
     const result = route(rt.bank, event)
     if (!result) {
@@ -178,7 +228,13 @@ export default function useVoiceDesk() {
         : { ...await transcribe(blob, controller.signal), source: 'sarvam' }
       if (rt.session !== session) return
       rt.language = event.language_code
-      dispatch({ ...event, type: 'speech' }, start)
+      const speech = { ...event, type: 'speech' }
+      if (rt.remote && speech.transcript.trim() && speech.stt_confidence >= .70) {
+        clearTimeout(timeout)
+        await sendRemote(speech, start, session)
+      } else {
+        dispatch(speech, start)
+      }
     } catch (cause) {
       if (rt.session !== session) return
       setError(controller.signal.aborted ? 'Sarvam transcription timed out. Try again.' : cause.message)
@@ -246,6 +302,8 @@ export default function useVoiceDesk() {
 
   function close() {
     rt.session += 1
+    rt.conversation?.close()
+    rt.conversation = null
     rt.request?.abort()
     rt.request = null
     rt.capture?.close()
@@ -279,7 +337,8 @@ export default function useVoiceDesk() {
     rt.bank = initialBank()
     rt.barge = null
     rt.language = 'en-IN'
-    rt.demoPin = createDemoPin()
+    rt.remote = Boolean(conversationUrl && !latest.current.offline)
+    rt.demoPin = rt.remote ? '' : createDemoPin()
     setDemoPin(rt.demoPin)
     setBank(rt.bank)
     setTurns([])
@@ -287,7 +346,8 @@ export default function useVoiceDesk() {
     setBarge(null)
     setError('')
     phase('ready')
-    log('CALL_STARTED', { mode: latest.current.offline ? 'mock' : 'live' })
+    log('CALL_STARTED', { mode: latest.current.offline ? 'mock' : rt.remote ? 'live-websocket' : 'live' })
+    if (rt.remote) void connectConversation(rt.session)
   }
 
   function send(event) {
@@ -315,11 +375,11 @@ export default function useVoiceDesk() {
   return {
     active: status !== 'idle', canInput: inputPhases.includes(status),
     micAvailable: !offline || sample !== '',
-    offline, bank, status, turns, audit, demoPin, pinLength, level, error, barge, auto, sample, seconds, audio,
+    conversationEnabled: Boolean(conversationUrl && !offline), offline, bank, status, turns, audit, demoPin, pinLength, level, error, barge, auto, sample, seconds, audio,
     toggleCall, mic, keypad, setAuto, setSample,
     setOffline(value) { setOffline(value); save('vyuha-offline', String(value)) },
     quick(transcript, language_code, stt_confidence = .97) {
-      send({ type: 'speech', transcript, language_code, stt_confidence, source: 'sample' })
+      if (!rt.remote) send({ type: 'speech', transcript, language_code, stt_confidence, source: 'sample' })
     },
     push(approved) { send({ type: 'push', approved }) },
   }
