@@ -25,9 +25,10 @@ bank. The rules are in code, so nothing said on a call can change them.
   reference from another call, or a made-up one, gets `not_owner`.
 - **Masking.** Account numbers come back as `XXXXXX7890`, cards as last four,
   mobiles as `98XXXXXX10`. CIF IDs and names are not returned at all.
-
 - **Actions, from slide 14.** Card blocks and card controls (ECOM, POS, ATM)
   are staged, read back, confirmed, and run at most once. See below.
+- **Audit.** Every decision is written to the Postgres audit log first. If it
+  can't be written, the request is refused. See below.
 
 Policy runs for every operation in the allow-list. `search_knowledge`,
 `get_rate` and `transfer_to_agent` pass their checks and then return
@@ -74,9 +75,10 @@ When the bank fails:
 | `POST /sessions/{id}/identify` | Section B, after a masked read-back of a spoken number | `mobile_no` | Session status |
 | `POST /dtmf` | Section A only | `contracts.DtmfEvent` | `verified`, `auth_level`, `attempts_left`, `verification_locked` |
 | `POST /control` | Section B | `contracts.ControlRequest` | `contracts.ControlResponse` |
-| `POST /actions/{action_id}/cancel` | Section B, on a no | `call_session_id` | `contracts.ControlResponse` |
+| `POST /actions/{action_id}/cancel` | Section B, on a no | `call_session_id`, `turn_id?` | `contracts.ControlResponse` |
 | `GET /sessions/{id}` | Anyone | — | Session status |
 | `DELETE /sessions/{id}` | Section A, when the call ends | — | 204 |
+| `POST /audit` | Sections A and B, for their own turn records | `contracts.AuditRecord` with `layer` `voice` or `conversation` | 201, or 403 for a `control` record, 503 if the log is down |
 
 Session status, the T-PIN result and the cancel call are local to this service
 for now. They belong in `packages/contracts` once all four owners agree.
@@ -106,13 +108,46 @@ applied keys so it can answer the status check.
 Full numbers are fine between the bank and the control layer; masking happens
 here, before anything reaches Section B.
 
+## Audit log
+
+Every decision the control layer makes is written to the append-only
+`audit_log` table in PostgreSQL (`services/bank/db/schema.sql`), one
+`contracts.AuditRecord` each, with `layer = control`:
+
+| When | Recorded as |
+| --- | --- |
+| Call starts or ends | `policy_rule` `call_started`, `call_ended` |
+| Caller identified by spoken number | `identified`, `not_registered` or `identity_conflict` |
+| Each keypad PIN attempt | `auth_method` `keypad_tpin`, `auth_id`, allowed or denied with the reason; a lockout carries `escalation_target` |
+| Each `/control` request | The operation, masked parameters, allowed or denied with the rule, and the bank result |
+| An action | `pending` when read back, `confirmed` **before** the bank is called, then `confirmed` again with `bank_result` and `reference_id`; `declined` on a no, `expired` when the yes came too late |
+
+No PIN digit, full account, card or mobile number, or customer ID is recorded.
+Parameters are cut to 64 characters, and any run of five or more digits keeps
+only its last four.
+
+If the log cannot be written, the request does not happen: verification,
+reads and actions fail with `audit_unavailable` (HTTP 503 on the session
+endpoints) and the session is left as it was. Refusing and cancelling still
+go ahead, because they are the safe outcome. Once the bank has been called,
+its result is reported to the caller even if the outcome record fails, because
+the `confirmed` record already marks the attempt.
+
+The voice and conversation layers send their own records to `POST /audit`.
+Transcripts and parameters are masked again on the way in. A `control` record
+from outside is refused.
+
 ## Run it
 
 ```
 pip install -r requirements-standalone.txt
-BANK_DEMO_TPIN=4821 uvicorn app.main:create_app --factory --port 8002
+BANK_DEMO_TPIN=4821 AUDIT_DATABASE_URL=postgresql://... uvicorn app.main:create_app --factory --port 8002
 pytest
 ```
+
+`AUDIT_DATABASE_URL=memory` keeps records in memory for a local run without
+Postgres. The service will not start if it is unset. To run the Postgres test,
+point `AUDIT_TEST_DATABASE_URL` at a database where the bank schema is loaded.
 
 The demo customers are Anjali Sharma (caller ID `7107420369`, two accounts)
 and Rahul Pillai (`8558990517`, three accounts). Both use `BANK_DEMO_TPIN`.

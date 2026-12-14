@@ -4,6 +4,7 @@ Every request runs the checks on slide 12, in order, and is refused unless all
 of them pass. Nothing a caller says or a model writes can change these rules.
 """
 
+import copy
 import hmac
 import re
 import secrets
@@ -15,9 +16,14 @@ from typing import Any
 from pydantic import BaseModel
 
 from contracts import (
+    AuditLayer,
+    AuditRecord,
     AuthLevel,
+    AuthMethod,
+    BankResult,
     CardChannel,
     Channel,
+    ConfirmationStatus,
     ControlRequest,
     ControlResponse,
     ControlStatus,
@@ -25,14 +31,16 @@ from contracts import (
     DtmfPurpose,
     HandoffQueue,
     Operation,
+    PolicyDecision,
     Requirement,
     meets,
 )
 
+from .audit import AuditSink, AuditUnavailable, mask_parameters, scrub
 from .bank import BankClient, BankTimeout, BankUnavailable, Card
 from .masking import mask_account, mask_mobile
 from .policy import CONFIRMATION_TTL, LOST_OR_STOLEN, MAX_CARD_LOOKUP_MISSES, RULES, required_level
-from .sessions import Action, ActionState, CallSession, SessionStore
+from .sessions import Action, ActionState, CallSession, SessionExists, SessionStore
 
 _TPIN = re.compile(r"[0-9]{4}")
 _MOBILE = re.compile(r"[0-9]{10}")
@@ -83,6 +91,13 @@ def _refused(code: str, message: str) -> _Refusal:
     return _Refusal(ControlResponse(status=ControlStatus.REFUSED, error_code=code, message=message))
 
 
+_AUDIT_UNAVAILABLE = ControlResponse(
+    status=ControlStatus.FAILED,
+    error_code="audit_unavailable",
+    message="I can't do that just now. Let me transfer you.",
+)
+
+
 def _money(value) -> str | None:
     return None if value is None else str(value)
 
@@ -91,32 +106,87 @@ class ControlService:
     def __init__(
         self,
         bank: BankClient,
+        audit: AuditSink,
         sessions: SessionStore | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._bank = bank
+        self._audit = audit
         self._sessions = sessions or SessionStore()
         self._now = now
         self._lock = threading.Lock()
+        self._trail: dict[str, Any] = {}
+        """Facts about the request being handled, for its audit record. Guarded by the lock."""
+
+    # Audit. Records are written before the state they describe is kept: if the
+    # write fails, the session is restored and the request fails, except where
+    # refusing or cancelling is the safe outcome anyway.
+
+    def _record(self, session: CallSession, turn_id: str | None = None, **fields: Any) -> None:
+        fields.setdefault("auth_method", session.auth_method)
+        self._audit.write(AuditRecord(
+            layer=AuditLayer.CONTROL,
+            call_session_id=session.call_session_id,
+            turn_id=turn_id,
+            occurred_at=self._now(),
+            channel=session.channel,
+            auth_level=session.auth_level,
+            **fields,
+        ))
+
+    def _try_record(self, session: CallSession, turn_id: str | None = None, **fields: Any) -> None:
+        try:
+            self._record(session, turn_id, **fields)
+        except AuditUnavailable:
+            pass
+
+    def write_external(self, record: AuditRecord) -> None:
+        """A record from the voice or conversation layer. Only this service writes control records."""
+        if record.layer is AuditLayer.CONTROL:
+            raise PermissionError("control records are written by the control layer only")
+        self._audit.write(scrub(record))
 
     # Sessions and verification
 
     def start_session(self, call_session_id: str, channel: Channel, caller_id: str | None = None) -> SessionStatus:
         with self._lock:
-            session = self._sessions.create(CallSession(call_session_id, channel, self._now()))
+            if self._sessions.exists(call_session_id):
+                raise SessionExists(call_session_id)
+            session = CallSession(call_session_id, channel, self._now())
             if caller_id:
                 self._identify(session, caller_id)
+            self._record(session, policy_rule="call_started")
+            self._sessions.create(session)
             return self._status(session)
 
     def identify(self, call_session_id: str, mobile_no: str) -> SessionStatus:
         """The spoken-number path to L1, after the caller confirms a masked read-back."""
         with self._lock:
             session = self._sessions.get(call_session_id)
-            self._identify(session, mobile_no)
+            snapshot = copy.deepcopy(session)
+            spoken = {"mobile_no": mask_parameters({"m": re.sub(r"\D", "", mobile_no)})["m"]}
+            try:
+                matched = self._identify(session, mobile_no)
+            except IdentityConflict:
+                self._try_record(session, masked_parameters=spoken,
+                                 policy_decision=PolicyDecision.DENIED, policy_rule="identity_conflict")
+                raise
+            try:
+                self._record(
+                    session,
+                    masked_parameters=spoken,
+                    policy_decision=PolicyDecision.ALLOWED if matched else PolicyDecision.DENIED,
+                    policy_rule="identified" if matched else "not_registered",
+                )
+            except AuditUnavailable:
+                self._sessions.replace(snapshot)
+                raise
             return self._status(session)
 
     def end_session(self, call_session_id: str) -> None:
         with self._lock:
+            if self._sessions.exists(call_session_id):
+                self._try_record(self._sessions.get(call_session_id), policy_rule="call_ended")
             self._sessions.end(call_session_id)
 
     def status(self, call_session_id: str) -> SessionStatus:
@@ -140,10 +210,37 @@ class ControlService:
 
             if event.purpose is not DtmfPurpose.TPIN_ENTRY or not event.complete:
                 return result(False, "incomplete")
+
+            snapshot = copy.deepcopy(session)
+
+            def finish(verified: bool, reason: str | None, auth_id: str | None = None) -> TpinResult:
+                escalate = reason == "locked" and auth_id is not None
+                try:
+                    self._record(
+                        session,
+                        event.turn_id,
+                        auth_method=AuthMethod.KEYPAD_TPIN,
+                        auth_id=auth_id,
+                        policy_decision=PolicyDecision.ALLOWED if verified else PolicyDecision.DENIED,
+                        policy_rule=reason or "verified",
+                        escalation_target=HandoffQueue.CARD_AND_ACCOUNT_OPERATIONS if escalate else None,
+                    )
+                except AuditUnavailable:
+                    self._sessions.replace(snapshot)
+                    return TpinResult(
+                        call_session_id=snapshot.call_session_id,
+                        verified=False,
+                        auth_level=snapshot.auth_level,
+                        attempts_left=snapshot.attempts_left,
+                        verification_locked=snapshot.locked,
+                        reason="audit_unavailable",
+                    )
+                return result(verified, reason, auth_id)
+
             if session.locked:
-                return result(False, "locked")
+                return finish(False, "locked")
             if session.customer_id is None:
-                return result(False, "not_identified")
+                return finish(False, "not_identified")
 
             pin = event.digits.removesuffix("#")
             session.tpin_attempts += 1
@@ -153,30 +250,33 @@ class ControlService:
                 verified = bool(_TPIN.fullmatch(pin)) and self._bank.verify_tpin(session.customer_id, pin)
             except BankUnavailable:
                 session.tpin_attempts -= 1
-                return result(False, "bank_unavailable")
+                return finish(False, "bank_unavailable")
 
             if not verified:
                 session.failed_tpin_attempts += 1
-                return result(False, "locked" if session.locked else "wrong_pin", auth_id)
+                return finish(False, "locked" if session.locked else "wrong_pin", auth_id)
 
             if not meets(session.auth_level, AuthLevel.L2_VERIFIED):
                 session.auth_level = AuthLevel.L2_VERIFIED
+            session.auth_method = AuthMethod.KEYPAD_TPIN
             session.verified_at = self._now()
-            return result(True, None, auth_id)
+            return finish(True, None, auth_id)
 
-    def _identify(self, session: CallSession, mobile_no: str) -> None:
+    def _identify(self, session: CallSession, mobile_no: str) -> bool:
         mobile_no = re.sub(r"\D", "", mobile_no)[-10:]
         if not _MOBILE.fullmatch(mobile_no):
-            return
+            return False
         customer_id = self._bank.find_customer_by_mobile(mobile_no)
         if customer_id is None:
-            return
+            return False
         if session.customer_id is not None and session.customer_id != customer_id:
             raise IdentityConflict(session.call_session_id)
         session.customer_id = customer_id
         session.mobile_no = mobile_no
         if not meets(session.auth_level, AuthLevel.L1_IDENTIFIED):
             session.auth_level = AuthLevel.L1_IDENTIFIED
+            session.auth_method = AuthMethod.CALLER_ID
+        return True
 
     def _status(self, session: CallSession) -> SessionStatus:
         return SessionStatus(
@@ -196,26 +296,80 @@ class ControlService:
                 session = self._sessions.get(request.call_session_id)
             except LookupError:
                 return _refused("unknown_session", "This call could not be found.").response
-            try:
-                action = self._find_action(session, request)
-                if action is not None and action.state is ActionState.EXECUTED:
-                    return self._action_succeeded(action)
-                arguments = action.arguments if action is not None else request.arguments
-                self._check_policy(session, request.operation, arguments)
-                if request.operation in ACTIONS:
-                    return self._act(session, request, action)
-                return self._dispatch(session, request)
-            except _Refusal as refusal:
-                return refusal.response
-            except (BankUnavailable, BankTimeout):
-                return ControlResponse(
-                    status=ControlStatus.FAILED,
-                    error_code="bank_unavailable",
-                    message="I couldn't reach the bank just now.",
-                )
 
-    def cancel_action(self, call_session_id: str, action_id: str) -> ControlResponse:
-        """The caller said no, went silent, or was unclear. Only a staged action can be cancelled."""
+            snapshot = copy.deepcopy(session)
+            self._trail = {"turn_id": request.turn_id, "arguments": request.arguments}
+            try:
+                response = self._handle(session, request)
+            except AuditUnavailable:
+                self._sessions.replace(snapshot)
+                return _AUDIT_UNAVAILABLE
+
+            denied = response.status is ControlStatus.REFUSED or response.requires is Requirement.AUTH_LEVEL
+            try:
+                self._record_response(session, request, response, denied)
+            except AuditUnavailable:
+                if not denied and not self._trail.get("bank_called"):
+                    self._sessions.replace(snapshot)
+                    return _AUDIT_UNAVAILABLE
+            return response
+
+    def _handle(self, session: CallSession, request: ControlRequest) -> ControlResponse:
+        try:
+            action = self._find_action(session, request)
+            if action is not None and action.state is ActionState.EXECUTED:
+                return self._action_succeeded(action)
+            arguments = action.arguments if action is not None else request.arguments
+            self._trail["arguments"] = arguments
+            self._check_policy(session, request.operation, arguments)
+            if request.operation in ACTIONS:
+                return self._act(session, request, action)
+            return self._dispatch(session, request)
+        except _Refusal as refusal:
+            return refusal.response
+        except (BankUnavailable, BankTimeout):
+            self._trail["bank_result"] = BankResult.FAILED
+            return ControlResponse(
+                status=ControlStatus.FAILED,
+                error_code="bank_unavailable",
+                message="I couldn't reach the bank just now.",
+            )
+
+    def _record_response(
+        self, session: CallSession, request: ControlRequest, response: ControlResponse, denied: bool
+    ) -> None:
+        if response.requires is Requirement.CONFIRMATION:
+            confirmation = ConfirmationStatus.PENDING
+        elif "confirmation_status" in self._trail:
+            confirmation = self._trail["confirmation_status"]
+        elif request.action_id is not None and response.status is not ControlStatus.REFUSED:
+            confirmation = ConfirmationStatus.CONFIRMED
+        else:
+            confirmation = ConfirmationStatus.NOT_REQUIRED
+
+        rule = response.error_code
+        if rule is None and response.requires is Requirement.AUTH_LEVEL:
+            rule = "auth_level_required"
+
+        self._record(
+            session,
+            self._trail.get("turn_id"),
+            operation_requested=request.operation,
+            masked_parameters=mask_parameters(self._trail.get("arguments", {})),
+            action_id=response.action_id or request.action_id,
+            policy_decision=PolicyDecision.DENIED if denied else PolicyDecision.ALLOWED,
+            policy_rule=rule,
+            confirmation_status=confirmation,
+            bank_result=self._trail.get("bank_result"),
+            reference_id=response.reference_id,
+            escalation_target=response.data.get("transfer_to"),
+        )
+
+    def cancel_action(self, call_session_id: str, action_id: str, turn_id: str | None = None) -> ControlResponse:
+        """The caller said no, went silent, or was unclear. Only a staged action can be cancelled.
+
+        Cancelling is safe, so it happens even if its audit record can't be written.
+        """
         with self._lock:
             session = self._sessions.get(call_session_id)
             action = session.actions.get(action_id)
@@ -224,6 +378,15 @@ class ControlService:
             if action.state is not ActionState.STAGED:
                 return _refused("action_closed", "That request is no longer waiting for a yes.").response
             action.state = ActionState.CANCELLED
+            self._try_record(
+                session,
+                turn_id,
+                operation_requested=action.operation,
+                masked_parameters=mask_parameters(action.arguments),
+                action_id=action_id,
+                policy_decision=PolicyDecision.ALLOWED,
+                confirmation_status=ConfirmationStatus.DECLINED,
+            )
             return ControlResponse(status=ControlStatus.SUCCESS, action_id=action_id, data={"state": "cancelled"})
 
     def _check_policy(self, session: CallSession, operation: Operation, arguments: dict[str, Any]) -> None:
@@ -394,15 +557,18 @@ class ControlService:
 
         token = request.confirmation_token or ""
         if not hmac.compare_digest(token.encode(), action.confirmation_token.encode()):
-            if action.state is ActionState.STAGED:
-                action.state = ActionState.CANCELLED
+            self._cancel_staged(action)
             raise _refused("invalid_confirmation", "I couldn't match that confirmation, so I've cancelled it.")
 
         if request.arguments and request.arguments != action.arguments:
-            if action.state is ActionState.STAGED:
-                action.state = ActionState.CANCELLED
+            self._cancel_staged(action)
             raise _refused("action_mismatch", "That isn't what was read back, so I've cancelled it.")
         return action
+
+    def _cancel_staged(self, action: Action) -> None:
+        if action.state is ActionState.STAGED:
+            action.state = ActionState.CANCELLED
+            self._trail["confirmation_status"] = ConfirmationStatus.DECLINED
 
     def _act(self, session: CallSession, request: ControlRequest, action: Action | None) -> ControlResponse:
         if action is None:
@@ -413,11 +579,20 @@ class ControlService:
             raise _refused("action_closed", "That request is no longer waiting for a yes. Shall I start again?")
         if self._now() > action.expires_at:
             action.state = ActionState.EXPIRED
+            self._record(
+                session,
+                self._trail.get("turn_id"),
+                operation_requested=action.operation,
+                masked_parameters=mask_parameters(action.arguments),
+                action_id=action.action_id,
+                policy_decision=PolicyDecision.ALLOWED,
+                confirmation_status=ConfirmationStatus.EXPIRED,
+            )
             return self._stage(session, action.operation, action.arguments)
 
         card = self._validate_action(session, action.operation, action.arguments)
         if card.card_id != action.card_id:
-            action.state = ActionState.CANCELLED
+            self._cancel_staged(action)
             raise _refused("action_mismatch", "That isn't the card that was read back, so I've cancelled it.")
         return self._execute(session, action, card)
 
@@ -476,6 +651,19 @@ class ControlService:
         customer_id = session.customer_id
         assert customer_id is not None
         key = self._bank_key(session, action)
+
+        # The confirmed action is on record before the bank is asked to do it.
+        self._record(
+            session,
+            self._trail.get("turn_id"),
+            operation_requested=action.operation,
+            masked_parameters=mask_parameters(action.arguments),
+            action_id=action.action_id,
+            policy_decision=PolicyDecision.ALLOWED,
+            confirmation_status=ConfirmationStatus.CONFIRMED,
+            escalation_target=action.transfer_to,
+        )
+        self._trail["bank_called"] = True
         try:
             if action.operation is Operation.REQUEST_CARD_BLOCK:
                 reference = self._bank.block_card(customer_id, card.card_id, key)
@@ -485,6 +673,7 @@ class ControlService:
                 )
         except BankUnavailable:
             action.state = ActionState.FAILED
+            self._trail["bank_result"] = BankResult.FAILED
             return ControlResponse(
                 status=ControlStatus.FAILED,
                 action_id=action.action_id,
@@ -497,6 +686,7 @@ class ControlService:
 
         action.state = ActionState.EXECUTED
         action.reference_id = reference
+        self._trail["bank_result"] = BankResult.SUCCESS
         return self._action_succeeded(action)
 
     def _reconcile(self, session: CallSession, action: Action) -> ControlResponse:
@@ -506,6 +696,7 @@ class ControlService:
         except (BankUnavailable, BankTimeout):
             reference = None
         if reference is None:
+            self._trail["bank_result"] = BankResult.UNKNOWN
             return ControlResponse(
                 status=ControlStatus.UNKNOWN,
                 action_id=action.action_id,
@@ -514,6 +705,7 @@ class ControlService:
             )
         action.state = ActionState.EXECUTED
         action.reference_id = reference
+        self._trail["bank_result"] = BankResult.SUCCESS
         return self._action_succeeded(action)
 
     def _action_succeeded(self, action: Action) -> ControlResponse:

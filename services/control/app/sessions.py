@@ -9,7 +9,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from contracts import AuthLevel, Channel, Operation
+from contracts import AuthLevel, AuthMethod, Channel, Operation
 
 from .policy import FRESHNESS, MAX_TPIN_ATTEMPTS
 
@@ -50,6 +50,7 @@ class CallSession:
     customer_id: str | None = None
     mobile_no: str | None = None
     auth_level: AuthLevel = AuthLevel.L0_ANONYMOUS
+    auth_method: AuthMethod | None = None
     verified_at: datetime | None = None
     tpin_attempts: int = 0
     failed_tpin_attempts: int = 0
@@ -98,6 +99,14 @@ class SessionStore:
             raise SessionExists(session.call_session_id)
         self._sessions[session.call_session_id] = session
         return session
+
+    def exists(self, call_session_id: str) -> bool:
+        return call_session_id in self._sessions
+
+    def replace(self, session: CallSession) -> None:
+        """Put back an earlier copy, when the audit record for a change could not be written."""
+        if session.call_session_id in self._sessions:
+            self._sessions[session.call_session_id] = session
 
     def get(self, call_session_id: str) -> CallSession:
         try:

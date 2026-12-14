@@ -11,8 +11,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from contracts import Channel, ControlRequest, ControlResponse, DtmfEvent
+from contracts import AuditRecord, Channel, ControlRequest, ControlResponse, DtmfEvent
 
+from .audit import AuditSink, AuditUnavailable, MemoryAuditSink, PostgresAuditSink
 from .bank import BankClient, BankUnavailable
 from .demo_bank import demo_bank
 from .service import ControlService, IdentityConflict, SessionStatus, TpinResult
@@ -31,12 +32,22 @@ class Identify(BaseModel):
 
 class CancelAction(BaseModel):
     call_session_id: str
+    turn_id: str | None = None
 
 
-def create_app(bank: BankClient | None = None) -> FastAPI:
+def audit_from_env() -> AuditSink:
+    url = os.environ.get("AUDIT_DATABASE_URL", "")
+    if url == "memory":
+        return MemoryAuditSink()
+    if not url:
+        raise RuntimeError("Set AUDIT_DATABASE_URL to the PostgreSQL audit database, or to `memory` for local runs.")
+    return PostgresAuditSink(url)
+
+
+def create_app(bank: BankClient | None = None, audit: AuditSink | None = None) -> FastAPI:
     if bank is None:
         bank = demo_bank(os.environ.get("BANK_DEMO_TPIN", ""))
-    service = ControlService(bank)
+    service = ControlService(bank, audit or audit_from_env())
     app = FastAPI(title="Control layer (simulated bank)", version="0.1.0")
 
     # The default 422 body echoes the submitted values, which for /dtmf would
@@ -53,8 +64,12 @@ def create_app(bank: BankClient | None = None) -> FastAPI:
             raise HTTPException(404, "unknown_session") from None
         except (SessionExists, IdentityConflict) as exc:
             raise HTTPException(409, type(exc).__name__) from None
+        except PermissionError:
+            raise HTTPException(403, "control_records_are_written_by_the_control_layer") from None
         except BankUnavailable:
             raise HTTPException(503, "bank_unavailable") from None
+        except AuditUnavailable:
+            raise HTTPException(503, "audit_unavailable") from None
 
     @app.get("/health")
     def health() -> dict[str, str]:
@@ -86,6 +101,12 @@ def create_app(bank: BankClient | None = None) -> FastAPI:
 
     @app.post("/actions/{action_id}/cancel", response_model=ControlResponse)
     def cancel_action(action_id: str, body: CancelAction) -> ControlResponse:
-        return guard(lambda: service.cancel_action(body.call_session_id, action_id))
+        return guard(lambda: service.cancel_action(body.call_session_id, action_id, body.turn_id))
+
+    @app.post("/audit", status_code=201)
+    def write_audit(record: AuditRecord) -> dict[str, str]:
+        """For the voice and conversation layers' own turn records."""
+        guard(lambda: service.write_external(record))
+        return {"status": "written"}
 
     return app

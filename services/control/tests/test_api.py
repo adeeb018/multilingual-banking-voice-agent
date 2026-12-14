@@ -4,6 +4,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from app.audit import MemoryAuditSink
 from app.demo_bank import demo_bank
 from app.main import create_app
 
@@ -11,8 +12,13 @@ from conftest import ANJALI, PIN
 
 
 @pytest.fixture
-def client():
-    return TestClient(create_app(demo_bank(PIN)))
+def audit():
+    return MemoryAuditSink()
+
+
+@pytest.fixture
+def client(audit):
+    return TestClient(create_app(demo_bank(PIN), audit))
 
 
 def dtmf(digits, call="CS-1"):
@@ -74,3 +80,28 @@ def test_service_refuses_to_start_without_a_demo_pin(monkeypatch):
     monkeypatch.delenv("BANK_DEMO_TPIN", raising=False)
     with pytest.raises(RuntimeError):
         create_app()
+
+
+def test_service_refuses_to_start_without_an_audit_log(monkeypatch):
+    monkeypatch.setenv("BANK_DEMO_TPIN", PIN)
+    monkeypatch.delenv("AUDIT_DATABASE_URL", raising=False)
+    with pytest.raises(RuntimeError):
+        create_app()
+
+
+def test_other_layers_write_their_own_records(client, audit):
+    record = {
+        "layer": "conversation",
+        "call_session_id": "CS-1",
+        "turn_id": "4",
+        "occurred_at": datetime.now(UTC).isoformat(),
+        "channel": "phone",
+        "auth_level": "L0",
+        "masked_transcript": "my number is 7107420369",
+        "language": "en",
+    }
+    assert client.post("/audit", json=record).status_code == 201
+    assert audit.records[-1].masked_transcript == "my number is XXXXXX0369"
+
+    assert client.post("/audit", json={**record, "layer": "control"}).status_code == 403
+    assert client.post("/audit", json={**record, "layer": "model"}).status_code == 422

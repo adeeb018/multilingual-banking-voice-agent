@@ -3,6 +3,7 @@ from uuid import uuid4
 
 import pytest
 
+from app.audit import MemoryAuditSink
 from app.demo_bank import demo_bank
 from app.service import ControlService
 from contracts import Channel, ControlRequest, DtmfEvent, DtmfPurpose, Operation
@@ -34,8 +35,13 @@ def bank():
 
 
 @pytest.fixture
-def service(bank, clock):
-    return ControlService(bank, now=clock)
+def audit():
+    return MemoryAuditSink()
+
+
+@pytest.fixture
+def service(bank, audit, clock):
+    return ControlService(bank, audit, now=clock)
 
 
 def start(service, call="CS-1", caller_id=ANJALI):
@@ -56,8 +62,10 @@ def keypad(service, digits, call="CS-1", complete=True):
     ))
 
 
-def ask(service, operation: Operation, call="CS-1", **arguments):
-    return service.handle(ControlRequest(call_session_id=call, operation=operation, arguments=arguments))
+def ask(service, operation: Operation, call="CS-1", turn_id=None, **arguments):
+    return service.handle(ControlRequest(
+        call_session_id=call, turn_id=turn_id, operation=operation, arguments=arguments,
+    ))
 
 
 def verified(service, call="CS-1", caller_id=ANJALI):
