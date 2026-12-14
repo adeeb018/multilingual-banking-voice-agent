@@ -117,11 +117,28 @@ pytest
 The demo customers are Anjali Sharma (caller ID `7107420369`, two accounts)
 and Rahul Pillai (`8558990517`, three accounts). Both use `BANK_DEMO_TPIN`.
 
-## Open question: lost card at L1
+## Lost or stolen card without the PIN
 
-The deck lets a lost or stolen card be blocked at L1, and `policy.py` already
-allows that. But reading the card list needs L2, so an L1 caller has no
-`card_ref` to block yet. The team needs to decide how an unverified caller picks
-the card, for example blocking every active card after the masked read-back,
-or listing only card type and last four at L1. Until then, lost-card blocks
-need the PIN like any other block.
+Blocking is protective, so the deck lets an identified caller (L1) block a lost
+or stolen card without the PIN, including after three wrong PINs. The card list
+still needs L2, so the caller describes the card instead of picking from a list:
+
+```
+{"operation": "request_card_block",
+ "arguments": {"reason": "lost", "card_type": "debit", "last4": "4821"}}
+```
+
+- `reason` must be `lost` or `stolen`, and `card_type` `debit` or `credit`.
+  `last4` is optional, and needed only when more than one active card of that
+  type matches (`which_card`).
+- The read-back repeats only what the caller said: the card type, and the last
+  four only if they gave them. Nothing new about their cards is revealed.
+- A description that matches no card, or more than one, counts as a miss.
+  After three misses, lookups stop for the call (`card_lookup_locked`), so the
+  last four can't be guessed.
+- Confirmation works as for any other action. Both the staged and the success
+  response carry `transfer_to: fraud_and_disputes`, and Section B transfers
+  the caller there once the block is done.
+
+A verified caller can use the same description, or a `card_ref`, and is not
+sent to the fraud team.

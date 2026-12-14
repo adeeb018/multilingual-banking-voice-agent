@@ -23,6 +23,7 @@ from contracts import (
     ControlStatus,
     DtmfEvent,
     DtmfPurpose,
+    HandoffQueue,
     Operation,
     Requirement,
     meets,
@@ -30,7 +31,7 @@ from contracts import (
 
 from .bank import BankClient, BankTimeout, BankUnavailable, Card
 from .masking import mask_account, mask_mobile
-from .policy import CONFIRMATION_TTL, RULES, required_level
+from .policy import CONFIRMATION_TTL, LOST_OR_STOLEN, MAX_CARD_LOOKUP_MISSES, RULES, required_level
 from .sessions import Action, ActionState, CallSession, SessionStore
 
 _TPIN = re.compile(r"[0-9]{4}")
@@ -415,6 +416,9 @@ class ControlService:
             return self._stage(session, action.operation, action.arguments)
 
         card = self._validate_action(session, action.operation, action.arguments)
+        if card.card_id != action.card_id:
+            action.state = ActionState.CANCELLED
+            raise _refused("action_mismatch", "That isn't the card that was read back, so I've cancelled it.")
         return self._execute(session, action, card)
 
     def _stage(self, session: CallSession, op: Operation, args: dict[str, Any]) -> ControlResponse:
@@ -425,15 +429,24 @@ class ControlService:
             if pending.state is ActionState.STAGED:
                 pending.state = ActionState.CANCELLED
 
-        read_back: dict[str, Any] = {
-            "operation": op.value,
-            "card_type": card.card_type,
-            "variant": card.variant,
-            "last4": card.last4,
-        }
+        if "card_ref" in args:
+            read_back: dict[str, Any] = {
+                "operation": op.value,
+                "card_type": card.card_type,
+                "variant": card.variant,
+                "last4": card.last4,
+            }
+        else:
+            # Described by the caller, possibly without a PIN: repeat only what they said.
+            read_back = {"operation": op.value, "card_type": card.card_type}
+            if "last4" in args:
+                read_back["last4"] = card.last4
         if op is Operation.REQUEST_CARD_CONTROL:
             read_back.update(channel=args["channel"], enabled=args["enabled"])
+        if args.get("reason") in LOST_OR_STOLEN:
+            read_back["reason"] = args["reason"]
 
+        unverified = not meets(session.auth_level, AuthLevel.L2_VERIFIED)
         action = Action(
             action_id=f"AC-{len(session.actions) + 1}",
             operation=op,
@@ -442,14 +455,21 @@ class ControlService:
             confirmation_token=secrets.token_urlsafe(16),
             expires_at=self._now() + CONFIRMATION_TTL,
             read_back=read_back,
+            transfer_to=HandoffQueue.FRAUD_AND_DISPUTES.value if unverified else None,
         )
         session.actions[action.action_id] = action
+        data: dict[str, Any] = {
+            "read_back": read_back,
+            "expires_in_seconds": int(CONFIRMATION_TTL.total_seconds()),
+        }
+        if action.transfer_to:
+            data["transfer_to"] = action.transfer_to
         return ControlResponse(
             status=ControlStatus.REQUIRES,
             requires=Requirement.CONFIRMATION,
             action_id=action.action_id,
             confirmation_token=action.confirmation_token,
-            data={"read_back": read_back, "expires_in_seconds": int(CONFIRMATION_TTL.total_seconds())},
+            data=data,
         )
 
     def _execute(self, session: CallSession, action: Action, card: Card) -> ControlResponse:
@@ -497,12 +517,15 @@ class ControlService:
         return self._action_succeeded(action)
 
     def _action_succeeded(self, action: Action) -> ControlResponse:
+        data = {**action.read_back, "state": ActionState.EXECUTED.value}
+        if action.transfer_to:
+            data["transfer_to"] = action.transfer_to
         return ControlResponse(
             status=ControlStatus.SUCCESS,
             action_id=action.action_id,
             result_id=action.action_id,
             reference_id=action.reference_id,
-            data={**action.read_back, "state": ActionState.EXECUTED.value},
+            data=data,
         )
 
     @staticmethod
@@ -510,11 +533,38 @@ class ControlService:
         """Action IDs restart in every call, so the bank's idempotency key includes the call."""
         return f"{session.call_session_id}/{action.action_id}"
 
+    def _match_lost_card(self, session: CallSession, args: dict[str, Any]) -> Card:
+        """Find a lost or stolen card from the caller's description, without listing any.
+
+        Misses are counted so the last four digits can't be guessed one by one.
+        """
+        if session.card_lookup_misses >= MAX_CARD_LOOKUP_MISSES:
+            raise _refused("card_lookup_locked", "I can't find the card this way. Let me transfer you to our fraud team.")
+        card_type, last4 = args.get("card_type"), args.get("last4")
+        if card_type not in ("debit", "credit"):
+            raise _refused("invalid_arguments", "Is it your debit card or your credit card?")
+        if last4 is not None and not (isinstance(last4, str) and re.fullmatch(r"[0-9]{4}", last4)):
+            raise _refused("invalid_arguments", "Could you tell me the last four digits of that card?")
+
+        matches = [
+            c for c in self._bank.get_cards(session.customer_id)
+            if c.status == "active" and c.card_type == card_type and last4 in (None, c.last4)
+        ]
+        if len(matches) == 1:
+            return matches[0]
+        session.card_lookup_misses += 1
+        if not matches:
+            raise _refused("card_not_found", "I couldn't find an active card like that.")
+        raise _refused("which_card", "Could you tell me the last four digits of that card?")
+
     def _validate_action(self, session: CallSession, op: Operation, args: dict[str, Any]) -> Card:
-        if "card_ref" not in args:
+        if "card_ref" in args:
+            card_id = self._resolve(session, "card", args["card_ref"])
+            card = next(c for c in self._bank.get_cards(session.customer_id) if c.card_id == card_id)
+        elif op is Operation.REQUEST_CARD_BLOCK and args.get("reason") in LOST_OR_STOLEN:
+            card = self._match_lost_card(session, args)
+        else:
             raise _refused("card_ref_required", "Which card is this about?")
-        card_id = self._resolve(session, "card", args["card_ref"])
-        card = next(c for c in self._bank.get_cards(session.customer_id) if c.card_id == card_id)
         if card.status != "active":
             raise _refused("card_not_active", "That card is already blocked.")
         if op is Operation.REQUEST_CARD_CONTROL:

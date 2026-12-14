@@ -38,6 +38,8 @@ class Action:
     """Exactly what the caller is asked to confirm, already masked."""
     state: ActionState = ActionState.STAGED
     reference_id: str | None = None
+    transfer_to: str | None = None
+    """Set for a lost-card block made without the PIN; the caller goes to this team next."""
 
 
 @dataclass
@@ -51,6 +53,8 @@ class CallSession:
     verified_at: datetime | None = None
     tpin_attempts: int = 0
     failed_tpin_attempts: int = 0
+    card_lookup_misses: int = 0
+    """Lost-card descriptions that matched no card, or more than one."""
     refs: dict[str, tuple[str, str]] = field(default_factory=dict)
     """Session-scoped reference, such as `card_2`, to (kind, bank ID)."""
     actions: dict[str, Action] = field(default_factory=dict)

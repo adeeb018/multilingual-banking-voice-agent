@@ -12,6 +12,7 @@ from contracts import AuthLevel, Operation
 FRESHNESS = timedelta(minutes=5)
 CONFIRMATION_TTL = timedelta(seconds=60)
 MAX_TPIN_ATTEMPTS = 3
+MAX_CARD_LOOKUP_MISSES = 3
 LOST_OR_STOLEN = frozenset({"lost", "stolen"})
 
 
