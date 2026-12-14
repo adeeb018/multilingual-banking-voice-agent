@@ -322,6 +322,43 @@ each table by page and source. Tables remain `extracted_unverified` until a
 reviewer certifies cell-to-source alignment; parser success alone never means
 financial data is validated.
 
+### Manual PDF table validation
+
+After ingestion, use the separate review CLI from the repository root:
+
+```bash
+python3 services/conversation/review_pdf_tables.py list
+python3 services/conversation/review_pdf_tables.py review p01-t02 --open-source
+```
+
+`list` shows every extracted PDF table and exports the current review-status
+reports. `review TABLE_ID` prints the source PDF path and page, displays the raw
+extracted rows, and creates or resumes an editable JSON draft under
+`services/conversation/data/kb_processed/table_review_drafts/`. Compare it with
+the PDF in the viewer, then edit `confirmed_columns`, `rows`, the explicit
+`validation_checklist`, `reviewer_notes`, and `outstanding_issues` in that draft.
+Each value is represented alongside its unit/format, category, tenure, callable
+classification, qualifiers, conditions, and effective date as applicable.
+Keep uncertain mappings in `pending`; a rejected review must include its reason.
+
+Save a draft and regenerate all reports with:
+
+```bash
+python3 services/conversation/review_pdf_tables.py save p01-t02 --status pending
+python3 services/conversation/review_pdf_tables.py save p01-t02 --status validated
+python3 services/conversation/review_pdf_tables.py save p01-t02 --status rejected --rejection-reason "Explain the source mismatch"
+```
+
+Validation is refused until every source-review checklist item is confirmed,
+column and row mappings are present and in range, value counts match columns,
+and no outstanding issues remain. The workflow never changes
+`knowledge_base.json` or `knowledge_base.jsonl`. It keeps resumable review state
+in `manual_table_reviews.json`, drafts in `table_review_drafts/`, and writes
+`validated_tables.json`, `review_status.json`, and
+`manual_table_validation_report.md` beside the original extraction. Use the
+same output directory to resume work; `--output-dir` and `--source-dir` can
+override the defaults.
+
 The actual-source integration test is opt-in and runs only when explicitly
 enabled:
 
