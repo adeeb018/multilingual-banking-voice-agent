@@ -1,0 +1,70 @@
+# Simulated bank (Section C)
+
+**SIMULATED BANK – DEMO DATA.** The PostgreSQL schema for the mock bank and the
+append-only audit log, and a loader for the organisers' dummy data. There is
+no API here yet; the read endpoints are built on top of these tables.
+
+## Run it
+
+You need PostgreSQL 14 or newer. Either install it locally, or with Docker:
+
+```
+docker run -d --name au-bank-sim -p 5432:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=au_bank_sim postgres:16
+```
+
+Then, from `services/bank/`:
+
+```
+pip install -r requirements.txt
+cp .env.example .env        # fill in the three values, then load them into your shell
+python -m db.seed
+```
+
+`BANK_SEED_XLSX` points at `Inbound_Voice_Agent_Dummy_Data.xlsx` from the
+organisers' Use Case 3 folder; the file is not committed. `BANK_DEMO_TPIN` is
+the four-digit keypad PIN every demo customer shares. Only its salted scrypt
+hash is stored.
+
+The loader creates the tables if they are missing, replaces all bank data, and
+prints a row count per table. It never touches `audit_log`. A changed table
+definition needs a fresh database, because `CREATE TABLE IF NOT EXISTS` does
+not alter an existing table.
+
+## Tables
+
+| Table | From the sheet | Notes |
+| --- | --- | --- |
+| `customers` | Customer Master | CIF ID is the key. `tpin_hash` is synthetic |
+| `account_types` | Acct Debit card Mapping | Six account types and their debit card |
+| `accounts` | Savings Acct 1 to 3 | `slot` keeps the sheet's 1, 2, 3 order |
+| `fixed_deposits` | FD columns | One per customer in the sheet, but the table allows more |
+| `loans` | Loan and EMI columns | Same |
+| `cards` | Debit and credit card columns | `card_type` is `debit` or `credit`; `status` starts `active` |
+| `transactions` | Last_5_Transactions | Indexed for "latest N for an account" |
+| `audit_log` | — | Mirrors `contracts.audit.AuditRecord`. Updates, deletes and truncates are rejected |
+
+Loaded today: 100 customers, 177 accounts, 67 FDs, 52 loans, 161 cards (79
+debit, 82 credit) and 1,742 transactions.
+
+## Assumptions about the data
+
+- The sheet gives each customer one debit card without naming its account. It
+  is linked to Savings Account 1, and its variant comes from that account's
+  type.
+- 25 credit cards have no card type, so `variant` is null for them.
+- ECOM, POS and ATM exist only on debit cards. The sheet has no controls for
+  credit cards, nor for contactless or international use.
+- The sheet has no salary-account flag. The account receiving `Salary Credit`
+  transactions is the nearest signal.
+- Transaction dates run through 31 Dec 2026, and some FD maturity and EMI
+  dates are already in the past. They are loaded as given.
+
+## Tests
+
+```
+pytest
+```
+
+The parsing tests always run. The database tests run only when
+`BANK_TEST_DATABASE_URL` points at a throwaway database, because they replace
+its bank data.
