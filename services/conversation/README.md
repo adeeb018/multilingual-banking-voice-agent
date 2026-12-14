@@ -285,6 +285,50 @@ The health endpoint is at `http://127.0.0.1:8000/health`. Connect to
 the shared `UserTranscriptEvent` envelope to receive an `AgentResponseEvent` or
 the standardized `ErrorEvent`.
 
+## Knowledge-base document ingestion
+
+The KB ingestion module extracts the four required files from
+`docs/knowledge_base/` using `python-docx` and `pdfplumber`. It only extracts and
+validates content; it does not chunk documents, create embeddings, or answer
+queries. Run it from the monorepo root after installing
+`requirements-conversation.txt`:
+
+```bash
+python3 -m services.conversation.app.kb
+```
+
+The command fails before writing output if any required source document is
+missing or malformed. By default it writes `knowledge_base.json` and
+`knowledge_base.jsonl` under
+`services/conversation/data/kb_processed/`. Override paths with `KB_SOURCE_DIR`
+and `KB_OUTPUT_DIR`, or use `--source-dir` and `--output-dir`; relative paths
+are resolved from the repository root. DOCX headings that have no semantic
+Word heading styles are recognized as standalone bold labels. Product roots
+use source-confirmed title lists for the three source documents; unknown
+product-like AU headings are flagged and stop inheriting the prior product ID.
+Section IDs and parent references retain the order relationship between
+paragraphs, tables, and their nearest heading. Empty paragraphs remain in the
+source output with `retrieval_eligible=false`. DOCX and PDF table blocks expose
+the same `StructuredTable` raw-row and provenance fields; uncertain PDF headers
+are still not certified. PDF page text remains present and carries table IDs
+plus possible-overlap metadata. PDF extraction uses a line-based table strategy checked against
+the source pages; text-based settings were rejected because they combined
+separate sections. PDF outputs retain every raw row, candidate multi-row header
+bands, bounded cell geometry, and merged-cell spans. Structural checks report
+incomplete headers, bounded empty cells, ragged rows, unusual column counts,
+suspicious percentages, and possible leading-column shifts. The generated
+`knowledge_base_table_audit.json` and `knowledge_base_table_audit.md` identify
+each table by page and source. Tables remain `extracted_unverified` until a
+reviewer certifies cell-to-source alignment; parser success alone never means
+financial data is validated.
+
+The actual-source integration test is opt-in and runs only when explicitly
+enabled:
+
+```bash
+RUN_KB_INTEGRATION=1 python3 -m pytest -c services/conversation/pytest.ini -m kb_integration
+```
+
 ## Run tests
 
 The regular suite uses mocked provider responses and does not require API keys
