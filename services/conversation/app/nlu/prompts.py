@@ -38,9 +38,14 @@ Classification rules:
    - UNCLEAR or ambiguous replies are CONFIRMATION with UNCLEAR, not an application action.
    - UNKNOWN means no confident interpretation is available.
    - Do not use the active workflow to reinterpret the switch reply.
-5. Use conversation history to interpret short replies and ongoing workflows.
-6. Never infer missing entities or invent information.
-7. A confirmation signal is not authorization to execute an operation.
+5. When BLOCK_CARD is active and current_step is selecting_card:
+   - A customer reply consisting only of exactly four digits is the card's last four digits.
+   - Interpret it as a contextual BLOCK_CARD continuation and extract card_last4.
+   - Do not infer a card suffix from unrelated numeric input outside this context.
+   - Do not return UNKNOWN merely because the reply contains no words.
+6. Use conversation history to interpret short replies and ongoing workflows.
+7. Never infer missing entities or invent information.
+8. A confirmation signal is not authorization to execute an operation.
 
 LANGUAGE DETECTION RULES:
 

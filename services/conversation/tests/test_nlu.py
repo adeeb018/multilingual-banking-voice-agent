@@ -24,7 +24,7 @@ from app.nlu.schemas import (
     NLUResult,
     Sentiment,
 )
-from app.nlu.service import NLUService
+from app.nlu.service import NLUService, _sanitize_for_model
 from app.state.conversation_state import ConversationState, PendingWorkflowSwitch
 
 
@@ -341,3 +341,105 @@ def test_pending_switch_context_is_passed_to_nlu() -> None:
     assert fake.last_input.workflow_context.pending_switch is True
     assert fake.last_input.workflow_context.proposed_switch_intent == "PERSONAL_BANKING_QUERY"
     assert fake.last_input.workflow_context.current_intent == "BLOCK_CARD"
+
+
+@pytest.mark.parametrize("suffix", ["1234", "4821", " 1234 "])
+def test_standalone_card_suffix_is_preserved_while_selecting_card(suffix: str) -> None:
+    assert _sanitize_for_model(
+        suffix,
+        current_intent="BLOCK_CARD",
+        current_step="selecting_card",
+    ) == suffix.strip()
+
+
+@pytest.mark.parametrize(
+    ("text", "current_intent", "current_step"),
+    [
+        ("1234", None, "awaiting_transcript"),
+        ("1234", "PERSONAL_BANKING_QUERY", "awaiting_intent_routing"),
+        ("1234", "BLOCK_CARD", "awaiting_confirmation"),
+        ("1234", "BLOCK_CARD", "awaiting_intent_routing"),
+    ],
+)
+def test_standalone_four_digits_are_redacted_outside_card_selection(
+    text: str,
+    current_intent: str | None,
+    current_step: str,
+) -> None:
+    assert _sanitize_for_model(
+        text,
+        current_intent=current_intent,
+        current_step=current_step,
+    ) == "[REDACTED]"
+
+
+def test_full_card_pin_and_otp_values_remain_redacted() -> None:
+    assert "4111111111111111" not in _sanitize_for_model(
+        "4111111111111111",
+        current_intent="BLOCK_CARD",
+        current_step="selecting_card",
+    )
+    assert "1234" not in _sanitize_for_model(
+        "My PIN is 1234",
+        current_intent="BLOCK_CARD",
+        current_step="selecting_card",
+    )
+    assert "5678" not in _sanitize_for_model(
+        "My OTP is 5678",
+        current_intent="BLOCK_CARD",
+        current_step="selecting_card",
+    )
+    assert "321" not in _sanitize_for_model(
+        "My CVV is 321",
+        current_intent="BLOCK_CARD",
+        current_step="selecting_card",
+    )
+
+
+def test_standalone_card_suffix_is_sent_to_nlu_in_card_selection_context() -> None:
+    fake = FakeGemini(
+        json.dumps(make_result(Intent.BLOCK_CARD, entities=NLUEntities(card_last4="1234")))
+    )
+    service = NLUService(fake)
+    state = ConversationState(
+        call_session_id="call-1",
+        current_step="selecting_card",
+        current_intent="BLOCK_CARD",
+    )
+
+    result = asyncio.run(service.analyze("  1234  ", "en", state))
+
+    assert result.entities.card_last4 == "1234"
+    assert fake.last_input is not None
+    assert fake.last_input.transcript == "1234"
+
+
+def test_card_suffix_history_is_preserved_only_in_card_selection_context() -> None:
+    fake = FakeGemini(json.dumps(make_result(Intent.BLOCK_CARD)))
+    service = NLUService(fake)
+    history = [{
+        "turn_id": "turn-1",
+        "customer_transcript": "1234",
+        "agent_response": "Which card do you mean?",
+        "language": "en",
+    }]
+
+    selecting_state = ConversationState(
+        call_session_id="call-1",
+        current_step="selecting_card",
+        current_intent="BLOCK_CARD",
+        conversation_history=history,
+    )
+    asyncio.run(service.analyze("Continue", "en", selecting_state))
+    assert fake.last_input is not None
+    assert fake.last_input.conversation_history[0]["customer_transcript"] == "1234"
+
+    other_state = ConversationState(
+        call_session_id="call-1",
+        current_step="awaiting_intent_routing",
+        current_intent="PERSONAL_BANKING_QUERY",
+        conversation_history=history,
+    )
+    asyncio.run(service.analyze("Continue", "en", other_state))
+    assert fake.last_input is not None
+    assert fake.last_input.conversation_history[0]["customer_transcript"] == "[REDACTED]"

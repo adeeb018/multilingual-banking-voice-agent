@@ -239,6 +239,7 @@ def test_no_rejects_switch_and_restores_previous_workflow(monkeypatch: pytest.Mo
             make_result(Intent.BLOCK_CARD, entities=NLUEntities(card_type="DEBIT")),
             make_result(Intent.PERSONAL_BANKING_QUERY),
             make_result(Intent.CONFIRMATION, signal=ConfirmationSignal.NO),
+            make_result(Intent.BLOCK_CARD, entities=NLUEntities(card_last4="1234")),
         ],
     )
     state = ConversationState(call_session_id="call-routing")
@@ -252,6 +253,12 @@ def test_no_rejects_switch_and_restores_previous_workflow(monkeypatch: pytest.Mo
     assert state.current_step == "selecting_card"
     assert state.entities == {"card_type": "DEBIT"}
     assert state.pending_switch is None
+
+    response = asyncio.run(process_turn(make_event("1234", "turn-4"), state))
+
+    assert response.response_type != "missing_information"
+    assert state.current_intent == "BLOCK_CARD"
+    assert state.entities == {"card_type": "DEBIT", "card_last4": "1234"}
 
 
 @pytest.mark.parametrize(

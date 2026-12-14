@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from app.nlu.errors import NLUInvalidOutputError
 from app.nlu.provider import NLUProvider
 from app.nlu.provider_factory import create_nlu_provider
-from app.nlu.schemas import NLUInput, NLUResult, NLUWorkflowContext
+from app.nlu.schemas import Intent, NLUInput, NLUResult, NLUWorkflowContext
 from app.state.conversation_state import ConversationState
 
 _CREDENTIAL_PATTERN = re.compile(
@@ -38,8 +38,26 @@ _GOOGLE_API_KEY_PATTERN = re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b")
 _REDACTED = "[REDACTED]"
 
 
-def _sanitize_for_model(text: str) -> str:
-    """Redact credentials and numbers, retaining an explicit card last-four only."""
+def _sanitize_for_model(
+    text: str,
+    *,
+    current_intent: str | Intent | None = None,
+    current_step: str | None = None,
+) -> str:
+    """Redact sensitive text, preserving a standalone card suffix only in card selection context."""
+    intent_value = (
+        current_intent.value
+        if isinstance(current_intent, Intent)
+        else current_intent
+    )
+    standalone_card_suffix = re.fullmatch(r"\s*\d{4}\s*", text)
+    if (
+        standalone_card_suffix
+        and intent_value == Intent.BLOCK_CARD.value
+        and current_step == "selecting_card"
+    ):
+        return text.strip()
+
     text = _CREDENTIAL_PATTERN.sub(_REDACTED, text)
     text = _CREDENTIAL_AFTER_VALUE_PATTERN.sub(_REDACTED, text)
     text = _LABELED_SECRET_PATTERN.sub(_REDACTED, text)
@@ -75,9 +93,17 @@ class NLUService:
     ) -> NLUResult:
         """Classify one turn using sanitized transcript and relevant context."""
         nlu_input = NLUInput(
-            transcript=_sanitize_for_model(transcript),
+            transcript=_sanitize_for_model(
+                transcript,
+                current_intent=state.current_intent,
+                current_step=state.current_step,
+            ),
             detected_language=detected_language,
-            conversation_history=self._safe_history(state.conversation_history),
+            conversation_history=self._safe_history(
+                state.conversation_history,
+                current_intent=state.current_intent,
+                current_step=state.current_step,
+            ),
             workflow_context=NLUWorkflowContext(
                 current_step=state.current_step,
                 current_intent=state.current_intent,
@@ -111,7 +137,12 @@ class NLUService:
             ) from exc
 
     @staticmethod
-    def _safe_history(history: list[dict[str, str]]) -> list[dict[str, str]]:
+    def _safe_history(
+        history: list[dict[str, str]],
+        *,
+        current_intent: str | Intent | None = None,
+        current_step: str | None = None,
+    ) -> list[dict[str, str]]:
         """Pass at most six exchanges, with credentials removed from text."""
         safe_history: list[dict[str, str]] = []
         for exchange in history[-6:]:
@@ -119,7 +150,19 @@ class NLUService:
                 {
                     key: value
                     if key in {"turn_id", "language"}
-                    else _sanitize_for_model(value)
+                    else _sanitize_for_model(
+                        value,
+                        current_intent=(
+                            current_intent
+                            if key == "customer_transcript"
+                            else None
+                        ),
+                        current_step=(
+                            current_step
+                            if key == "customer_transcript"
+                            else None
+                        ),
+                    )
                     for key, value in exchange.items()
                 }
             )
