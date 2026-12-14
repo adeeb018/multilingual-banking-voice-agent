@@ -1,6 +1,7 @@
 """Public contracts shared by Sections A, B, C and D."""
 
 from .audit import (
+    AuditLayer,
     AuditRecord,
     AuthMethod,
     BankResult,
@@ -36,6 +37,7 @@ from .events import (
 
 __all__ = [
 	"AgentResponseEvent",
+	"AuditLayer",
 	"AuditRecord",
 	"AuthLevel",
 	"AuthMethod",

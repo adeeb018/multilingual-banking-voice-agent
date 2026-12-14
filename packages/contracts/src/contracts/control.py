@@ -61,6 +61,8 @@ class ControlRequest(BaseModel):
 
     schema_version: Literal[1] = 1
     call_session_id: NonEmptyString
+    turn_id: NonEmptyString | None = None
+    """The turn that led to this request, so the audit trail can join the two."""
     operation: Operation
     arguments: dict[str, Any] = Field(default_factory=dict)
 

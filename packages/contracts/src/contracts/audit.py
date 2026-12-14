@@ -1,11 +1,11 @@
-"""One audit record per turn.
+"""One audit record per turn or control-layer event, from whichever layer saw it.
 
-Append-only, in PostgreSQL. The control layer writes action records
-synchronously; Section B may write conversation records asynchronously.
+Append-only, in PostgreSQL. The control layer writes its records
+synchronously, and an action does not run unless its record was written.
+Section B may write conversation records asynchronously.
 
 Every field here is either masked or a classification. A PIN, OTP, CVV, full
-card number or account number must never reach this model, and an audit write
-must never be the thing that fails a call.
+card number or account number must never reach this model.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -25,6 +25,14 @@ from .enums import (
 
 NonEmptyString = Annotated[str, Field(min_length=1)]
 Confidence = Annotated[float, Field(ge=0.0, le=1.0)]
+
+
+class AuditLayer(StrEnum):
+    """Which layer wrote the record."""
+
+    VOICE = "voice"
+    CONVERSATION = "conversation"
+    CONTROL = "control"
 
 
 class AuthMethod(StrEnum):
@@ -67,14 +75,16 @@ class BankResult(StrEnum):
 
 
 class AuditRecord(BaseModel):
-    """A single turn, whether or not anything changed."""
+    """A single turn or control-layer event, whether or not anything changed."""
 
     model_config = ConfigDict(extra="forbid")
 
     schema_version: Literal[1] = 1
+    layer: AuditLayer
 
     call_session_id: NonEmptyString
-    turn_id: NonEmptyString
+    turn_id: NonEmptyString | None = None
+    """None only for control-layer events outside a turn, such as a call starting."""
     occurred_at: AwareDatetime
     channel: Channel
 
@@ -82,9 +92,11 @@ class AuditRecord(BaseModel):
     auth_method: AuthMethod | None = None
     auth_id: NonEmptyString | None = None
 
-    masked_transcript: str
-    language: NonEmptyString
-    """Unvalidated until the shared `Language` enum exists; it tightens then."""
+    masked_transcript: str = ""
+    language: NonEmptyString | None = None
+    """Unvalidated until the shared `Language` enum exists; it tightens then.
+    The control layer never sees speech, so its records leave this and the
+    transcript empty."""
 
     stt_confidence: Confidence | None = None
 
