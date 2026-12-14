@@ -41,7 +41,7 @@ def test_actions_need_verification_from_the_last_five_minutes(service, clock):
 
     assert keypad(service, PIN).verified
     fresh = ask(service, Operation.REQUEST_CARD_BLOCK, card_ref=card_ref)
-    assert fresh.error_code == "not_available"
+    assert fresh.requires is Requirement.CONFIRMATION
 
 
 def test_made_up_references_are_refused(service):
@@ -78,10 +78,11 @@ def test_card_controls_are_validated(service):
     def control(**args):
         return ask(service, Operation.REQUEST_CARD_CONTROL, **args).error_code
 
-    assert control(card_ref=credit, channel="ATM", enabled=False) == "invalid_arguments"
-    assert control(card_ref=debit, channel="NFC", enabled=False) == "invalid_arguments"
-    assert control(card_ref=debit, channel="ATM", enabled="no") == "invalid_arguments"
-    assert control(card_ref=debit, channel="ATM", enabled=False) == "not_available"
+    assert control(card_ref=credit, channel="ATM", enabled=True) == "invalid_arguments"
+    assert control(card_ref=debit, channel="NFC", enabled=True) == "invalid_arguments"
+    assert control(card_ref=debit, channel="ATM", enabled="yes") == "invalid_arguments"
+    assert control(card_ref=debit, channel="ATM", enabled=False) == "no_change"
+    assert control(card_ref=debit, channel="ATM", enabled=True) is None
 
 
 def test_block_needs_a_card(service):

@@ -4,7 +4,9 @@ Every request runs the checks on slide 12, in order, and is refused unless all
 of them pass. Nothing a caller says or a model writes can change these rules.
 """
 
+import hmac
 import re
+import secrets
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -26,25 +28,24 @@ from contracts import (
     meets,
 )
 
-from .bank import BankClient, BankUnavailable
+from .bank import BankClient, BankTimeout, BankUnavailable, Card
 from .masking import mask_account, mask_mobile
-from .policy import RULES, required_level
-from .sessions import CallSession, SessionStore
+from .policy import CONFIRMATION_TTL, RULES, required_level
+from .sessions import Action, ActionState, CallSession, SessionStore
 
 _TPIN = re.compile(r"[0-9]{4}")
 _MOBILE = re.compile(r"[0-9]{10}")
 MAX_TRANSACTIONS = 10
 DEFAULT_TRANSACTIONS = 5
 
-# Policy passes for these, but nothing behind them is built yet: actions are
-# staged on Day 3, knowledge and transfer arrive with Section B's work on Day 4.
+# Policy passes for these, but nothing behind them is built yet: knowledge and
+# transfer arrive with Section B's work on Day 4.
 NOT_YET_AVAILABLE = frozenset({
     Operation.SEARCH_KNOWLEDGE,
     Operation.GET_RATE,
     Operation.TRANSFER_TO_AGENT,
-    Operation.REQUEST_CARD_BLOCK,
-    Operation.REQUEST_CARD_CONTROL,
 })
+ACTIONS = frozenset({Operation.REQUEST_CARD_BLOCK, Operation.REQUEST_CARD_CONTROL})
 
 
 class IdentityConflict(ValueError):
@@ -195,19 +196,37 @@ class ControlService:
             except LookupError:
                 return _refused("unknown_session", "This call could not be found.").response
             try:
-                self._check_policy(session, request)
+                action = self._find_action(session, request)
+                if action is not None and action.state is ActionState.EXECUTED:
+                    return self._action_succeeded(action)
+                arguments = action.arguments if action is not None else request.arguments
+                self._check_policy(session, request.operation, arguments)
+                if request.operation in ACTIONS:
+                    return self._act(session, request, action)
                 return self._dispatch(session, request)
             except _Refusal as refusal:
                 return refusal.response
-            except BankUnavailable:
+            except (BankUnavailable, BankTimeout):
                 return ControlResponse(
                     status=ControlStatus.FAILED,
                     error_code="bank_unavailable",
                     message="I couldn't reach the bank just now.",
                 )
 
-    def _check_policy(self, session: CallSession, request: ControlRequest) -> None:
-        required = required_level(request.operation, request.arguments)
+    def cancel_action(self, call_session_id: str, action_id: str) -> ControlResponse:
+        """The caller said no, went silent, or was unclear. Only a staged action can be cancelled."""
+        with self._lock:
+            session = self._sessions.get(call_session_id)
+            action = session.actions.get(action_id)
+            if action is None:
+                return _refused("unknown_action", "I don't have that request.").response
+            if action.state is not ActionState.STAGED:
+                return _refused("action_closed", "That request is no longer waiting for a yes.").response
+            action.state = ActionState.CANCELLED
+            return ControlResponse(status=ControlStatus.SUCCESS, action_id=action_id, data={"state": "cancelled"})
+
+    def _check_policy(self, session: CallSession, operation: Operation, arguments: dict[str, Any]) -> None:
+        required = required_level(operation, arguments)
         if required is None:
             raise _refused("operation_not_allowed", "That isn't something I can do on this call.")
 
@@ -216,7 +235,7 @@ class ControlService:
             raise _refused("verification_locked", "Verification is locked for this call. I can transfer you.")
 
         stale = (
-            RULES[request.operation].is_action
+            RULES[operation].is_action
             and needs_verification
             and not session.is_fresh(self._now())
         )
@@ -229,8 +248,8 @@ class ControlService:
             ))
 
         for kind, name in (("acct", "account_ref"), ("card", "card_ref")):
-            if name in request.arguments:
-                self._resolve(session, kind, request.arguments[name])
+            if name in arguments:
+                self._resolve(session, kind, arguments[name])
 
     def _resolve(self, session: CallSession, kind: str, ref: Any) -> str:
         """Bank ID for a session reference, checked against the bank on every use."""
@@ -249,7 +268,6 @@ class ControlService:
     def _dispatch(self, session: CallSession, request: ControlRequest) -> ControlResponse:
         op, args = request.operation, request.arguments
         if op in NOT_YET_AVAILABLE:
-            self._validate_action(session, op, args)
             return ControlResponse(
                 status=ControlStatus.FAILED,
                 error_code="not_available",
@@ -361,18 +379,152 @@ class ControlService:
             ],
         }
 
-    def _validate_action(self, session: CallSession, op: Operation, args: dict[str, Any]) -> None:
-        if op is Operation.REQUEST_CARD_BLOCK or op is Operation.REQUEST_CARD_CONTROL:
-            if "card_ref" not in args:
-                raise _refused("card_ref_required", "Which card is this about?")
-            card_id = self._resolve(session, "card", args["card_ref"])
-            card = next(c for c in self._bank.get_cards(session.customer_id) if c.card_id == card_id)
-            if card.status != "active":
-                raise _refused("card_not_active", "That card is already blocked.")
-            if op is Operation.REQUEST_CARD_CONTROL:
-                if card.card_type != "debit":
-                    raise _refused("invalid_arguments", "Card controls are only for debit cards.")
-                if args.get("channel") not in {c.value for c in CardChannel}:
-                    raise _refused("invalid_arguments", "Online, shop or ATM use?")
-                if not isinstance(args.get("enabled"), bool):
-                    raise _refused("invalid_arguments", "Should I turn it on or off?")
+    # Actions: stage, read back, confirm, run once, report only a verified outcome.
+
+    def _find_action(self, session: CallSession, request: ControlRequest) -> Action | None:
+        if request.action_id is None:
+            if request.confirmation_token is not None:
+                raise _refused("invalid_confirmation", "Let me read that back to you first.")
+            return None
+
+        action = session.actions.get(request.action_id)
+        if action is None or action.operation is not request.operation:
+            raise _refused("unknown_action", "I don't have that request. Shall I start again?")
+
+        token = request.confirmation_token or ""
+        if not hmac.compare_digest(token.encode(), action.confirmation_token.encode()):
+            if action.state is ActionState.STAGED:
+                action.state = ActionState.CANCELLED
+            raise _refused("invalid_confirmation", "I couldn't match that confirmation, so I've cancelled it.")
+
+        if request.arguments and request.arguments != action.arguments:
+            if action.state is ActionState.STAGED:
+                action.state = ActionState.CANCELLED
+            raise _refused("action_mismatch", "That isn't what was read back, so I've cancelled it.")
+        return action
+
+    def _act(self, session: CallSession, request: ControlRequest, action: Action | None) -> ControlResponse:
+        if action is None:
+            return self._stage(session, request.operation, request.arguments)
+        if action.state is ActionState.UNKNOWN:
+            return self._reconcile(session, action)
+        if action.state is not ActionState.STAGED:
+            raise _refused("action_closed", "That request is no longer waiting for a yes. Shall I start again?")
+        if self._now() > action.expires_at:
+            action.state = ActionState.EXPIRED
+            return self._stage(session, action.operation, action.arguments)
+
+        card = self._validate_action(session, action.operation, action.arguments)
+        return self._execute(session, action, card)
+
+    def _stage(self, session: CallSession, op: Operation, args: dict[str, Any]) -> ControlResponse:
+        card = self._validate_action(session, op, args)
+
+        # One action waits for a yes at a time; switching cards drops the first.
+        for pending in session.actions.values():
+            if pending.state is ActionState.STAGED:
+                pending.state = ActionState.CANCELLED
+
+        read_back: dict[str, Any] = {
+            "operation": op.value,
+            "card_type": card.card_type,
+            "variant": card.variant,
+            "last4": card.last4,
+        }
+        if op is Operation.REQUEST_CARD_CONTROL:
+            read_back.update(channel=args["channel"], enabled=args["enabled"])
+
+        action = Action(
+            action_id=f"AC-{len(session.actions) + 1}",
+            operation=op,
+            arguments=dict(args),
+            card_id=card.card_id,
+            confirmation_token=secrets.token_urlsafe(16),
+            expires_at=self._now() + CONFIRMATION_TTL,
+            read_back=read_back,
+        )
+        session.actions[action.action_id] = action
+        return ControlResponse(
+            status=ControlStatus.REQUIRES,
+            requires=Requirement.CONFIRMATION,
+            action_id=action.action_id,
+            confirmation_token=action.confirmation_token,
+            data={"read_back": read_back, "expires_in_seconds": int(CONFIRMATION_TTL.total_seconds())},
+        )
+
+    def _execute(self, session: CallSession, action: Action, card: Card) -> ControlResponse:
+        customer_id = session.customer_id
+        assert customer_id is not None
+        key = self._bank_key(session, action)
+        try:
+            if action.operation is Operation.REQUEST_CARD_BLOCK:
+                reference = self._bank.block_card(customer_id, card.card_id, key)
+            else:
+                reference = self._bank.set_card_control(
+                    customer_id, card.card_id, action.arguments["channel"], action.arguments["enabled"], key
+                )
+        except BankUnavailable:
+            action.state = ActionState.FAILED
+            return ControlResponse(
+                status=ControlStatus.FAILED,
+                action_id=action.action_id,
+                error_code="bank_unavailable",
+                message="The bank couldn't do that just now, and nothing was changed.",
+            )
+        except BankTimeout:
+            action.state = ActionState.UNKNOWN
+            return self._reconcile(session, action)
+
+        action.state = ActionState.EXECUTED
+        action.reference_id = reference
+        return self._action_succeeded(action)
+
+    def _reconcile(self, session: CallSession, action: Action) -> ControlResponse:
+        """Ask the bank whether it applied the action. Never re-runs it."""
+        try:
+            reference = self._bank.get_action_result(self._bank_key(session, action))
+        except (BankUnavailable, BankTimeout):
+            reference = None
+        if reference is None:
+            return ControlResponse(
+                status=ControlStatus.UNKNOWN,
+                action_id=action.action_id,
+                error_code="outcome_unknown",
+                message="I couldn't confirm whether that went through. Let me transfer you so someone can check.",
+            )
+        action.state = ActionState.EXECUTED
+        action.reference_id = reference
+        return self._action_succeeded(action)
+
+    def _action_succeeded(self, action: Action) -> ControlResponse:
+        return ControlResponse(
+            status=ControlStatus.SUCCESS,
+            action_id=action.action_id,
+            result_id=action.action_id,
+            reference_id=action.reference_id,
+            data={**action.read_back, "state": ActionState.EXECUTED.value},
+        )
+
+    @staticmethod
+    def _bank_key(session: CallSession, action: Action) -> str:
+        """Action IDs restart in every call, so the bank's idempotency key includes the call."""
+        return f"{session.call_session_id}/{action.action_id}"
+
+    def _validate_action(self, session: CallSession, op: Operation, args: dict[str, Any]) -> Card:
+        if "card_ref" not in args:
+            raise _refused("card_ref_required", "Which card is this about?")
+        card_id = self._resolve(session, "card", args["card_ref"])
+        card = next(c for c in self._bank.get_cards(session.customer_id) if c.card_id == card_id)
+        if card.status != "active":
+            raise _refused("card_not_active", "That card is already blocked.")
+        if op is Operation.REQUEST_CARD_CONTROL:
+            if card.card_type != "debit":
+                raise _refused("invalid_arguments", "Card controls are only for debit cards.")
+            channel = args.get("channel")
+            if channel not in {c.value for c in CardChannel}:
+                raise _refused("invalid_arguments", "Online, shop or ATM use?")
+            if not isinstance(args.get("enabled"), bool):
+                raise _refused("invalid_arguments", "Should I turn it on or off?")
+            if getattr(card, f"{channel.lower()}_enabled") is args["enabled"]:
+                raise _refused("no_change", "That's already set the way you asked.")
+        return card

@@ -26,11 +26,45 @@ bank. The rules are in code, so nothing said on a call can change them.
 - **Masking.** Account numbers come back as `XXXXXX7890`, cards as last four,
   mobiles as `98XXXXXX10`. CIF IDs and names are not returned at all.
 
-Policy runs for every operation in the allow-list, but only the reads execute
-so far. `request_card_block` and `request_card_control` pass all their checks
-and then return `not_available`, until action staging and confirmation tokens
-land on Day 3. `search_knowledge`, `get_rate` and `transfer_to_agent` do the
-same until their backends exist.
+- **Actions, from slide 14.** Card blocks and card controls (ECOM, POS, ATM)
+  are staged, read back, confirmed, and run at most once. See below.
+
+Policy runs for every operation in the allow-list. `search_knowledge`,
+`get_rate` and `transfer_to_agent` pass their checks and then return
+`not_available` until their backends exist.
+
+## How an action runs
+
+1. **Stage.** Section B sends `request_card_block` with a `card_ref` (or
+   `request_card_control` with `card_ref`, `channel` and `enabled`). After
+   every check passes, the response is `requires: confirmation` with an
+   `action_id`, a `confirmation_token` and a masked `read_back` to say to the
+   caller. Nothing has changed yet.
+2. **Confirm.** After a clear yes, Section B sends the same operation with the
+   `action_id` and `confirmation_token`. Arguments can be left out; if they are
+   sent, they must match the read-back exactly.
+3. **Run.** The checks run again, including five-minute freshness and whether
+   the card is still active, and then the bank is called once.
+4. **Report.** `success` always carries the bank's `reference_id`. Section B
+   may only say it's done when that is set.
+
+What closes an action:
+
+| Event | Result |
+| --- | --- |
+| A no, silence or anything unclear | Section B calls `POST /actions/{action_id}/cancel` |
+| Token older than 60 seconds | A new action and token come back with a fresh read-back |
+| A new action staged in the same call, such as a different card | The first one is cancelled |
+| Wrong token, or arguments that don't match | Refused, and the action is cancelled |
+| The call ends | Every action in it is dropped |
+| The same confirmation sent again after success | The stored result comes back; the bank is not called again |
+
+When the bank fails:
+
+| Bank outcome | Response |
+| --- | --- |
+| Error | `failed`, nothing changed, the action is closed |
+| No answer | The control layer asks the bank whether that action was applied. Applied: `success` with the reference. No record: `unknown`, and the caller should be transferred. It is never retried blind and never reported as success |
 
 ## Endpoints
 
@@ -40,11 +74,12 @@ same until their backends exist.
 | `POST /sessions/{id}/identify` | Section B, after a masked read-back of a spoken number | `mobile_no` | Session status |
 | `POST /dtmf` | Section A only | `contracts.DtmfEvent` | `verified`, `auth_level`, `attempts_left`, `verification_locked` |
 | `POST /control` | Section B | `contracts.ControlRequest` | `contracts.ControlResponse` |
+| `POST /actions/{action_id}/cancel` | Section B, on a no | `call_session_id` | `contracts.ControlResponse` |
 | `GET /sessions/{id}` | Anyone | — | Session status |
 | `DELETE /sessions/{id}` | Section A, when the call ends | — | 204 |
 
-Session status and the T-PIN result are local to this service for now. They
-belong in `packages/contracts` once all four owners agree.
+Session status, the T-PIN result and the cancel call are local to this service
+for now. They belong in `packages/contracts` once all four owners agree.
 
 ## What the bank API needs to provide
 
@@ -58,6 +93,15 @@ customers from the organisers' data. The API needs to cover:
 | Check a T-PIN | `POST /customers/{id}/tpin/verify`, returns true or false only |
 | Accounts, cards, FDs, loans for a customer | `GET /customers/{id}/accounts`, `/cards`, `/fds`, `/loans` |
 | Latest transactions for one account | `GET /customers/{id}/accounts/{account_no}/transactions?count=5` |
+| Block a card | `POST /customers/{id}/cards/{card_id}/block`, with an idempotency key, returns a reference such as `BLK-102938` |
+| Turn ECOM, POS or ATM on or off | `POST /customers/{id}/cards/{card_id}/controls`, with an idempotency key, returns a reference |
+| Was this action applied? | `GET /actions/{idempotency_key}`, returns the reference or 404 |
+
+The two action endpoints must be idempotent: the same key applies the change
+at most once and returns the same reference every time. The key is the call
+session ID and the action ID, such as `CS-8841/AC-1`. They change the `status`
+and control columns of the `cards` table, and the bank will need to record
+applied keys so it can answer the status check.
 
 Full numbers are fine between the bank and the control layer; masking happens
 here, before anything reaches Section B.
@@ -73,10 +117,11 @@ pytest
 The demo customers are Anjali Sharma (caller ID `7107420369`, two accounts)
 and Rahul Pillai (`8558990517`, three accounts). Both use `BANK_DEMO_TPIN`.
 
-## Open for Day 3
+## Open question: lost card at L1
 
 The deck lets a lost or stolen card be blocked at L1, and `policy.py` already
 allows that. But reading the card list needs L2, so an L1 caller has no
-`card_ref` to block yet. Day 3 has to decide how an unverified caller picks the
-card, for example blocking every active card after the masked read-back, or
-listing only card type and last four at L1.
+`card_ref` to block yet. The team needs to decide how an unverified caller picks
+the card, for example blocking every active card after the masked read-back,
+or listing only card type and last four at L1. Until then, lost-card blocks
+need the PIN like any other block.

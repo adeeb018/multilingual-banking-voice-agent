@@ -10,6 +10,7 @@ from typing import Any
 from contracts import AuthLevel, Operation
 
 FRESHNESS = timedelta(minutes=5)
+CONFIRMATION_TTL = timedelta(seconds=60)
 MAX_TPIN_ATTEMPTS = 3
 LOST_OR_STOLEN = frozenset({"lost", "stolen"})
 

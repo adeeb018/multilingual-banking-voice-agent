@@ -29,6 +29,10 @@ class Identify(BaseModel):
     mobile_no: str
 
 
+class CancelAction(BaseModel):
+    call_session_id: str
+
+
 def create_app(bank: BankClient | None = None) -> FastAPI:
     if bank is None:
         bank = demo_bank(os.environ.get("BANK_DEMO_TPIN", ""))
@@ -79,5 +83,9 @@ def create_app(bank: BankClient | None = None) -> FastAPI:
     @app.post("/control", response_model=ControlResponse)
     def control(request: ControlRequest) -> ControlResponse:
         return service.handle(request)
+
+    @app.post("/actions/{action_id}/cancel", response_model=ControlResponse)
+    def cancel_action(action_id: str, body: CancelAction) -> ControlResponse:
+        return guard(lambda: service.cancel_action(body.call_session_id, action_id))
 
     return app

@@ -6,10 +6,38 @@ call. Section B never sees or sets any of it.
 
 from dataclasses import dataclass, field
 from datetime import datetime
+from enum import StrEnum
+from typing import Any
 
-from contracts import AuthLevel, Channel
+from contracts import AuthLevel, Channel, Operation
 
 from .policy import FRESHNESS, MAX_TPIN_ATTEMPTS
+
+
+class ActionState(StrEnum):
+    STAGED = "staged"
+    EXECUTED = "executed"
+    FAILED = "failed"
+    UNKNOWN = "unknown"
+    """The bank may or may not have applied it. Reconciled by action ID, never retried blind."""
+    CANCELLED = "cancelled"
+    EXPIRED = "expired"
+
+
+@dataclass
+class Action:
+    """One state-changing request, from staging to its outcome. Runs at most once."""
+
+    action_id: str
+    operation: Operation
+    arguments: dict[str, Any]
+    card_id: str
+    confirmation_token: str
+    expires_at: datetime
+    read_back: dict[str, Any]
+    """Exactly what the caller is asked to confirm, already masked."""
+    state: ActionState = ActionState.STAGED
+    reference_id: str | None = None
 
 
 @dataclass
@@ -25,6 +53,7 @@ class CallSession:
     failed_tpin_attempts: int = 0
     refs: dict[str, tuple[str, str]] = field(default_factory=dict)
     """Session-scoped reference, such as `card_2`, to (kind, bank ID)."""
+    actions: dict[str, Action] = field(default_factory=dict)
 
     @property
     def locked(self) -> bool:
