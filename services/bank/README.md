@@ -1,8 +1,8 @@
 # Simulated bank (Section C)
 
 **SIMULATED BANK – DEMO DATA.** The PostgreSQL schema for the mock bank and the
-append-only audit log, and a loader for the organisers' dummy data. There is
-no API here yet; the read endpoints are built on top of these tables.
+append-only audit log, a loader for the organisers' dummy data, and a
+read-only API for the control service.
 
 ## Run it
 
@@ -29,6 +29,33 @@ The loader creates the tables if they are missing, replaces all bank data, and
 prints a row count per table. It never touches `audit_log`. A changed table
 definition needs a fresh database, because `CREATE TABLE IF NOT EXISTS` does
 not alter an existing table.
+
+## Read API
+
+After loading the data, start the API from `services/bank/` with
+`BANK_DATABASE_URL` set:
+
+```sh
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8002
+```
+
+| Method and path | Result |
+| --- | --- |
+| GET `/customers/{customer_id}/accounts` | Savings accounts in workbook slot order |
+| GET `/customers/{customer_id}/cards` | Debit and credit cards, including status and applicable controls or credit details |
+| GET `/customers/{customer_id}/fds` | Fixed deposits |
+| GET `/customers/{customer_id}/loans` | Loans and EMI details |
+| GET `/customers/{customer_id}/accounts/{account_no}/transactions?count=5` | Up to five transactions for an owned account, newest first |
+
+Responses carry `X-Simulated-Bank: true`. Successful reads return JSON arrays,
+including an empty array for an existing resource with no results. Monetary
+values and rates use decimal strings, dates use ISO format, and card, deposit,
+and loan IDs are strings. An unknown customer or an account outside the
+specified customer returns 404. The transaction count can range from 1 to 5.
+
+This internal API is for the control service in the simulated environment.
+Keep it private. The control service owns caller verification and masks results
+before forwarding them to conversation or voice.
 
 ## Tables
 
