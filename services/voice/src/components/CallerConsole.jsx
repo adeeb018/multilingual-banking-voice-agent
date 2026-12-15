@@ -5,7 +5,7 @@ import { samples, shortcuts } from '../engine/mockBankRouter.js'
 const bars = [8, 13, 20, 12, 26, 32, 19, 36, 44, 27, 37, 29, 43, 20, 32, 23, 13, 25, 16, 9]
 const statuses = {
   idle: 'Microphone idle', ready: 'Ready for caller', connecting: 'Waiting for microphone',
-  recording: 'Listening', transcribing: 'Transcribing', synthesizing: 'Preparing reply', speaking: 'Agent speaking',
+  waiting: 'Waiting for Section B', recording: 'Listening', transcribing: 'Transcribing', synthesizing: 'Preparing reply', speaking: 'Agent speaking',
 }
 
 export default function CallerConsole({ desk }) {
@@ -38,7 +38,7 @@ export default function CallerConsole({ desk }) {
           <Zap size={14} /><span>Barge-in detected</span><p>{desk.barge.interrupted_text}</p>
         </div>}
         {desk.bank.after_pin && <PinKeypad desk={desk} />}
-        <div className="section-line">
+        {!desk.conversationEnabled && <div className="section-line">
           <h3><Languages size={16} /> Test utterances</h3>
           <div className="chips">{samples.map(([label, transcript, lang]) =>
             <button className="button chip" type="button" key={label} title={transcript} disabled={!desk.canInput}
@@ -52,7 +52,7 @@ export default function CallerConsole({ desk }) {
               {samples.map(([label], index) => <option key={label} value={index}>{label}</option>)}
             </select>
           </label>}
-        </div>
+        </div>}
       </div>
     </section>
   )

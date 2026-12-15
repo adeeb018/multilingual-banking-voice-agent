@@ -42,8 +42,8 @@ export default function Transcript({ turns, active }) {
               <div className="message-content">
                 <div className="message-meta"><strong>Caller</strong><time dateTime={stamp}>{formatTime(stamp)}</time></div>
                 <div className="bubble user-bubble">{callerText(incoming)}</div>
-                {incoming.type === 'user_transcript' && <div className="tags">
-                  <span className="pill">{incoming.language_code}</span>
+                {(incoming.event || incoming.type) === 'user_transcript' && <div className="tags">
+                  <span className="pill">{incoming.detected_language || incoming.language_code}</span>
                   <span className={incoming.stt_confidence >= .85 ? 'pill green' : 'pill amber'}>
                     STT {incoming.stt_confidence == null ? 'unavailable' : Math.round(incoming.stt_confidence * 100) + '%'}
                   </span>
@@ -56,7 +56,7 @@ export default function Transcript({ turns, active }) {
               <div className="message-content">
                 <div className="message-meta"><strong>Agent</strong><time dateTime={stamp}>{formatTime(stamp)}</time></div>
                 <div className="bubble agent-bubble">{outgoing.spoken_response}</div>
-                <div className="tags"><span className="pill green">{outgoing.action}</span></div>
+                <div className="tags"><span className="pill green">{outgoing.decision || outgoing.action}</span></div>
               </div>
             </div>
           </div>
