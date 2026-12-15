@@ -80,7 +80,7 @@ def _record_metadata(record: Any) -> dict[str, Any]:
         "section": _get(record, "section"),
         "subsection": _get(record, "subsection"),
         "heading_path": _serialize(_get(record, "heading_path")),
-        "content_type": str(_get(record, "content_type", "")),
+        "content_type": _content_type(record),
         "source_document": _get(record, "source_document"),
         "source_location": _serialize(_get(record, "source_location")),
     }

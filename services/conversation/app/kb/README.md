@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-The Knowledge Base (KB) module is responsible for extracting, structuring, and preparing banking information from source documents for use by the multilingual banking voice agent.
+The Knowledge Base (KB) module is responsible for extracting, structuring, validating, and preparing banking information from source documents for use by the multilingual banking voice agent.
 
 The source documents contain banking information such as:
 
@@ -13,15 +13,17 @@ The source documents contain banking information such as:
 - Interest rates, fees and charges.
 - Product comparisons and benefits.
 
-The objective is to transform these documents into structured, traceable knowledge records that can eventually be used by the RAG (Retrieval-Augmented Generation) system.
+The objective is to transform these documents into structured, traceable knowledge chunks that can be consumed by the RAG (Retrieval-Augmented Generation) system.
 
-The KB pipeline is designed to preserve the original document structure and important banking information instead of treating the entire document as plain text.
+The KB pipeline preserves document structure, product hierarchy, banking values, source information and table relationships wherever supported by the extraction process.
 
 ---
 
 ## 2. Source Documents
 
-The current ingestion pipeline works with three DOCX documents:
+The current KB pipeline supports four source inputs.
+
+### 2.1 DOCX Sources
 
 | Document                | Description                                            |
 | ----------------------- | ------------------------------------------------------ |
@@ -29,64 +31,135 @@ The current ingestion pipeline works with three DOCX documents:
 | `CASA+TD KB.docx`       | Savings accounts and term deposit information          |
 | `MF HI LI 3IN1 KB.docx` | Mutual funds, insurance and 3-in-1 account information |
 
-These documents are stored in:
+These documents are stored under:
 
 ```text
 data/source/
 ```
 
-The original source documents are kept unchanged.
+### 2.2 PDF Source
+
+The interest-rate document:
+
+```text
+rates-at-a-glance_23rdApr'2026 - Copy.pdf
+```
+
+This document contains banking information including:
+
+- Savings account interest rates.
+- Domestic, NRE and NRO deposit rates.
+- FCNR deposit rates.
+- Fixed deposit slabs.
+- Loan interest rates and fees.
+
+The PDF contains complex tables, including multi-row headers, merged cells and structurally meaningful empty cells.
+
+A custom PDF extraction and review workflow is used to preserve this information before chunks are loaded into the unified pipeline.
+
+The PDF extraction and review workflow remains separate from the DOCX parser.
 
 ---
 
 ## 3. Architecture
 
-The current implementation consists of two major stages:
+The KB pipeline has two ingestion paths that converge into a common chunk representation.
 
-1. Document extraction
-2. Knowledge normalization
+### 3.1 DOCX Ingestion
 
 ```text
-                  Source DOCX Documents
-                           |
-                           v
-                    DOCX Parser
-                           |
-             +-------------+-------------+
-             |             |             |
-          Headings      Paragraphs     Tables
-           L1-L4        and Lists
-             |             |             |
-             +-------------+-------------+
-                           |
-                           v
-                   Extracted JSON
-                           |
-                           v
-                     Normalizer
-                           |
-             +-------------+-------------+
-             |             |             |
-        Paragraphs      List Items    Table Rows
-        Normalizer      Normalizer    Normalizer
-             |             |             |
-             +-------------+-------------+
-                           |
-                           v
-                  Normalized Records
-                           |
-                           v
-                   Normalized JSON
-                           |
-                           v
-                 Future: Chunking
-                           |
-                           v
-              Future: Embeddings / Index
-                           |
-                           v
-                 Future: Retrieval
+             Source DOCX Documents
+                      |
+                      v
+                  DOCX Parser
+                      |
+                      v
+                Extracted JSON
+                      |
+                      v
+                  Normalizer
+                      |
+                      v
+              Knowledge Records
+                      |
+                      v
+              Structure-Aware
+                   Chunker
+                      |
+                      v
+                  KB Chunks
 ```
+
+The DOCX pipeline extracts document hierarchy, paragraphs, list items and tables.
+
+The normalizer converts extracted content into structured `KnowledgeRecord` objects.
+
+The chunker groups related records while preserving product and section context, source locations and table-row integrity.
+
+### 3.2 PDF Ingestion
+
+```text
+                Original PDF
+                     |
+                     v
+              Custom PDF Loader
+                     |
+                     v
+              Extracted Tables
+                     |
+                     v
+             Extraction Review
+                     |
+                     v
+            Approved Source JSON
+                     |
+                     v
+             Reviewed chunks.jsonl
+                     |
+                     v
+              PDF Chunk Loader
+                     |
+                     v
+                  KB Chunks
+```
+
+The PDF pipeline uses the existing custom extraction and review process.
+
+The unified ingestion pipeline consumes the reviewed `chunks.jsonl` file. It does not bypass the review process or re-extract the original PDF.
+
+### 3.3 Unified Ingestion
+
+Both paths produce the common `KBChunk` representation.
+
+```text
+                 DOCX Pipeline
+                      |
+                      v
+                   KBChunk
+                      |
+                      |
+                      +----------+
+                                 |
+                                 v
+                         Unified Ingestion
+                                 |
+                                 v
+                         Common Validation
+                                 |
+                                 v
+                         JSONL Chunk Output
+                                 |
+                                 v
+                    Future: Embeddings
+                                 |
+                                 v
+                    Future: Vector Database
+                                 |
+                                 v
+                       Future: Retrieval
+```
+
+Embedding generation, vector database indexing and retrieval are separate stages and are not currently part of the ingestion pipeline.
 
 ---
 
@@ -110,10 +183,38 @@ app/kb/
 │   ├── normalizer.py
 │   └── table_normalizer.py
 │
+├── chunking/
+│   ├── __init__.py
+│   ├── chunk_schemas.py
+│   └── docx_chunker.py
+│
+├── loaders/
+│   ├── __init__.py
+│   └── pdf_chunk_loader.py
+│
+├── ingestion/
+│   ├── __init__.py
+│   ├── schemas.py
+│   └── pipeline.py
+│
+├── validation/
+│   └── pdf_chunk_validator.py
+│
 └── tests/
     ├── test_docx_parser.py
     ├── test_normalizer.py
-    └── test_table_normalizer.py
+    ├── test_table_normalizer.py
+    ├── test_pdf_chunk_loader.py
+    ├── test_docx_chunker.py
+    └── test_ingestion_pipeline.py
+```
+
+Additional integration scripts:
+
+```text
+scripts/
+├── test_docx_chunking_pipeline.py
+└── test_unified_ingestion.py
 ```
 
 Data directories:
@@ -126,20 +227,29 @@ data/
 │   ├── CASA+TD KB.docx
 │   └── MF HI LI 3IN1 KB.docx
 │
-└── processed/
-    ├── Assets_KB.json
-    ├── CASA+TD KB.json
-    ├── MF HI LI 3IN1 KB.json
-    │
-    └── normalized/
-        ├── Assets_KB.json
-        ├── CASA+TD KB.json
-        └── MF HI LI 3IN1 KB.json
+├── processed/
+│
+├── kb_review_inputs/
+│   ├── chunks.jsonl
+│   ├── charges.json
+│   ├── deposit_savings_accounts.json
+│   ├── loan_rates.json
+│   └── term_deposit_rates.json
+│
+├── kb_chunking_test/
+│
+└── kb_unified_ingestion/
+    ├── Assets_KB_chunks.jsonl
+    ├── CASA+TD KB_chunks.jsonl
+    ├── MF HI LI 3IN1 KB_chunks.jsonl
+    └── chunks_chunks.jsonl
 ```
+
+The generated directories contain processing outputs and should not be confused with the original source documents.
 
 ---
 
-## 5. Stage 1: Document Extraction
+## 5. DOCX Extraction
 
 **File:** `app/kb/parser/docx_parser.py`
 
@@ -149,9 +259,7 @@ It traverses paragraphs and tables in document order and converts them into a st
 
 ### 5.1 Heading Classification
 
-The banking documents use formatting conventions to distinguish product headings, sections and subsections.
-
-The parser uses the following rules:
+The parser uses document formatting conventions to identify product headings, sections and subsections.
 
 | Heading                | Font Size | Formatting           | Leading Tabs |
 | ---------------------- | --------: | -------------------- | -----------: |
@@ -162,7 +270,7 @@ The parser uses the following rules:
 
 Paragraphs that do not satisfy these rules are treated as content.
 
-Leading tab elements are detected directly from the DOCX XML because paragraph indentation alone does not capture the indentation convention used by these documents.
+Leading tab elements are detected from DOCX XML because paragraph indentation alone does not capture the formatting conventions used in these documents.
 
 ### 5.2 Paragraph and List Extraction
 
@@ -185,55 +293,13 @@ Tables are extracted while preserving their basic structure:
 
 Each table is represented as a collection of rows containing cells.
 
-The current extraction implementation has been manually validated against the three source documents.
-
-### 5.4 Extracted JSON Structure
-
-Example:
-
-```json
-{
-  "document": {
-    "filename": "CASA+TD KB.docx",
-    "format": "docx"
-  },
-  "content": [],
-  "sections": [
-    {
-      "type": "heading",
-      "level": 1,
-      "title": "AU Royale Savings Account",
-      "content": [],
-      "children": [
-        {
-          "type": "heading",
-          "level": 2,
-          "title": "Eligibility",
-          "content": [
-            {
-              "type": "paragraph",
-              "text": "Applicant must be an Indian citizen."
-            },
-            {
-              "type": "list_item",
-              "text": "Maintain the required balance."
-            }
-          ],
-          "children": []
-        }
-      ]
-    }
-  ]
-}
-```
-
-The `children` field represents nested headings, while `content` contains paragraphs, lists and tables belonging to that heading.
+The extraction implementation has been validated against the three source documents.
 
 ---
 
-## 6. Stage 2: Knowledge Normalization
+## 6. Knowledge Normalization
 
-Normalization converts the extracted JSON into consistent knowledge records.
+Normalization converts extracted DOCX JSON into consistent knowledge records.
 
 Files:
 
@@ -251,28 +317,26 @@ The `KnowledgeRecord` Pydantic model defines the common structure for normalized
 
 Important fields:
 
-| Field             | Description                                         |
-| ----------------- | --------------------------------------------------- |
-| `record_id`       | Unique identifier generated for each record         |
-| `product`         | Banking product name                                |
-| `section`         | Main section                                        |
-| `subsection`      | Deepest applicable subsection                       |
-| `heading_path`    | Complete heading hierarchy                          |
-| `content_type`    | Paragraph, list item or table row                   |
-| `content`         | Retrieval-friendly text                             |
-| `table_headers`   | Original table column headers                       |
-| `table_values`    | Original table row values                           |
-| `source_document` | Original document filename                          |
-| `source_location` | Location information within the extracted structure |
-| `metadata`        | Additional information                              |
+| Field             | Description                             |
+| ----------------- | --------------------------------------- |
+| `record_id`       | Unique identifier for each record       |
+| `product`         | Banking product name                    |
+| `section`         | Main section                            |
+| `subsection`      | Deepest applicable subsection           |
+| `heading_path`    | Complete heading hierarchy              |
+| `content_type`    | Paragraph, list item or table row       |
+| `content`         | Retrieval-friendly text                 |
+| `table_headers`   | Original table column headers           |
+| `table_values`    | Original table row values               |
+| `source_document` | Original document filename              |
+| `source_location` | Location within the extracted structure |
+| `metadata`        | Additional information                  |
 
 ### 6.2 Paragraph and List Normalization
 
-**File:** `normalizer.py`
-
 The normalizer recursively traverses the L1–L4 hierarchy.
 
-It tracks the current:
+It tracks:
 
 - Product.
 - Section.
@@ -281,65 +345,209 @@ It tracks the current:
 
 Paragraphs and list items are converted into individual `KnowledgeRecord` objects.
 
-For example, extracted content:
-
-```text
-Product: AU Royale Savings Account
-Section: Eligibility
-
-Applicant must be an Indian citizen.
-```
-
-Normalized content:
-
-```text
-AU Royale Savings Account > Eligibility:
-Applicant must be an Indian citizen.
-```
-
-Adding the hierarchy to the content ensures that individual records retain useful context when retrieved independently.
+The hierarchy is included in the normalized content so that records retain useful context when retrieved independently.
 
 ### 6.3 Table Normalization
 
-**File:** `table_normalizer.py`
-
-Tables are converted into individual row-level knowledge records.
+Tables are converted into row-level knowledge records.
 
 The current implementation:
 
 1. Reads the first row as the table header.
 2. Extracts subsequent rows.
-3. Associates each cell value with its corresponding header.
-4. Preserves the original header and cell values.
+3. Associates cell values with corresponding headers.
+4. Preserves original headers and cell values.
 5. Adds product and section context.
 6. Records table and row location metadata.
 
-Example source table:
-
-| Parameter             | Details      |
-| --------------------- | ------------ |
-| Balance Requirement   | AQB Rs 2,000 |
-| Annual Debit Card Fee | Rs 349 + GST |
-
-Normalized records:
-
-```text
-Parameter: Balance Requirement;
-Details: AQB Rs 2,000
-```
-
-```text
-Parameter: Annual Debit Card Fee;
-Details: Rs 349 + GST
-```
-
-Each row becomes a separate `TABLE_ROW` record.
-
-This approach preserves the relationship between banking parameters and their values.
+The current table normalizer assumes that the first row contains the column headers. More complex table semantics are still subject to further development.
 
 ---
 
-## 7. Running the Pipeline
+## 7. Structure-Aware Chunking
+
+The chunking module converts normalized DOCX records into retrieval-ready chunks.
+
+Files:
+
+```text
+app/kb/chunking/
+├── chunk_schemas.py
+└── docx_chunker.py
+```
+
+### 7.1 Common Chunk Schema
+
+**File:** `chunk_schemas.py`
+
+The `KBChunk` model provides the common chunk representation.
+
+Important fields:
+
+| Field      | Description                                               |
+| ---------- | --------------------------------------------------------- |
+| `id`       | Unique chunk identifier                                   |
+| `text`     | Retrieval-ready chunk text                                |
+| `metadata` | Product, section, source and other contextual information |
+| `payload`  | Original record information and structured data           |
+
+### 7.2 DOCX Chunking
+
+**File:** `docx_chunker.py`
+
+The DOCX chunker uses structure-aware grouping.
+
+It considers:
+
+- Source document.
+- Product.
+- Section and subsection.
+- Heading hierarchy.
+- Content type.
+- Token limits.
+- Table-row integrity.
+
+Related records are grouped while preserving their context.
+
+The default maximum chunk size is 500 estimated tokens.
+
+The default token estimator is approximate and uses character length rather than a model-specific tokenizer.
+
+Oversized records are preserved intact rather than being split in a way that could damage banking information.
+
+Table rows are kept intact within chunks.
+
+### 7.3 PDF Chunk Loading
+
+**File:** `app/kb/loaders/pdf_chunk_loader.py`
+
+The PDF loader reads the already-reviewed `chunks.jsonl` file.
+
+It validates the JSONL structure, required fields and duplicate chunk IDs while preserving the existing payload.
+
+The loader does not re-extract the PDF or alter its extraction results.
+
+---
+
+## 8. PDF Chunk Validation
+
+**File:** `app/kb/validation/pdf_chunk_validator.py`
+
+The PDF validator performs source-specific structural validation.
+
+It checks:
+
+- Required chunk fields.
+- Required banking metadata.
+- Duplicate identifiers.
+- Chunk and payload identifiers.
+- Source object and payload ID relationships.
+- Payload types.
+- Null payloads.
+- Missing metadata.
+
+The validator compares the generated PDF chunks against the original source JSON files.
+
+This validation remains PDF-specific because DOCX chunks follow a different extraction and normalization process.
+
+It should not be applied indiscriminately to DOCX chunks.
+
+---
+
+## 9. Unified Ingestion Pipeline
+
+The unified ingestion pipeline provides one entry point for both DOCX and reviewed PDF chunks.
+
+Files:
+
+```text
+app/kb/ingestion/
+├── __init__.py
+├── schemas.py
+└── pipeline.py
+```
+
+### 9.1 Main Components
+
+**`pipeline.py`**
+
+Implements `KBIngestionPipeline`.
+
+Responsibilities:
+
+- Identify the document type.
+- Execute the appropriate ingestion path.
+- Run common chunk validation.
+- Optionally run PDF-specific source validation.
+- Export chunks into JSONL.
+- Return a standardized ingestion result.
+
+**`schemas.py`**
+
+Defines `IngestionResult`, which contains:
+
+| Field             | Description                                  |
+| ----------------- | -------------------------------------------- |
+| `status`          | Success or failure                           |
+| `document_type`   | DOCX or PDF chunks                           |
+| `source_path`     | Input path                                   |
+| `source_document` | Source document name                         |
+| `total_records`   | Normalized DOCX record count, when available |
+| `total_chunks`    | Generated or loaded chunk count              |
+| `chunks`          | List of `KBChunk` objects                    |
+| `output_path`     | Optional JSONL output path                   |
+| `errors`          | Ingestion errors                             |
+| `warnings`        | Validation warnings                          |
+
+### 9.2 Usage
+
+Import the pipeline:
+
+```python
+from app.kb.ingestion import KBIngestionPipeline
+
+pipeline = KBIngestionPipeline(max_tokens=500)
+```
+
+DOCX ingestion:
+
+```python
+result = pipeline.ingest(
+    input_path="data/source/Assets_KB.docx",
+    document_type="docx",
+    output_path="data/kb_unified_ingestion/Assets_KB_chunks.jsonl",
+)
+```
+
+PDF chunk ingestion:
+
+```python
+result = pipeline.ingest(
+    input_path="data/kb_review_inputs/chunks.jsonl",
+    document_type="pdf_chunks",
+    output_path="data/kb_unified_ingestion/pdf_chunks.jsonl",
+    pdf_source_dir="data/kb_review_inputs",
+)
+```
+
+Check the result:
+
+```python
+print(result.status)
+print(result.total_records)
+print(result.total_chunks)
+print(result.output_path)
+print(result.errors)
+print(result.warnings)
+```
+
+The `pdf_source_dir` argument is optional. When supplied, the existing PDF source validator is executed.
+
+The pipeline does not generate embeddings or write to a vector database.
+
+---
+
+## 10. Running the Pipeline
 
 All commands below should be executed from:
 
@@ -347,89 +555,78 @@ All commands below should be executed from:
 cd services/conversation
 ```
 
-### 7.1 Extract DOCX Documents
+### 10.1 Run Unified Ingestion
 
-Run the parser:
-
-```bash
-python app/kb/parser/docx_parser.py \
-  "data/source/CASA+TD KB.docx"
-```
-
-For the other documents:
+Execute:
 
 ```bash
-python app/kb/parser/docx_parser.py \
-  "data/source/Assets_KB.docx"
-
-python app/kb/parser/docx_parser.py \
-  "data/source/MF HI LI 3IN1 KB.docx"
+python scripts/test_unified_ingestion.py
 ```
 
-The extracted JSON files are saved under:
+This integration script processes all four source inputs:
+
+- `Assets_KB.docx`
+- `CASA+TD KB.docx`
+- `MF HI LI 3IN1 KB.docx`
+- Reviewed PDF `chunks.jsonl`
+
+Generated outputs are saved under:
 
 ```text
-data/processed/
+data/kb_unified_ingestion/
 ```
 
-### 7.2 Normalize Extracted JSON
-
-Run the normalizer:
+### 10.2 Run Individual DOCX Chunking Integration
 
 ```bash
-python -m app.kb.normalization.normalizer \
-  "data/processed/CASA+TD KB.json"
+python scripts/test_docx_chunking_pipeline.py
 ```
 
-For the remaining documents:
+This script tests the DOCX parser, normalizer and chunker together.
+
+### 10.3 Run PDF Chunk Validation Separately
 
 ```bash
-python -m app.kb.normalization.normalizer \
-  "data/processed/Assets_KB.json"
-
-python -m app.kb.normalization.normalizer \
-  "data/processed/MF HI LI 3IN1 KB.json"
+python -m app.kb.validation.pdf_chunk_validator \
+    --chunks data/kb_review_inputs/chunks.jsonl \
+    --source-dir data/kb_review_inputs
 ```
 
-Normalized JSON files are saved under:
-
-```text
-data/processed/normalized/
-```
-
-### 7.3 Output Information
-
-The normalizer prints:
-
-- Source document.
-- Total normalized records.
-- Number of table records.
-- Output file location.
+This generates a PDF validation report alongside the chunks file.
 
 ---
 
-## 8. Testing
+## 11. Testing
 
 The KB module uses pytest for automated testing.
 
-Current test files:
-
-```text
-app/kb/tests/
-├── test_docx_parser.py
-├── test_normalizer.py
-└── test_table_normalizer.py
-```
-
-Run the complete test suite:
+Run all KB tests:
 
 ```bash
 pytest app/kb/tests/ -v
 ```
 
+Run ingestion tests independently:
+
+```bash
+pytest app/kb/tests/test_ingestion_pipeline.py -v
+```
+
+Run chunking tests:
+
+```bash
+pytest app/kb/tests/test_docx_chunker.py -v
+```
+
+Run PDF loader tests:
+
+```bash
+pytest app/kb/tests/test_pdf_chunk_loader.py -v
+```
+
 ### Tested Functionality
 
-**Parser tests:**
+**DOCX parser:**
 
 - L1–L4 heading classification.
 - Leading tab detection.
@@ -439,7 +636,7 @@ pytest app/kb/tests/ -v
 - Hierarchy construction.
 - Full DOCX parsing.
 
-**Normalization tests:**
+**Normalization:**
 
 - Paragraph normalization.
 - List item normalization.
@@ -449,92 +646,163 @@ pytest app/kb/tests/ -v
 - Source document preservation.
 - Empty document handling.
 - Table headers and values.
-- Empty rows and cells.
 
-All current automated tests have passed.
+**Chunking:**
 
-The three source documents have also been manually validated for extraction and normalization.
+- Structure-aware grouping.
+- Token estimation.
+- Table-row integrity.
+- Source metadata preservation.
+- Payload preservation.
+- Oversized record handling.
+
+**PDF loading:**
+
+- JSONL parsing.
+- Required field validation.
+- Duplicate ID detection.
+- Payload preservation.
+
+**Unified ingestion:**
+
+- DOCX ingestion.
+- PDF chunk ingestion.
+- Document type validation.
+- Common chunk validation.
+- Optional PDF source validation.
+- JSONL output generation.
+- Error handling.
+
+All KB automated tests have passed following the implementation of the unified ingestion pipeline.
 
 ---
 
-## 9. Current Implementation Status
+## 12. Current Integration Results
 
-| Component                                 | Status      |
-| ----------------------------------------- | ----------- |
-| DOCX parsing                              | Implemented |
-| L1–L4 heading detection                   | Implemented |
-| Paragraph extraction                      | Implemented |
-| List extraction                           | Implemented |
-| Basic table extraction                    | Implemented |
-| Hierarchical JSON generation              | Implemented |
-| Pydantic knowledge schemas                | Implemented |
-| Paragraph normalization                   | Implemented |
-| List normalization                        | Implemented |
-| Table row normalization                   | Implemented |
-| Automated tests                           | Passing     |
-| Validation against three source documents | Completed   |
+The unified ingestion pipeline has been executed against all four actual source inputs.
 
-### Current Limitations
+### 12.1 DOCX Results
 
-The following capabilities are not yet implemented or fully validated:
+| Document              | Normalized Records |  Chunks |
+| --------------------- | -----------------: | ------: |
+| Assets_KB.docx        |                470 |     163 |
+| CASA+TD KB.docx       |                883 |     247 |
+| MF HI LI 3IN1 KB.docx |                239 |      65 |
+| **Total**             |          **1,592** | **475** |
+
+### 12.2 PDF Results
+
+| Input               | Chunks |
+| ------------------- | -----: |
+| Reviewed PDF chunks |    151 |
+
+### 12.3 Overall Results
+
+| Metric                  |  Result |
+| ----------------------- | ------: |
+| Source inputs processed |       4 |
+| Successful inputs       |       4 |
+| Failed inputs           |       0 |
+| DOCX normalized records |   1,592 |
+| DOCX chunks             |     475 |
+| PDF chunks              |     151 |
+| **Total chunks**        | **626** |
+
+All four inputs completed successfully and generated JSONL output.
+
+The results confirm that the parser, normalizer, chunker, PDF loader and unified ingestion orchestration work together on the current source documents.
+
+Successful ingestion does not, by itself, establish retrieval quality. A separate chunk-quality review is still required.
+
+---
+
+## 13. Current Limitations and Pending Validation
+
+The following areas require further work or validation.
+
+### 13.1 DOCX Table Semantics
 
 - Semantic reconstruction of multi-row table headers.
 - Converting merged-cell relationships into normalized table semantics.
 - Handling tables without an explicit header row.
-- Global source-document block indexing.
-- Chunking and token-aware splitting.
+- Further validation of complex table relationships.
+
+### 13.2 Chunk Quality
+
+- Semantic quality of grouped records.
+- Preservation of all banking values and conditions.
+- Table header/value association.
+- Metadata consistency between DOCX and PDF chunks.
+- Global chunk ID uniqueness across all sources.
+- Review of null and structured payloads.
+
+### 13.3 Retrieval Infrastructure
+
+The following components have not yet been integrated into this pipeline:
+
 - Embedding generation.
 - Vector database indexing.
-- Retrieval and answer generation.
-
-The current table normalizer assumes that the first row contains the column headers. Table extraction itself preserves basic row and cell structure, but more complex table semantics require additional processing.
-
----
-
-## 10. Next Development Stages
-
-The next stages will extend the current pipeline.
-
-### Stage 3: Structure-Aware Chunking
-
-Create a chunking module that groups related normalized records while preserving product and section context.
-
-The chunker should consider:
-
-- Related paragraphs.
-- Related list items.
-- Section boundaries.
-- Token limits.
-- Table row integrity.
-- Banking values and conditions.
-
-### Stage 4: Embeddings and Indexing
-
-Generate embeddings for the normalized chunks and store them in a vector database.
-
-The index should preserve useful metadata such as product, section, source document and content type.
-
-### Stage 5: Retrieval
-
-Implement retrieval that can identify relevant banking information based on user queries.
-
-### Stage 6: RAG Integration
-
-Connect retrieval to the banking voice agent so that it can answer product-related questions using the knowledge base.
-
-The generated answers should be grounded in retrieved information rather than unsupported assumptions.
+- Retrieval and reranking.
+- Retrieval evaluation.
+- RAG answer generation.
 
 ---
 
-## 11. Design Principles
+## 14. Next Development Stages
+
+### Stage 1: Chunk Quality Validation
+
+Inspect generated chunks for:
+
+- Product and section context.
+- Table header/value relationships.
+- Banking rates and charges.
+- Source traceability.
+- Metadata consistency.
+- Unique identifiers.
+
+### Stage 2: Embeddings and Indexing
+
+Integrate the generated chunks with the embedding and vector database implementation.
+
+The indexing process should preserve:
+
+- Chunk ID.
+- Text.
+- Product.
+- Section.
+- Source document.
+- Content type.
+- Other useful metadata.
+
+Structured payloads should remain available for traceability and any future structured retrieval requirements.
+
+### Stage 3: Retrieval
+
+Implement retrieval to identify relevant banking information based on customer queries.
+
+Evaluate retrieval quality against representative banking questions.
+
+### Stage 4: RAG Integration
+
+Connect retrieval to the multilingual banking voice agent.
+
+Generated answers should be grounded in retrieved knowledge-base information rather than unsupported assumptions.
+
+The system should preserve source traceability and avoid inventing banking rates, fees or eligibility conditions.
+
+---
+
+## 15. Design Principles
 
 The KB pipeline follows these principles:
 
-1. **Preserve source information:** Original documents and extracted JSON remain unchanged.
+1. **Preserve source information:** Original documents and reviewed extraction outputs remain unchanged.
 2. **Structure-aware processing:** Product and section hierarchies are preserved.
-3. **Traceability:** Normalized records retain their source document and available location information.
-4. **Banking accuracy:** Rates, charges, fees and eligibility values should be preserved without accidental modification.
-5. **Separation of responsibilities:** Parsing, normalization, table processing, chunking and retrieval remain separate components.
-6. **Testability:** Each processing stage should have independent automated tests.
+3. **Traceability:** Records and chunks retain source information and available location details.
+4. **Banking accuracy:** Rates, charges, fees and eligibility conditions must be preserved without accidental modification.
+5. **Separation of responsibilities:** Parsing, normalization, chunking, validation, embeddings and retrieval remain separate components.
+6. **Testability:** Each processing stage has independent automated tests.
+7. **Controlled ingestion:** The PDF review workflow remains part of the ingestion process and is not bypassed.
 
-The goal is to build a reliable and maintainable knowledge pipeline that can support accurate, multilingual banking conversations.
+The goal is to build a reliable, maintainable and traceable knowledge pipeline that supports accurate multilingual banking conversations.
