@@ -1,125 +1,120 @@
-"""Pydantic models for traceable extracted knowledge-base content."""
 
-from __future__ import annotations
-
-from datetime import UTC, datetime
-from enum import StrEnum
+from enum import Enum
 from typing import Any
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
 
-class DocumentType(StrEnum):
-    DOCX = "docx"
-    PDF = "pdf"
+# ---------------------------------------------------------
+# Enums
+# ---------------------------------------------------------
 
-
-class ContentType(StrEnum):
-    HEADING = "heading"
+class ContentType(str, Enum):
     PARAGRAPH = "paragraph"
-    TABLE = "table"
+    LIST_ITEM = "list_item"
+    TABLE_ROW = "table_row"
 
 
-class TableValidationStatus(StrEnum):
-    VALIDATED = "validated"
-    EXTRACTED_UNVERIFIED = "extracted_unverified"
-    FAILED = "failed"
+# ---------------------------------------------------------
+# Source location
+# ---------------------------------------------------------
+
+class SourceLocation(BaseModel):
+    """
+    Identifies where a normalized record originated.
+
+    Indices are zero-based.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    block_index: int | None = None
+    table_index: int | None = None
+    row_index: int | None = None
 
 
-class ExtractionWarning(BaseModel):
-    code: str
-    message: str
-    page_number: int | None = None
-    sequence_index: int | None = None
-    severity: str = "review"
+# ---------------------------------------------------------
+# Normalized knowledge record
+# ---------------------------------------------------------
+
+class KnowledgeRecord(BaseModel):
+    """
+    A single normalized knowledge unit.
+
+    A record can originate from:
+    - A paragraph
+    - A list item
+    - A table row
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        str_strip_whitespace=True,
+    )
+
+    # Unique identifier
+    record_id: str = Field(
+        default_factory=lambda: str(uuid4())
+    )
+
+    # Product and hierarchy context
+    product: str | None = None
+
+    section: str | None = None
+
+    subsection: str | None = None
+
+    # Complete hierarchy, including product and nested headings
+    heading_path: list[str] = Field(
+        default_factory=list
+    )
+
+    # Record type
+    content_type: ContentType
+
+    # Human-readable content suitable for retrieval
+    content: str = Field(
+        min_length=1
+    )
+
+    # Table-specific information
+    table_headers: list[str] = Field(
+        default_factory=list
+    )
+
+    table_values: list[str] = Field(
+        default_factory=list
+    )
+
+    # Source information
+    source_document: str
+
+    source_location: SourceLocation = Field(
+        default_factory=SourceLocation
+    )
+
+    # Additional information that may be useful later
+    metadata: dict[str, Any] = Field(
+        default_factory=dict
+    )
 
 
-class TableHeaderGroup(BaseModel):
-    row_start: int
-    rows: list[list[str | None]]
-    evidence: str
+# ---------------------------------------------------------
+# Normalization result
+# ---------------------------------------------------------
 
+class NormalizationResult(BaseModel):
+    """
+    Output produced after normalizing one source document.
+    """
 
-class StructuredTable(BaseModel):
-    """A table retaining original rows plus parser-derived structure candidates."""
-
-    headers: list[str | None]
-    rows: list[list[str | None]]
-    column_order: list[str | None]
-    raw_rows: list[list[str | None]] = Field(default_factory=list)
-    header_rows: list[list[str | None]] = Field(default_factory=list)
-    header_groups: list[TableHeaderGroup] = Field(default_factory=list)
-    merged_cells: list[dict[str, Any]] = Field(default_factory=list)
-    table_identifier: str | None = None
-    source_document: str | None = None
-    page_number: int | None = None
-    product_id: str | None = None
-    section_path: list[str] = Field(default_factory=list)
-    extraction_metadata: dict[str, Any] = Field(default_factory=dict)
-    validation_status: TableValidationStatus = TableValidationStatus.EXTRACTED_UNVERIFIED
-    manual_review_required: bool = True
-
-
-class ContentBlock(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     source_document: str
-    document_type: DocumentType
-    section: str | None = None
-    section_path: list[str] = Field(default_factory=list)
-    section_id: str | None = None
-    parent_section_id: str | None = None
-    product_id: str | None = None
-    page_number: int | None = None
-    content_type: ContentType
-    text: str
-    structured_table: StructuredTable | None = None
-    extraction_metadata: dict[str, Any] = Field(default_factory=dict)
-    retrieval_eligible: bool = True
 
+    total_records: int = 0
 
-class ExtractionStatistics(BaseModel):
-    heading_count: int = 0
-    paragraph_count: int = 0
-    page_count: int | None = None
-    table_count: int = 0
-    empty_paragraph_count: int = 0
-    empty_page_count: int = 0
-    validated_table_count: int = 0
-    unverified_table_count: int = 0
-    failed_table_count: int = 0
-
-
-class TableAuditEntry(BaseModel):
-    table_identifier: str
-    source_document: str
-    page_number: int
-    table_index_on_page: int
-    extracted_headers: list[str | None]
-    extracted_header_rows: list[list[str | None]]
-    extracted_header_groups: list[TableHeaderGroup] = Field(default_factory=list)
-    row_count: int
-    column_count: int
-    validation_status: TableValidationStatus
-    product_id: str | None = None
-    section_path: list[str] = Field(default_factory=list)
-    extraction_warnings: list[str] = Field(default_factory=list)
-    manual_review_required: bool = True
-
-
-class DocumentExtraction(BaseModel):
-    source_document: str
-    document_type: DocumentType
-    content_blocks: list[ContentBlock]
-    statistics: ExtractionStatistics
-    empty_page_numbers: list[int] = Field(default_factory=list)
-    warnings: list[ExtractionWarning] = Field(default_factory=list)
-
-
-class IngestionResult(BaseModel):
-    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
-    source_directory: str
-    documents: list[DocumentExtraction]
-    content_blocks: list[ContentBlock]
-    warnings: list[ExtractionWarning] = Field(default_factory=list)
-    table_audit: list[TableAuditEntry] = Field(default_factory=list)
+    records: list[KnowledgeRecord] = Field(
+        default_factory=list
+    )

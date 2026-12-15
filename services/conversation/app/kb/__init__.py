@@ -1,1 +1,0 @@
-"""Knowledge-base document extraction and validation."""

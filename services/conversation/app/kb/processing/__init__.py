@@ -1,1 +1,0 @@
-"""Shared extraction validation and normalization."""
