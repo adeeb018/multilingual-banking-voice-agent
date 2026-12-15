@@ -48,18 +48,18 @@ from .policy import (
     required_level,
     transfer_queue,
 )
+from .knowledge import KnowledgeBase, KnowledgeUnavailable
+from .rates import FD_PRODUCTS, MAX_TENURE_DAYS, NoRate, fd_rate, loan_products, loan_rate, savings_rate, tenure_days
 from .sessions import Action, ActionState, CallSession, SessionExists, SessionStore
 
 _TPIN = re.compile(r"[0-9]{4}")
 _MOBILE = re.compile(r"[0-9]{10}")
 MAX_TRANSACTIONS = 10
 DEFAULT_TRANSACTIONS = 5
-
-# Policy passes for these, but nothing behind them is built yet.
-NOT_YET_AVAILABLE = frozenset({
-    Operation.SEARCH_KNOWLEDGE,
-    Operation.GET_RATE,
-})
+MAX_QUERY_LENGTH = 500
+MAX_PASSAGES = 5
+DEFAULT_PASSAGES = 3
+KNOWLEDGE = frozenset({Operation.SEARCH_KNOWLEDGE, Operation.GET_RATE})
 _INTENT = re.compile(r"[A-Z][A-Z_]{2,40}")
 _LANGUAGE = re.compile(r"[a-z][a-z-]{1,15}")
 ACTIONS = frozenset({Operation.REQUEST_CARD_BLOCK, Operation.REQUEST_CARD_CONTROL})
@@ -117,9 +117,11 @@ class ControlService:
         audit: AuditSink,
         sessions: SessionStore | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        knowledge: KnowledgeBase | None = None,
     ) -> None:
         self._bank = bank
         self._audit = audit
+        self._knowledge = knowledge
         self._sessions = sessions or SessionStore()
         self._now = now
         self._lock = threading.Lock()
@@ -372,7 +374,10 @@ class ControlService:
             confirmation_status=confirmation,
             bank_result=self._trail.get("bank_result"),
             reference_id=response.reference_id,
+            retrieval_source=self._trail.get("retrieval_source"),
+            retrieved_source_ids=self._trail.get("retrieved_source_ids", []),
             escalation_target=response.data.get("transfer_to"),
+            handoff_id=response.data.get("handoff", {}).get("handoff_id"),
         )
 
     def cancel_action(self, call_session_id: str, action_id: str, turn_id: str | None = None) -> ControlResponse:
@@ -441,12 +446,8 @@ class ControlService:
 
     def _dispatch(self, session: CallSession, request: ControlRequest) -> ControlResponse:
         op, args = request.operation, request.arguments
-        if op in NOT_YET_AVAILABLE:
-            return ControlResponse(
-                status=ControlStatus.FAILED,
-                error_code="not_available",
-                message="I can't do that on this call yet.",
-            )
+        if op in KNOWLEDGE:
+            return self._look_up(op, args)
         if op is Operation.TRANSFER_TO_AGENT:
             return self._transfer(session, args)
 
@@ -607,6 +608,77 @@ class ControlService:
             self._cancel_staged(action)
             raise _refused("action_mismatch", "That isn't the card that was read back, so I've cancelled it.")
         return self._execute(session, action, card)
+
+    def _look_up(self, op: Operation, args: dict[str, Any]) -> ControlResponse:
+        """Public information, open at L0. Every answer is audited with the chunks it came from."""
+        if self._knowledge is None:
+            return ControlResponse(
+                status=ControlStatus.FAILED,
+                error_code="not_available",
+                message="I can't look that up on this call.",
+            )
+        try:
+            return self._search(args) if op is Operation.SEARCH_KNOWLEDGE else self._rate(args)
+        except (KnowledgeUnavailable, ValueError):
+            return ControlResponse(
+                status=ControlStatus.FAILED,
+                error_code="knowledge_unavailable",
+                message="I can't look that up just now.",
+            )
+        except NoRate:
+            return ControlResponse(
+                status=ControlStatus.FAILED,
+                error_code="no_rate",
+                message="The bank doesn't publish a rate for that.",
+            )
+
+    def _search(self, args: dict[str, Any]) -> ControlResponse:
+        query, limit = args.get("query"), args.get("limit", DEFAULT_PASSAGES)
+        if not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY_LENGTH:
+            raise _refused("invalid_arguments", "What would you like to know?")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_PASSAGES:
+            raise _refused("invalid_arguments", f"I can read between 1 and {MAX_PASSAGES} passages.")
+
+        assert self._knowledge is not None
+        passages = self._knowledge.search(query.strip(), limit)
+        self._trail["retrieval_source"] = "knowledge_base"
+        self._trail["retrieved_source_ids"] = [p.source_id for p in passages]
+        return ControlResponse(
+            status=ControlStatus.SUCCESS,
+            data={"passages": [
+                {"source_id": p.source_id, "text": p.text,
+                 "source_document": p.source_document, "section": p.section}
+                for p in passages
+            ]},
+        )
+
+    def _rate(self, args: dict[str, Any]) -> ControlResponse:
+        product = args.get("product")
+        if product in FD_PRODUCTS:
+            months, days = args.get("tenure_months", 0), args.get("tenure_days", 0)
+            senior = args.get("senior_citizen", False)
+            whole = all(isinstance(x, int) and not isinstance(x, bool) and x >= 0 for x in (months, days))
+            if not whole or not 0 < tenure_days(months, days) <= MAX_TENURE_DAYS:
+                raise _refused("invalid_arguments", "For how long would you like the deposit?")
+            if not isinstance(senior, bool):
+                raise _refused("invalid_arguments", "Is the deposit for a senior citizen?")
+        elif product not in ("savings", "loan"):
+            raise _refused("invalid_arguments", "Which product would you like the rate for?")
+
+        assert self._knowledge is not None
+        rows = self._knowledge.rate_rows()
+        if product in FD_PRODUCTS:
+            data = fd_rate(rows, product, months, days, senior)
+        elif product == "savings":
+            data = savings_rate(rows)
+        else:
+            loans, key = loan_products(rows), args.get("loan")
+            if not isinstance(key, str) or key not in loans:
+                raise _refused("invalid_arguments", "Which loan would you like the rate for?")
+            data = loan_rate(loans[key], key)
+        self._trail["retrieval_source"] = "rate_table"
+        self._trail["retrieved_source_ids"] = [data["source_id"]]
+        return ControlResponse(status=ControlStatus.SUCCESS, data=data)
 
     def _transfer(self, session: CallSession, args: dict[str, Any]) -> ControlResponse:
         """Hand the call to a human team, with a masked summary of what happened.

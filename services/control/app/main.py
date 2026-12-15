@@ -5,6 +5,7 @@ keypad digits. `/control` is for Section B. Keypad digits never pass through B.
 """
 
 import os
+import threading
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -17,6 +18,7 @@ from .audit import AuditSink, AuditUnavailable, MemoryAuditSink, PostgresAuditSi
 from .bank import BankClient, BankUnavailable
 from .demo_bank import demo_bank
 from .http_bank import HttpBank
+from .knowledge import E5QueryEmbedder, KnowledgeBase, PostgresKnowledge
 from .service import ControlService, IdentityConflict, SessionStatus, TpinResult
 from .sessions import SessionExists, UnknownSession
 
@@ -52,8 +54,26 @@ def bank_from_env() -> BankClient:
     return demo_bank(os.environ.get("BANK_DEMO_TPIN", ""))
 
 
-def create_app(bank: BankClient | None = None, audit: AuditSink | None = None) -> FastAPI:
-    service = ControlService(bank or bank_from_env(), audit or audit_from_env())
+def knowledge_from_env() -> KnowledgeBase | None:
+    """KB_DATABASE_URL, the Postgres holding Section B's index. Unset: knowledge is not available."""
+    url = os.environ.get("KB_DATABASE_URL", "")
+    if not url:
+        return None
+    embedder = E5QueryEmbedder()
+    threading.Thread(target=embedder.warm, daemon=True).start()
+    return PostgresKnowledge(url, embedder)
+
+
+def create_app(
+    bank: BankClient | None = None,
+    audit: AuditSink | None = None,
+    knowledge: KnowledgeBase | None = None,
+) -> FastAPI:
+    service = ControlService(
+        bank or bank_from_env(),
+        audit or audit_from_env(),
+        knowledge=knowledge or knowledge_from_env(),
+    )
     app = FastAPI(title="Control layer (simulated bank)", version="0.1.0")
 
     # The default 422 body echoes the submitted values, which for /dtmf would

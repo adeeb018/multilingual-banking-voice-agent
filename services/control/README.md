@@ -29,13 +29,11 @@ bank. The rules are in code, so nothing said on a call can change them.
   are staged, read back, confirmed, and run at most once. See below.
 - **Audit.** Every decision is written to the Postgres audit log first. If it
   can't be written, the request is refused. See below.
-
 - **Transfer to a person.** Open to anyone at L0. Picks one of the four teams
   and hands over a masked summary. See below.
-
-Policy runs for every operation in the allow-list. `search_knowledge` and
-`get_rate` pass their checks and then return `not_available` until their
-backends exist.
+- **Knowledge and rates.** Open to anyone at L0. Product questions are answered
+  from Section B's knowledge-base index, rates by exact lookup in the bank's
+  published tables. See below.
 
 ## How an action runs
 
@@ -171,6 +169,11 @@ point `AUDIT_TEST_DATABASE_URL` at a database where the bank schema is loaded.
 The demo customers are Anjali Sharma (caller ID `7107420369`, two accounts)
 and Rahul Pillai (`8558990517`, three accounts). Both use `BANK_DEMO_TPIN`.
 
+`KB_DATABASE_URL` points at the Postgres holding the knowledge-base index (see
+below). Without it, `search_knowledge` and `get_rate` return `not_available`.
+To run the knowledge Postgres test, set `KB_TEST_DATABASE_URL` to a disposable
+database with pgvector available.
+
 ## Lost or stolen card without the PIN
 
 Blocking is protective, so the deck lets an identified caller (L1) block a lost
@@ -247,3 +250,65 @@ The response is `success`, with `result_id` set to the hand-off ID:
   set to `transfer_<reason>`. Like a refusal, the transfer goes ahead even if
   the audit log is down, because sending the caller to a person is the safe
   outcome.
+
+## Knowledge and rates
+
+Section B builds the index from the bank's documents
+(`python -m app.kb.indexing` in `services/conversation`) into two Postgres
+tables, `kb_chunks` and `kb_index`. The control layer only reads them. Both
+operations are open at L0, and every answer is audited with
+`retrieval_source` and the `retrieved_source_ids` it was built from.
+
+### `search_knowledge`
+
+```
+{"operation": "search_knowledge", "arguments": {"query": "What does the Royale account give me?", "limit": 3}}
+```
+
+`query` is the caller's question in any of the eight languages, up to 500
+characters. `limit` is 1 to 5, default 3. The answer is passages from the
+documents, best first:
+
+```
+{"passages": [{"source_id": "docx_9bc68b0d55d4fae7",
+               "text": "AU Royale Savings Account > Key Benefits: Interest rate up to 6.75% p.a. ...",
+               "source_document": "CASA+TD KB.docx", "section": "Key Benefits"}]}
+```
+
+- The question is matched by meaning with `intfloat/multilingual-e5-small`,
+  run locally, so a question in Hindi or Kannada finds the English text.
+  Keyword matches are ranked in, for exact names such as `NRO` or `ABC Nxt`.
+- If nothing is close in meaning, `passages` is empty. Section B should say it
+  doesn't have that information, not guess. The cut-off (0.815) was measured
+  on the real index: off-topic questions scored up to 0.80, the weakest real
+  question 0.83.
+- Section B answers only from the passages, and should use `get_rate` for any
+  rate, never a rate read out of a passage.
+
+### `get_rate`
+
+Rates come from the rows the bank published in rates-at-a-glance, never from a
+similarity search, so a neighbouring slab can't be quoted by mistake.
+
+| `product` | Other arguments | Answer |
+| --- | --- | --- |
+| `fixed_deposit`, `nre_fd`, `nro_fd` | `tenure_months` and/or `tenure_days` (whole numbers, up to 120 months); `senior_citizen` (default false) | `tenure` (the published band), `rate_pct`, `senior_citizen_rate_pct`, `senior_citizen_rate_applied`, `non_callable_rate_pct` |
+| `savings` | none | `slabs`, each with `from_inr`, `to_inr_exclusive`, `slab_type`, `rate_pct` |
+| `loan` | `loan`: the published ID without its numbering, such as `personal_loan`, `gold_loan`, `housing_lap`, `car_new` | `name`, `max_rate_pct`, `rate_as_printed`, `processing_fee_as_printed` |
+
+Every answer also has `effective_date` and `source_id`.
+
+```
+{"operation": "get_rate", "arguments": {"product": "fixed_deposit", "tenure_months": 18, "senior_citizen": true}}
+-> {"product": "fixed_deposit", "tenure": "15 Months 1 Day to 18 Months", "rate_pct": 7.5, ...}
+```
+
+- A tenure is placed in the band it falls in, with a month as 365/12 days:
+  "1 year" is the 6-to-12-month band, "400 days" the 12-to-15-month band.
+- NRE and NRO deposits have no senior-citizen rate, so the regular rate is
+  given and `senior_citizen_rate_applied` is false.
+- A tenure outside the published bands, such as an NRE deposit under 12 months,
+  is `failed` with `no_rate`. Missing or malformed arguments are `refused`
+  with `invalid_arguments`, and a spoken question to ask the caller.
+- If the index can't be read, or was built with a different model, both
+  operations fail with `knowledge_unavailable`.

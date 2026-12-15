@@ -118,11 +118,12 @@ def test_asking_twice_returns_the_same_handoff(service):
 
 def test_transfer_is_audited_with_its_team(service, audit):
     start(service)
-    transfer(service, turn_id="t3", reason="dispute")
+    response = transfer(service, turn_id="t3", reason="dispute")
 
     record = audit.records[-1]
     assert record.operation_requested == TRANSFER
     assert record.escalation_target == "fraud_and_disputes"
+    assert record.handoff_id == response.result_id
     assert record.policy_rule == "transfer_dispute"
     assert record.turn_id == "t3"
 
