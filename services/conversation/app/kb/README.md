@@ -150,16 +150,18 @@ Both paths produce the common `KBChunk` representation.
                          JSONL Chunk Output
                                  |
                                  v
-                    Future: Embeddings
+                    Embeddings (multilingual E5)
                                  |
                                  v
-                    Future: Vector Database
+                 PostgreSQL + pgvector (kb_chunks)
                                  |
                                  v
-                       Future: Retrieval
+        Retrieval in the control layer (search_knowledge, get_rate)
 ```
 
-Embedding generation, vector database indexing and retrieval are separate stages and are not currently part of the ingestion pipeline.
+Embedding and indexing are a separate step after ingestion (section 9A).
+Retrieval runs in the control layer, which Section B calls for every lookup,
+so each answer passes the policy check and is audited with its sources.
 
 ---
 
@@ -543,7 +545,49 @@ print(result.warnings)
 
 The `pdf_source_dir` argument is optional. When supplied, the existing PDF source validator is executed.
 
-The pipeline does not generate embeddings or write to a vector database.
+The pipeline itself does not generate embeddings or write to a database; the
+indexing step in section 9A does.
+
+---
+
+## 9A. Embeddings and Index
+
+**Files:** `app/kb/indexing/embedder.py`, `app/kb/indexing/store.py`, `app/kb/indexing/__main__.py`
+
+The indexing step runs the unified ingestion pipeline on all four inputs,
+embeds every chunk, and replaces the index in PostgreSQL:
+
+```bash
+cd services/conversation
+python -m app.kb.indexing --database-url postgresql://user:pass@host:5432/dbname
+```
+
+`KB_DATABASE_URL` can be set instead of `--database-url`. The database needs
+the pgvector extension, which RDS PostgreSQL provides.
+
+- **Embeddings.** `intfloat/multilingual-e5-small` (384 dimensions), run
+  locally on the CPU through `sentence-transformers`. It is multilingual, so a
+  caller's question in Hindi or Kannada matches the English documents. The
+  model is downloaded on first use (about 470 MB). E5 needs a `passage: `
+  prefix on documents and a `query: ` prefix on questions.
+- **Tables.** `kb_chunks` holds one row per chunk: ID, source document,
+  product, section, chunk type, topic, text, metadata, payload, embedding, and
+  a generated full-text search column. `kb_index` holds the model name,
+  dimensions, chunk count and build time. DOCX and PDF chunks name their
+  fields differently, and both are mapped onto the same columns.
+- **Rebuilds are atomic.** The whole index is replaced in one transaction, so
+  the control layer reads either the old index or the new one. An empty
+  result, duplicate chunk IDs across sources, or a wrong-sized vector stops the
+  build without touching the index.
+- **The control layer reads it.** `search_knowledge` and `get_rate` are
+  answered from these tables, and the control layer checks that the model in
+  `kb_index` matches its own before searching. Changing the model means
+  rebuilding the index and updating the control layer together.
+- **Source JSON is optional.** If the four reviewed PDF source files sit next
+  to `chunks.jsonl`, the PDF chunks are cross-checked against them.
+
+Current build: 626 chunks (475 DOCX, 151 PDF) in about a minute once the model
+is downloaded.
 
 ---
 
@@ -738,13 +782,11 @@ The following areas require further work or validation.
 
 ### 13.3 Retrieval Infrastructure
 
-The following components have not yet been integrated into this pipeline:
+Embedding, indexing and retrieval are in place (section 9A). Still to do:
 
-- Embedding generation.
-- Vector database indexing.
-- Retrieval and reranking.
-- Retrieval evaluation.
-- RAG answer generation.
+- Retrieval evaluation on a larger set of representative questions, including
+  all eight languages.
+- RAG answer generation in Section B from the returned passages.
 
 ---
 
@@ -763,25 +805,13 @@ Inspect generated chunks for:
 
 ### Stage 2: Embeddings and Indexing
 
-Integrate the generated chunks with the embedding and vector database implementation.
-
-The indexing process should preserve:
-
-- Chunk ID.
-- Text.
-- Product.
-- Section.
-- Source document.
-- Content type.
-- Other useful metadata.
-
-Structured payloads should remain available for traceability and any future structured retrieval requirements.
+Done. See section 9A.
 
 ### Stage 3: Retrieval
 
-Implement retrieval to identify relevant banking information based on customer queries.
-
-Evaluate retrieval quality against representative banking questions.
+Done in the control layer, as `search_knowledge` and `get_rate`. See
+"Knowledge and rates" in `services/control/README.md`. Retrieval quality still
+needs evaluating against a larger set of representative questions.
 
 ### Stage 4: RAG Integration
 

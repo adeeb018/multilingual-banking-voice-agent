@@ -48,3 +48,5 @@ docs/knowledge_base/*
 !docs/knowledge_base/.gitkeep
 # Generated knowledge base outputs
 services/conversation/data/kb_processed
+# Knowledge base inputs and outputs, shared outside Git
+services/conversation/data/
