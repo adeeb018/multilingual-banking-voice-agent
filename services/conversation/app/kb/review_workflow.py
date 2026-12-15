@@ -104,6 +104,53 @@ class PDFTableReviewWorkflow:
     def table_ids(self) -> list[str]:
         return list(self._tables)
 
+    def tables_on_page(self, page_number: int) -> list[dict[str, Any]]:
+        """Return read-only inspection info for every PDF table on a page.
+
+        Includes table ID, source document, page number, extraction status,
+        manual-review status, extraction warnings, raw rows, candidate header
+        rows, candidate header groups, merged-cell metadata, and table bbox.
+
+        Does not create drafts, modify persisted data, or validate tables.
+        Returns an empty list when the page contains no tables.
+        """
+        saved = self._load_saved()
+        result: list[dict[str, Any]] = []
+        for table_id, source in self._tables.items():
+            if source["page_number"] != page_number:
+                continue
+            snapshot = source["snapshot"]
+            review = saved.get(table_id)
+            result.append(
+                {
+                    "table_id": table_id,
+                    "source_document": source["source_document"],
+                    "page_number": source["page_number"],
+                    "extraction_status": source["extraction_status"],
+                    "review_status": review.status.value if review else "pending",
+                    "extraction_warnings": list(source["extraction_warnings"]),
+                    "raw_rows": [list(row) for row in snapshot.raw_rows],
+                    "candidate_header_rows": [
+                        list(row) for row in snapshot.candidate_header_rows
+                    ],
+                    "header_groups": [
+                        {
+                            "row_start": group["row_start"],
+                            "rows": [list(row) for row in group["rows"]],
+                            "evidence": group["evidence"],
+                        }
+                        for group in snapshot.candidate_header_groups
+                    ],
+                    "merged_cells": [dict(cell) for cell in snapshot.merged_cells],
+                    "table_bbox": (
+                        list(snapshot.table_bbox)
+                        if snapshot.table_bbox is not None
+                        else None
+                    ),
+                }
+            )
+        return result
+
     def _load_saved(self) -> dict[str, ManualTableReview]:
         if not self.state_path.exists():
             return {}

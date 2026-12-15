@@ -233,6 +233,136 @@ def test_validation_is_blocked_when_required_information_is_missing(tmp_path: Pa
     assert workflow._load_saved() == {}
 
 
+def test_tables_on_page_returns_tables_for_single_table_page(tmp_path: Path) -> None:
+    workflow = _make_workflow_with_table_pages(tmp_path, [(1, "p01-t01"), (2, "p02-t01")])
+
+    tables = workflow.tables_on_page(1)
+
+    assert len(tables) == 1
+    assert tables[0]["table_id"] == "p01-t01"
+    assert tables[0]["source_document"] == "rates.pdf"
+    assert tables[0]["page_number"] == 1
+    assert tables[0]["extraction_status"] == "extracted_unverified"
+    assert tables[0]["review_status"] == "pending"
+    assert tables[0]["raw_rows"] == [["Product", "Rate"], ["Product 1", "7.25%"]]
+    assert tables[0]["table_bbox"] == [10.0, 20.0, 300.0, 400.0]
+
+
+def test_tables_on_page_returns_multiple_tables_on_same_page(tmp_path: Path) -> None:
+    workflow = _make_workflow_with_table_pages(
+        tmp_path, [(1, "p01-t01"), (1, "p01-t02"), (1, "p01-t03"), (2, "p02-t01")]
+    )
+
+    tables = workflow.tables_on_page(1)
+
+    assert len(tables) == 3
+    assert [t["table_id"] for t in tables] == ["p01-t01", "p01-t02", "p01-t03"]
+    for table in tables:
+        assert table["page_number"] == 1
+        assert table["extraction_status"] == "extracted_unverified"
+
+    tables_page_2 = workflow.tables_on_page(2)
+    assert len(tables_page_2) == 1
+    assert tables_page_2[0]["table_id"] == "p02-t01"
+
+
+def test_tables_on_page_returns_empty_for_page_without_tables(tmp_path: Path) -> None:
+    workflow = _make_workflow_with_table_pages(tmp_path, [(1, "p01-t01")])
+
+    assert workflow.tables_on_page(2) == []
+    assert workflow.tables_on_page(99) == []
+    assert workflow.tables_on_page(0) == []
+
+
+def test_tables_on_page_includes_all_required_fields(tmp_path: Path) -> None:
+    from app.kb.manual_validation import OriginalTableSnapshot
+    from app.kb.schemas import TableHeaderGroup
+
+    workflow = _make_workflow_with_table_pages(tmp_path, [(1, "p01-t01")])
+
+    raw_rows = [["Account", "Rate"], ["Savings", "2.50%"]]
+    merged_cell = {
+        "row_start": 0,
+        "row_span": 1,
+        "column_start": 0,
+        "column_span": 2,
+        "bbox": [115.5, 137.46, 685.26, 145.74],
+        "value": "Deposit Accounts",
+    }
+    header_group = TableHeaderGroup(
+        row_start=0,
+        rows=[raw_rows[0]],
+        evidence="leading structural header candidate; not expanded across merged cells",
+    )
+    source = workflow._tables["p01-t01"]
+    source["snapshot"] = OriginalTableSnapshot(
+        raw_rows=raw_rows,
+        candidate_header_rows=[raw_rows[0]],
+        candidate_header_groups=[header_group.model_dump(mode="json")],
+        merged_cells=[merged_cell],
+        extraction_metadata={"structured_table": {}, "content_block": {}},
+        table_bbox=[50.0, 100.0, 550.0, 200.0],
+    )
+    source["extraction_warnings"] = ["pdf_table_column_alignment_unverified"]
+    source["extraction_status"] = "extracted_unverified"
+
+    tables = workflow.tables_on_page(1)
+    assert len(tables) == 1
+    table = tables[0]
+    assert table["table_id"] == "p01-t01"
+    assert table["source_document"] == "rates.pdf"
+    assert table["page_number"] == 1
+    assert table["extraction_status"] == "extracted_unverified"
+    assert table["review_status"] == "pending"
+    assert table["extraction_warnings"] == ["pdf_table_column_alignment_unverified"]
+    assert table["raw_rows"] == raw_rows
+    assert table["candidate_header_rows"] == [raw_rows[0]]
+    assert table["header_groups"] == [
+        {"row_start": 0, "rows": [raw_rows[0]], "evidence": header_group.evidence}
+    ]
+    assert table["merged_cells"] == [merged_cell]
+    assert table["table_bbox"] == [50.0, 100.0, 550.0, 200.0]
+
+
+def test_tables_on_page_does_not_create_or_modify_drafts(tmp_path: Path) -> None:
+    workflow = _make_workflow_with_table_pages(tmp_path, [(1, "p01-t01"), (1, "p01-t02")])
+
+    before = set(workflow.drafts_dir.iterdir()) if workflow.drafts_dir.exists() else set()
+
+    workflow.tables_on_page(1)
+    workflow.tables_on_page(2)
+
+    after = set(workflow.drafts_dir.iterdir()) if workflow.drafts_dir.exists() else set()
+    assert before == after, f"Draft files changed: {before} vs {after}"
+    assert not workflow.state_path.exists()
+
+
+def test_tables_on_page_preserves_existing_draft_for_resume(tmp_path: Path) -> None:
+    workflow = _make_workflow_with_table_pages(tmp_path, [(1, "p01-t02")])
+
+    from app.kb.manual_validation import ManualTableReview
+
+    draft_path = workflow._draft_path("p01-t02")
+    review = ManualTableReview.new_pending(
+        original_table_id="p01-t02",
+        source_document="rates.pdf",
+        source_page_number=1,
+        original_extraction=workflow._tables["p01-t02"]["snapshot"],
+    )
+    review.reviewer_notes = "Existing draft notes before inspection."
+    workflow._write_json(draft_path, review.model_dump(mode="json"))
+
+    tables = workflow.tables_on_page(1)
+
+    resumed = workflow.load_draft("p01-t02")
+    assert resumed.reviewer_notes == "Existing draft notes before inspection."
+    assert resumed.original_table_id == "p01-t02"
+    assert resumed.source_page_number == 1
+
+    assert len(tables) == 1
+    assert tables[0]["table_id"] == "p01-t02"
+
+
 def test_missing_source_page_review_keeps_extraction_warnings_outstanding(tmp_path: Path) -> None:
     workflow = _make_workflow(tmp_path)
 
@@ -243,3 +373,102 @@ def test_missing_source_page_review_keeps_extraction_warnings_outstanding(tmp_pa
     assert "pending" in report
     assert "Manual source-page review has not been completed" in report
     assert "pdf_table_column_alignment_unverified" in report
+
+
+def _make_workflow_with_table_pages(
+    tmp_path: Path, table_entries: list[tuple[int, str]]
+) -> PDFTableReviewWorkflow:
+    output_dir = tmp_path / "processed"
+    source_dir = tmp_path / "source"
+    source_dir.mkdir(parents=True)
+    blocks = []
+    for page_number, table_id in table_entries:
+        raw_rows = [["Product", "Rate"], [f"Product {page_number}", "7.25%"]]
+        table = StructuredTable(
+            headers=raw_rows[0],
+            rows=raw_rows[1:],
+            raw_rows=raw_rows,
+            header_rows=[raw_rows[0]],
+            column_order=raw_rows[0],
+            table_identifier=table_id,
+            source_document="rates.pdf",
+            page_number=page_number,
+            merged_cells=[{"row_start": 0, "column_start": 0, "row_span": 1, "column_span": 2}],
+            extraction_metadata={"raw_cell_values": raw_rows, "validation_status": "extracted_unverified"},
+        )
+        blocks.append(
+            ContentBlock(
+                source_document="rates.pdf",
+                document_type=DocumentType.PDF,
+                page_number=page_number,
+                content_type=ContentType.TABLE,
+                text=f"Table {table_id}",
+                structured_table=table,
+                extraction_metadata={
+                    "table_identifier": table_id,
+                    "validation_status": "extracted_unverified",
+                    "warnings": ["pdf_table_column_alignment_unverified"],
+                    "table_bbox": [10.0, 20.0, 300.0, 400.0],
+                },
+            )
+        )
+    result = IngestionResult(
+        source_directory="source",
+        documents=[],
+        content_blocks=blocks,
+    )
+    output_dir.mkdir()
+    (output_dir / "knowledge_base.json").write_text(result.model_dump_json(indent=2), encoding="utf-8")
+    (source_dir / "rates.pdf").write_bytes(b"not opened by workflow tests")
+    return PDFTableReviewWorkflow(output_dir=output_dir, source_dir=source_dir)
+
+
+def test_page_cli_displays_tables_on_page(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    workflow = _make_workflow_with_table_pages(
+        tmp_path, [(1, "p01-t01"), (1, "p01-t02"), (2, "p02-t01")]
+    )
+
+    result = main(
+        [
+            "--output-dir",
+            str(workflow.output_dir),
+            "--source-dir",
+            str(workflow.source_dir),
+            "page",
+            "1",
+        ]
+    )
+    output = capsys.readouterr().out
+
+    assert result == 0
+    assert "Table: p01-t01" in output
+    assert "Table: p01-t02" in output
+    assert "Extraction status: extracted_unverified" in output
+    assert "Manual review status: pending" in output
+    assert "Raw extracted rows (zero-based row index):" in output
+    assert "Row 0:" in output
+    assert "Row 1:" in output
+    assert "Candidate headers:" in output
+    assert "Candidate header groups:" in output
+    assert "Merged cells:" in output
+    assert "Table bounding box:" in output
+    assert "Extraction warnings:" in output
+
+
+def test_page_cli_no_tables_message(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    workflow = _make_workflow_with_table_pages(tmp_path, [(1, "p01-t01")])
+
+    result = main(
+        [
+            "--output-dir",
+            str(workflow.output_dir),
+            "--source-dir",
+            str(workflow.source_dir),
+            "page",
+            "5",
+        ]
+    )
+    output = capsys.readouterr().out
+
+    assert result == 0
+    assert "No PDF tables found on page 5." in output

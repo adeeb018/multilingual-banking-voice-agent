@@ -46,6 +46,14 @@ def _parser() -> argparse.ArgumentParser:
     save.add_argument("table_id")
     save.add_argument("--status", choices=[status.value for status in ManualValidationStatus], required=True)
     save.add_argument("--rejection-reason", help="Required when saving with --status rejected.")
+
+    page = commands.add_parser("page", help="Inspect all PDF tables on a given page.")
+    page.add_argument("page_number", type=int, help="One-based PDF page number.")
+    page.add_argument(
+        "--open-source",
+        action="store_true",
+        help="Open the source PDF in the default viewer (navigate to the printed page).",
+    )
     return parser
 
 
@@ -62,6 +70,67 @@ def main(argv: list[str] | None = None) -> int:
                 )
             print(f"\nStatus: {workflow.output_dir / workflow.STATUS_FILENAME}")
             print(f"Report: {workflow.output_dir / workflow.MARKDOWN_FILENAME}")
+            return 0
+
+        if args.command == "page":
+            tables = workflow.tables_on_page(args.page_number)
+            if not tables:
+                print(f"No PDF tables found on page {args.page_number}.")
+                return 0
+
+            source_document = tables[0]["source_document"]
+            for table in tables:
+                print(f"\n{'=' * 60}")
+                print(f"Table: {table['table_id']}")
+                print(f"Source: {table['source_document']} (page {table['page_number']})")
+                print(f"Extraction status: {table['extraction_status']}")
+                print(f"Manual review status: {table['review_status']}")
+                print(f"Table bounding box: {table['table_bbox']}")
+                if table["extraction_warnings"]:
+                    print(f"Extraction warnings: {', '.join(table['extraction_warnings'])}")
+                else:
+                    print("Extraction warnings: none")
+
+                print(f"\nRaw extracted rows (zero-based row index):")
+                for row_index, row in enumerate(table["raw_rows"]):
+                    print(f"  Row {row_index}: {json.dumps(row, ensure_ascii=False)}")
+
+                print(f"\nCandidate headers:")
+                if table["candidate_header_rows"]:
+                    for row_index, row in enumerate(table["candidate_header_rows"]):
+                        print(f"  Header row {row_index}: {json.dumps(row, ensure_ascii=False)}")
+                else:
+                    print("  (none)")
+
+                print(f"\nCandidate header groups:")
+                if table["header_groups"]:
+                    for group in table["header_groups"]:
+                        print(
+                            f"  Group starting at row {group['row_start']} ({group['evidence']}):"
+                        )
+                        for row in group["rows"]:
+                            print(f"    {json.dumps(row, ensure_ascii=False)}")
+                else:
+                    print("  (none)")
+
+                print(f"\nMerged cells:")
+                if table["merged_cells"]:
+                    for cell in table["merged_cells"]:
+                        print(
+                            f"  row_start={cell['row_start']}, row_span={cell['row_span']}, "
+                            f"column_start={cell['column_start']}, column_span={cell['column_span']}, "
+                            f"bbox={cell.get('bbox')}, value={json.dumps(cell.get('value'), ensure_ascii=False)}"
+                        )
+                else:
+                    print("  (none)")
+
+            if args.open_source:
+                source_pdf = workflow.source_dir / source_document
+                if not source_pdf.is_file():
+                    raise ReviewWorkflowError(f"Source PDF does not exist: {source_pdf}")
+                subprocess.run(["open", str(source_pdf)], check=False)
+                print(f"Opened PDF; compare page {args.page_number}.")
+
             return 0
 
         review, draft_path = workflow.create_or_resume_draft(args.table_id)
