@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
-from contracts import AuthLevel, Operation
+from contracts import AuthLevel, HandoffQueue, Operation
 
 FRESHNESS = timedelta(minutes=5)
 CONFIRMATION_TTL = timedelta(seconds=60)
@@ -46,3 +46,41 @@ def required_level(operation: Operation, arguments: dict[str, Any]) -> AuthLevel
     if operation is Operation.REQUEST_CARD_BLOCK and arguments.get("reason") in LOST_OR_STOLEN:
         return AuthLevel.L1_IDENTIFIED
     return rule.min_level
+
+
+# Why Section B asks for a person, and the team that takes it. Anything else is
+# recorded as `other` and goes to general relationship.
+TRANSFER_REASONS: dict[str, HandoffQueue] = {
+    "fraud": HandoffQueue.FRAUD_AND_DISPUTES,
+    "lost_or_stolen": HandoffQueue.FRAUD_AND_DISPUTES,
+    "unauthorised_transaction": HandoffQueue.FRAUD_AND_DISPUTES,
+    "dispute": HandoffQueue.FRAUD_AND_DISPUTES,
+    "card_issue": HandoffQueue.CARD_AND_ACCOUNT_OPERATIONS,
+    "account_issue": HandoffQueue.CARD_AND_ACCOUNT_OPERATIONS,
+    "loan": HandoffQueue.SPECIALIST,
+    "investment": HandoffQueue.SPECIALIST,
+    "insurance": HandoffQueue.SPECIALIST,
+    "customer_request": HandoffQueue.GENERAL_RELATIONSHIP,
+    "complaint": HandoffQueue.GENERAL_RELATIONSHIP,
+    "unsupported_request": HandoffQueue.GENERAL_RELATIONSHIP,
+    "not_understood": HandoffQueue.GENERAL_RELATIONSHIP,
+}
+
+
+def transfer_queue(
+    reason: str | None, *, flagged: HandoffQueue | None, locked: bool, unresolved: bool
+) -> HandoffQueue:
+    """The team for a transfer.
+
+    Fraud comes first. Then a team an earlier action already named (a lost-card
+    block), then card and account operations for a locked PIN or an action whose
+    outcome is unknown. Only then does the stated reason decide.
+    """
+    stated = TRANSFER_REASONS.get(reason or "")
+    if stated is HandoffQueue.FRAUD_AND_DISPUTES:
+        return stated
+    if flagged is not None:
+        return flagged
+    if locked or unresolved:
+        return HandoffQueue.CARD_AND_ACCOUNT_OPERATIONS
+    return stated or HandoffQueue.GENERAL_RELATIONSHIP

@@ -59,6 +59,8 @@ class CallSession:
     refs: dict[str, tuple[str, str]] = field(default_factory=dict)
     """Session-scoped reference, such as `card_2`, to (kind, bank ID)."""
     actions: dict[str, Action] = field(default_factory=dict)
+    handoff: dict[str, Any] | None = None
+    """Set once the call is handed to a human team. Asking again returns the same hand-off."""
 
     @property
     def locked(self) -> bool:

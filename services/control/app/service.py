@@ -39,7 +39,15 @@ from contracts import (
 from .audit import AuditSink, AuditUnavailable, mask_parameters, scrub
 from .bank import BankClient, BankTimeout, BankUnavailable, Card
 from .masking import mask_account, mask_mobile
-from .policy import CONFIRMATION_TTL, LOST_OR_STOLEN, MAX_CARD_LOOKUP_MISSES, RULES, required_level
+from .policy import (
+    CONFIRMATION_TTL,
+    LOST_OR_STOLEN,
+    MAX_CARD_LOOKUP_MISSES,
+    RULES,
+    TRANSFER_REASONS,
+    required_level,
+    transfer_queue,
+)
 from .sessions import Action, ActionState, CallSession, SessionExists, SessionStore
 
 _TPIN = re.compile(r"[0-9]{4}")
@@ -47,13 +55,13 @@ _MOBILE = re.compile(r"[0-9]{10}")
 MAX_TRANSACTIONS = 10
 DEFAULT_TRANSACTIONS = 5
 
-# Policy passes for these, but nothing behind them is built yet: knowledge and
-# transfer arrive with Section B's work on Day 4.
+# Policy passes for these, but nothing behind them is built yet.
 NOT_YET_AVAILABLE = frozenset({
     Operation.SEARCH_KNOWLEDGE,
     Operation.GET_RATE,
-    Operation.TRANSFER_TO_AGENT,
 })
+_INTENT = re.compile(r"[A-Z][A-Z_]{2,40}")
+_LANGUAGE = re.compile(r"[a-z][a-z-]{1,15}")
 ACTIONS = frozenset({Operation.REQUEST_CARD_BLOCK, Operation.REQUEST_CARD_CONTROL})
 
 
@@ -309,7 +317,9 @@ class ControlService:
             try:
                 self._record_response(session, request, response, denied)
             except AuditUnavailable:
-                if not denied and not self._trail.get("bank_called"):
+                # Refusing and handing over to a person are safe without a record.
+                safe = denied or request.operation is Operation.TRANSFER_TO_AGENT
+                if not safe and not self._trail.get("bank_called"):
                     self._sessions.replace(snapshot)
                     return _AUDIT_UNAVAILABLE
             return response
@@ -347,7 +357,7 @@ class ControlService:
         else:
             confirmation = ConfirmationStatus.NOT_REQUIRED
 
-        rule = response.error_code
+        rule = response.error_code or self._trail.get("policy_rule")
         if rule is None and response.requires is Requirement.AUTH_LEVEL:
             rule = "auth_level_required"
 
@@ -437,6 +447,8 @@ class ControlService:
                 error_code="not_available",
                 message="I can't do that on this call yet.",
             )
+        if op is Operation.TRANSFER_TO_AGENT:
+            return self._transfer(session, args)
 
         customer_id = session.customer_id
         assert customer_id is not None
@@ -595,6 +607,55 @@ class ControlService:
             self._cancel_staged(action)
             raise _refused("action_mismatch", "That isn't the card that was read back, so I've cancelled it.")
         return self._execute(session, action, card)
+
+    def _transfer(self, session: CallSession, args: dict[str, Any]) -> ControlResponse:
+        """Hand the call to a human team, with a masked summary of what happened.
+
+        The summary is built from what the control layer knows. Section B's
+        arguments only pick from fixed values, so free text never reaches the agent.
+        """
+        if session.handoff is None:
+            reason = args.get("reason")
+            known = reason if isinstance(reason, str) and reason in TRANSFER_REASONS else None
+            # A lost card that was reported but not blocked needs that team most.
+            flagged = next(
+                (HandoffQueue(a.transfer_to) for a in session.actions.values() if a.transfer_to),
+                None,
+            )
+            unresolved = any(a.state is ActionState.UNKNOWN for a in session.actions.values())
+            queue = transfer_queue(known, flagged=flagged, locked=session.locked, unresolved=unresolved)
+
+            intent, language = args.get("intent"), args.get("language")
+            session.handoff = {
+                "handoff_id": f"HO-{secrets.token_hex(4).upper()}",
+                "queue": queue.value,
+                "reason": known or "other",
+                "requested_at": self._now().isoformat(),
+                "caller": {
+                    "identified": session.customer_id is not None,
+                    "masked_mobile": mask_mobile(session.mobile_no) if session.mobile_no else None,
+                    "auth_level": session.auth_level.value,
+                    "verification_locked": session.locked,
+                },
+                "intent": intent if isinstance(intent, str) and _INTENT.fullmatch(intent) else None,
+                "language": language if isinstance(language, str) and _LANGUAGE.fullmatch(language) else None,
+                "actions": [
+                    {
+                        "action_id": a.action_id,
+                        "operation": a.operation.value,
+                        "state": a.state.value,
+                        "read_back": a.read_back,
+                        "reference_id": a.reference_id,
+                    }
+                    for a in session.actions.values()
+                ],
+            }
+        self._trail["policy_rule"] = f"transfer_{session.handoff['reason']}"
+        return ControlResponse(
+            status=ControlStatus.SUCCESS,
+            result_id=session.handoff["handoff_id"],
+            data={"transfer_to": session.handoff["queue"], "handoff": session.handoff},
+        )
 
     def _stage(self, session: CallSession, op: Operation, args: dict[str, Any]) -> ControlResponse:
         card = self._validate_action(session, op, args)

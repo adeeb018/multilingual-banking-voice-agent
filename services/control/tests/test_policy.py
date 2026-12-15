@@ -92,5 +92,5 @@ def test_block_needs_a_card(service):
 
 def test_l0_operations_work_before_verification(service):
     start(service, caller_id=None)
-    response = ask(service, Operation.TRANSFER_TO_AGENT, team="general_relationship")
-    assert response.status is ControlStatus.FAILED and response.error_code == "not_available"
+    response = ask(service, Operation.TRANSFER_TO_AGENT)
+    assert response.status is ControlStatus.SUCCESS

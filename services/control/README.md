@@ -30,9 +30,12 @@ bank. The rules are in code, so nothing said on a call can change them.
 - **Audit.** Every decision is written to the Postgres audit log first. If it
   can't be written, the request is refused. See below.
 
-Policy runs for every operation in the allow-list. `search_knowledge`,
-`get_rate` and `transfer_to_agent` pass their checks and then return
-`not_available` until their backends exist.
+- **Transfer to a person.** Open to anyone at L0. Picks one of the four teams
+  and hands over a masked summary. See below.
+
+Policy runs for every operation in the allow-list. `search_knowledge` and
+`get_rate` pass their checks and then return `not_available` until their
+backends exist.
 
 ## How an action runs
 
@@ -193,3 +196,54 @@ still needs L2, so the caller describes the card instead of picking from a list:
 
 A verified caller can use the same description, or a `card_ref`, and is not
 sent to the fraud team.
+
+## Transfer to a person
+
+Anyone can ask for a person, verified or not:
+
+```
+{"operation": "transfer_to_agent",
+ "arguments": {"reason": "dispute", "intent": "DISPUTE_TRANSACTION", "language": "hi"}}
+```
+
+All three arguments are optional. The team, from slide 22, is decided in this
+order:
+
+1. `fraud`, `lost_or_stolen`, `unauthorised_transaction` or `dispute` go to
+   `fraud_and_disputes`.
+2. A lost or stolen card reported on this call goes to `fraud_and_disputes`,
+   whether or not the block was confirmed.
+3. A locked PIN, or a card action whose outcome is unknown, goes to
+   `card_and_account_operations`.
+4. `card_issue` and `account_issue` go to `card_and_account_operations`;
+   `loan`, `investment` and `insurance` go to `specialist`.
+5. Anything else, including `customer_request`, `complaint`,
+   `unsupported_request`, `not_understood` or no reason, goes to
+   `general_relationship`.
+
+The response is `success`, with `result_id` set to the hand-off ID:
+
+```
+{"transfer_to": "fraud_and_disputes",
+ "handoff": {
+   "handoff_id": "HO-1A2B3C4D", "queue": "fraud_and_disputes", "reason": "dispute",
+   "requested_at": "2026-12-15T10:00:00+00:00",
+   "caller": {"identified": true, "masked_mobile": "71XXXXXX69",
+              "auth_level": "L2", "verification_locked": false},
+   "intent": "DISPUTE_TRANSACTION", "language": "hi",
+   "actions": [{"action_id": "AC-1", "operation": "request_card_block", "state": "executed",
+                "read_back": {...}, "reference_id": "BLK-100001"}]}}
+```
+
+- The summary is built from what the control layer knows. Section B's
+  arguments only choose from fixed values: an unknown reason is recorded as
+  `other`, and an `intent` or `language` that isn't a plain code is dropped.
+  Free text from the call never reaches the agent.
+- No CIF ID, name, full number or PIN is in it. Actions carry the same masked
+  read-back the caller confirmed.
+- Asking again on the same call returns the same hand-off, so a retry doesn't
+  queue the caller twice.
+- The audit record has `escalation_target` set to the team and `policy_rule`
+  set to `transfer_<reason>`. Like a refusal, the transfer goes ahead even if
+  the audit log is down, because sending the caller to a person is the safe
+  outcome.
