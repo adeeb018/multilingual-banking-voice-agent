@@ -4,11 +4,45 @@ These handlers only update Section B's local conversation context. They do not
 call Section C, authorize, prepare, or execute banking operations.
 """
 
+from datetime import UTC, datetime
+from uuid import uuid4
+
+from contracts import (
+    AgentResponseEvent,
+    Decision,
+    EventType,
+    ResponseType,
+    UserTranscriptEvent,
+)
+
 from app.nlu.schemas import ConfirmationSignal, Intent, NLUResult
 from app.response import ResponseKey, SupportedLanguage, response_service
 from app.router.intent_router import RouteDecision, RouteTarget
-from app.schemas import AgentResponseEvent, UserTranscriptEvent
 from app.state.conversation_state import ConversationState
+
+_DECISION_BY_RESPONSE_TYPE: dict[ResponseType, Decision] = {
+    ResponseType.GREETING: Decision.GREETING,
+    ResponseType.HUMAN_TRANSFER: Decision.HUMAN_TRANSFER,
+    ResponseType.CANCELLED: Decision.CANCELLED,
+    ResponseType.CLARIFICATION: Decision.CLARIFY,
+    ResponseType.WORKFLOW_SWITCH_CONFIRMATION: Decision.CLARIFY,
+    ResponseType.CONFIRMATION_RECEIVED: Decision.CONFIRMATION_RECEIVED,
+    ResponseType.CONFIRMATION_CLARIFICATION: Decision.CLARIFY,
+    ResponseType.MISSING_INFORMATION: Decision.CLARIFY,
+    ResponseType.WORKFLOW_UNAVAILABLE: Decision.WORKFLOW_UNAVAILABLE,
+    ResponseType.KB_QUERY: Decision.KB_QUERY,
+    ResponseType.PERSONAL_BANKING_QUERY: Decision.PERSONAL_BANKING_QUERY,
+    ResponseType.OTHER_BANKING_ACTION: Decision.OTHER_BANKING_ACTION,
+}
+_UNMAPPED_RESPONSE_TYPES = set(ResponseType).difference(_DECISION_BY_RESPONSE_TYPE)
+if _UNMAPPED_RESPONSE_TYPES:
+    missing_response_types = ", ".join(
+        sorted(response_type.value for response_type in _UNMAPPED_RESPONSE_TYPES)
+    )
+    raise RuntimeError(
+        "Every ResponseType must define a Decision mapping; missing: "
+        f"{missing_response_types}"
+    )
 
 
 def handle_route(
@@ -24,7 +58,7 @@ def handle_route(
             result,
             state,
             ResponseKey.HUMAN_TRANSFER,
-            "human_transfer",
+            ResponseType.HUMAN_TRANSFER,
         )
 
     if decision.target == RouteTarget.CANCEL_WORKFLOW:
@@ -34,7 +68,7 @@ def handle_route(
             result,
             state,
             ResponseKey.LOCAL_CANCELLATION_NOTICE,
-            "cancelled",
+            ResponseType.CANCELLED,
         )
 
     if decision.target == RouteTarget.LOW_CONFIDENCE:
@@ -44,7 +78,7 @@ def handle_route(
             result,
             state,
             ResponseKey.CLARIFICATION,
-            "clarification",
+            ResponseType.CLARIFICATION,
         )
 
     if decision.target == RouteTarget.SWITCH_WORKFLOW_CONFIRMATION:
@@ -53,7 +87,7 @@ def handle_route(
             result,
             state,
             ResponseKey.WORKFLOW_SWITCH_CONFIRMATION,
-            "workflow_switch_confirmation",
+            ResponseType.WORKFLOW_SWITCH_CONFIRMATION,
         )
 
     if decision.target == RouteTarget.CONTINUE_WORKFLOW:
@@ -80,7 +114,7 @@ def _continue_workflow(
                     result,
                     state,
                     ResponseKey.CONFIRMATION_RECORDED,
-                    "confirmation_received",
+                    ResponseType.CONFIRMATION_RECEIVED,
                 )
             if result.confirmation_signal == ConfirmationSignal.NO:
                 _clear_local_workflow(state)
@@ -89,14 +123,14 @@ def _continue_workflow(
                     result,
                     state,
                     ResponseKey.LOCAL_CANCELLATION_NOTICE,
-                    "cancelled",
+                    ResponseType.CANCELLED,
                 )
             return _response(
                 event,
                 result,
                 state,
                 ResponseKey.CONFIRMATION_CLARIFICATION,
-                "confirmation_clarification",
+                ResponseType.CONFIRMATION_CLARIFICATION,
             )
 
         if not _has_entity(state, "card_type"):
@@ -106,7 +140,7 @@ def _continue_workflow(
                 result,
                 state,
                 ResponseKey.ASK_CARD_TYPE_OR_LAST_FOUR,
-                "missing_information",
+                ResponseType.MISSING_INFORMATION,
             )
         if not _has_entity(state, "card_last4"):
             state.current_step = "selecting_card"
@@ -115,7 +149,7 @@ def _continue_workflow(
                 result,
                 state,
                 ResponseKey.ASK_CARD_LAST_FOUR,
-                "missing_information",
+                ResponseType.MISSING_INFORMATION,
             )
 
         state.current_step = "awaiting_intent_routing"
@@ -124,7 +158,7 @@ def _continue_workflow(
             result,
             state,
             ResponseKey.WORKFLOW_UNAVAILABLE,
-            "workflow_unavailable",
+            ResponseType.WORKFLOW_UNAVAILABLE,
         )
 
     state.current_step = "awaiting_intent_routing"
@@ -133,7 +167,7 @@ def _continue_workflow(
         result,
         state,
         ResponseKey.WORKFLOW_UNAVAILABLE,
-        "workflow_unavailable",
+        ResponseType.WORKFLOW_UNAVAILABLE,
     )
 
 
@@ -148,14 +182,20 @@ def _handle_new_intent(
     state.current_step = "awaiting_intent_routing"
 
     if decision.target == RouteTarget.GREETING:
-        return _response(event, result, state, ResponseKey.GREETING, "greeting")
+        return _response(
+            event,
+            result,
+            state,
+            ResponseKey.GREETING,
+            ResponseType.GREETING,
+        )
     if decision.target == RouteTarget.KB_QUERY:
         return _response(
             event,
             result,
             state,
             ResponseKey.KB_UNAVAILABLE,
-            "kb_query",
+            ResponseType.KB_QUERY,
         )
     if decision.target == RouteTarget.PERSONAL_BANKING_QUERY:
         return _response(
@@ -163,7 +203,7 @@ def _handle_new_intent(
             result,
             state,
             ResponseKey.PERSONAL_DATA_UNAVAILABLE,
-            "personal_banking_query",
+            ResponseType.PERSONAL_BANKING_QUERY,
         )
     if decision.target == RouteTarget.BLOCK_CARD:
         return _continue_workflow(
@@ -178,14 +218,14 @@ def _handle_new_intent(
             result,
             state,
             ResponseKey.WORKFLOW_UNAVAILABLE,
-            "other_banking_action",
+            ResponseType.OTHER_BANKING_ACTION,
         )
     response_key = (
         ResponseKey.UNKNOWN_INTENT
         if decision.target == RouteTarget.CLARIFICATION
         else ResponseKey.CLARIFICATION
     )
-    return _response(event, result, state, response_key, "clarification")
+    return _response(event, result, state, response_key, ResponseType.CLARIFICATION)
 
 
 def _merge_entities(state: ConversationState, result: NLUResult) -> None:
@@ -214,7 +254,7 @@ def _response(
     result: NLUResult,
     state: ConversationState,
     response_key: ResponseKey,
-    response_type: str,
+    response_type: ResponseType,
     **kwargs: object,
 ) -> AgentResponseEvent:
     requested_language = _preferred_language(
@@ -227,20 +267,14 @@ def _response(
         **kwargs,
     )
     state.current_language = localized.language
-    decision = (
-        "clarify"
-        if response_type in {
-            "clarification",
-            "missing_information",
-            "confirmation_clarification",
-            "workflow_switch_confirmation",
-        }
-        else response_type
-    )
+    decision = _DECISION_BY_RESPONSE_TYPE[response_type]
     return AgentResponseEvent(
-        event="agent_response",
+        event=EventType.AGENT_RESPONSE,
+        schema_version=1,
+        message_id=uuid4(),
         call_session_id=event.call_session_id,
         turn_id=event.turn_id,
+        occurred_at=datetime.now(UTC),
         spoken_response=localized.text,
         response_language=localized.language,
         decision=decision,

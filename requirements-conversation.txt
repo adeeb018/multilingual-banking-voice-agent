@@ -1,0 +1,2 @@
+-r services/conversation/requirements.txt
+-e ./packages/contracts

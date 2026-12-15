@@ -2,8 +2,12 @@
 
 import asyncio
 from collections.abc import Sequence
+from datetime import UTC, datetime
+from uuid import uuid4
 
 import pytest
+
+from contracts import UserTranscriptEvent
 
 from app.handlers.conversation import process_turn
 from app.nlu import nlu_service
@@ -14,15 +18,17 @@ from app.nlu.schemas import (
     NLUResult,
     Sentiment,
 )
-from app.schemas import UserTranscriptEvent
 from app.state.conversation_state import ConversationState
 
 
 def make_event(transcript: str, turn_id: str = "turn-1") -> UserTranscriptEvent:
     return UserTranscriptEvent(
         event="user_transcript",
+        schema_version=1,
+        message_id=uuid4(),
         call_session_id="call-routing",
         turn_id=turn_id,
+        occurred_at=datetime.now(UTC),
         transcript=transcript,
         stt_confidence=0.98,
         detected_language="en",

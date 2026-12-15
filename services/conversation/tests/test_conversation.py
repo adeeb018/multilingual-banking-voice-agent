@@ -2,8 +2,12 @@
 """Tests for normal conversation processing."""
 
 import asyncio
+from datetime import UTC, datetime
+from uuid import uuid4
 
 import pytest
+
+from contracts import UserTranscriptEvent
 
 from app.handlers.conversation import process_turn
 from app.nlu import nlu_service
@@ -13,15 +17,17 @@ from app.nlu.schemas import (
     NLUResult,
     Sentiment,
 )
-from app.schemas import UserTranscriptEvent
 from app.state.conversation_state import ConversationState
 
 
 def make_event(transcript: str) -> UserTranscriptEvent:
     return UserTranscriptEvent(
         event="user_transcript",
+        schema_version=1,
+        message_id=uuid4(),
         call_session_id="call-123",
         turn_id="turn-1",
+        occurred_at=datetime.now(UTC),
         transcript=transcript,
         stt_confidence=0.95,
         detected_language="en",

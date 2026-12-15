@@ -110,77 +110,102 @@ sequenceDiagram
 
 ## What a message will look like
 
-Nothing in `packages/contracts` is written yet — the files are empty, waiting
-for the four owners to agree on them. These examples show the shape we are
-aiming at.
+The A↔B event models are implemented in `packages/contracts`. Each wire event
+has `schema_version` 1, a UUID `message_id`, `call_session_id`, a UTC-compatible
+ISO-8601 `occurred_at`, and an event discriminator. Transcript and response
+events require `turn_id`; errors may use `null` when they occur outside a turn.
+Models reject unexpected fields.
 
-Section A sends this to Section B, once per turn:
+Section A sends this to Section B once per transcript turn. The detected
+transcript language is a string so identifiers can grow without a closed enum.
 
 ```python
-from contracts import UserTranscriptEvent, Language
+from contracts import EventType, UserTranscriptEvent
 
-event = UserTranscriptEvent(
+UserTranscriptEvent(
+    event=EventType.USER_TRANSCRIPT,
+    schema_version=1,
+    message_id="c0a80123-4567-7890-abcd-ef0123456789",
     call_session_id="CS-8841",
     turn_id="7",
+    occurred_at="2026-12-13T10:15:30Z",
     transcript="Mera debit card kho gaya hai",
     stt_confidence=0.94,
-    detected_language=Language.HINGLISH,
+    detected_language="hinglish",
     barge_in=False,
 )
 ```
 
-Section B sends this back:
+Section B responds with distinct high-level `decision` and specific
+`response_type` values. Both are informational; neither represents
+authorization or successful execution. Section A may consume either, both, or
+neither.
 
 ```python
-from contracts import AgentResponseEvent, Decision, ResponseType, Language
+from contracts import AgentResponseEvent, Decision, EventType, ResponseType
 
 AgentResponseEvent(
+    event=EventType.AGENT_RESPONSE,
+    schema_version=1,
+    message_id="d0a80123-4567-7890-abcd-ef0123456789",
     call_session_id="CS-8841",
     turn_id="7",
+    occurred_at="2026-12-13T10:15:31Z",
     spoken_response="Do debit card hain. Kaunsa block karun?",
-    response_language=Language.HINGLISH,
+    response_language="hinglish",
     decision=Decision.CLARIFY,
-    response_type=ResponseType.LLM_GENERATED,
+    response_type=ResponseType.MISSING_INFORMATION,
 )
 ```
 
-Section B asks Section C for something:
+`Decision` values: `greeting`, `human_transfer`, `cancelled`, `clarify`,
+`confirmation_received`, `workflow_unavailable`, `kb_query`,
+`personal_banking_query`, `other_banking_action`.
 
-```python
-from contracts import ControlRequest, Operation
+`ResponseType` values: `greeting`, `human_transfer`, `cancelled`,
+`clarification`, `workflow_switch_confirmation`, `confirmation_received`,
+`confirmation_clarification`, `missing_information`, `workflow_unavailable`,
+`kb_query`, `personal_banking_query`, `other_banking_action`.
 
-ControlRequest(
-    call_session_id="CS-8841",
-    operation=Operation.REQUEST_CARD_BLOCK,
-    arguments={"card_ref": "card_1", "reason": "lost"},
-)
+All WebSocket errors share one model; internal validation diagnostics and
+provider exception taxonomies are not exposed:
+
+```json
+{
+  "event": "error",
+  "schema_version": 1,
+  "message_id": "e0a80123-4567-7890-abcd-ef0123456789",
+  "call_session_id": "CS-8841",
+  "turn_id": null,
+  "occurred_at": "2026-12-13T10:15:32Z",
+  "code": "invalid_message",
+  "detail": "The message is not a valid user transcript event.",
+  "retryable": false
+}
 ```
 
-Notice three things. There is no `block_type` — the agent asks _which card_,
-never temporary versus permanent. Section B does not send an auth flag or a
-confirmation flag, because it is not allowed to decide those. And every model
-sets `extra="forbid"`, so a misspelled field fails loudly instead of being
-silently ignored.
+Public error codes are `invalid_message`, `session_conflict`,
+`service_unavailable`, and `internal_error`.
 
 ---
 
 ## What goes in the rulebook
 
-| Module       | Will hold                                                                  |
-| ------------ | -------------------------------------------------------------------------- |
-| `enums.py`   | The 16 intents, 8 languages, auth levels L0–L3, decisions, handoff queues  |
-| `events.py`  | `UserTranscriptEvent` (A→B), `AgentResponseEvent` (B→A), `DtmfEvent` (A→C) |
-| `control.py` | `ControlRequest` (B→C), `ControlResponse` (C→B), the operation allow-list  |
-| `audit.py`   | `AuditRecord`, one row per turn                                            |
+| Module      | Current responsibility                                       |
+| ----------- | ------------------------------------------------------------ |
+| `enums.py`  | A/B `EventType`, `Decision`, `ResponseType`, and `ErrorCode` |
+| `events.py` | Common event envelope and A↔B event payload models           |
+| `errors.py` | Public A↔B `ErrorEvent` model                                |
 
-Once it is filled in, adding a field with a default is safe. Renaming or
-removing a field is not — that is a coordinated change across all four
-sections.
+Section B's NLU, routing, sentiment, and workflow enums remain internal.
+These strict, versioned event schemas require coordinated A/B changes whenever
+wire compatibility is broken. Section A's implementation is not present in
+this repository, so runtime compatibility has not been verified.
 
-Each section will also need its own `requirements.txt` depending on
-`packages/contracts`, and the package needs a `pyproject.toml` before it can
-be installed. Section B already has its own; the other three are empty
-folders waiting for their owners.
+Section B installs the local package with `requirements-conversation.txt`
+from the repository root or `services/conversation/requirements-standalone.txt`
+from the service directory. Other sections should install the same package
+using a path appropriate to their working directory.
 
 ---
 

@@ -1,13 +1,32 @@
 
 """Tests for the FastAPI health endpoint and stateful WebSocket flow."""
 
+from collections.abc import Callable
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
+
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from contracts import (
+    AgentResponseEvent,
+    Decision,
+    ErrorCode,
+    ErrorEvent,
+    EventType,
+    ResponseType,
+)
+
 from app.main import app
 from app.nlu import nlu_service
-from app.nlu.errors import NLUTimeoutError
+from app.nlu.errors import (
+    NLUConfigurationError,
+    NLUInvalidOutputError,
+    NLUNetworkError,
+    NLURateLimitError,
+    NLUTimeoutError,
+)
 from app.nlu.schemas import (
     ConfirmationSignal,
     Intent,
@@ -18,6 +37,77 @@ from app.state import state_manager
 from app.state.conversation_state import ConversationState
 
 client = TestClient(app)
+AGENT_RESPONSE_FIELDS = {
+    "event",
+    "schema_version",
+    "message_id",
+    "call_session_id",
+    "turn_id",
+    "occurred_at",
+    "spoken_response",
+    "response_language",
+    "decision",
+    "response_type",
+}
+ERROR_FIELDS = {
+    "event",
+    "schema_version",
+    "message_id",
+    "call_session_id",
+    "turn_id",
+    "occurred_at",
+    "code",
+    "detail",
+    "retryable",
+}
+
+
+def wire_envelope() -> dict[str, object]:
+    return {
+        "schema_version": 1,
+        "message_id": str(uuid4()),
+        "occurred_at": datetime.now(UTC).isoformat(),
+    }
+
+
+def valid_agent_response_payload(call_session_id: str) -> dict[str, object]:
+    return AgentResponseEvent(
+        event=EventType.AGENT_RESPONSE,
+        **wire_envelope(),
+        call_session_id=call_session_id,
+        turn_id="incoming-response-turn",
+        spoken_response="A valid response event.",
+        response_language="en",
+        decision=Decision.CLARIFY,
+        response_type=ResponseType.CLARIFICATION,
+    ).model_dump(mode="json")
+
+
+def valid_error_payload(call_session_id: str) -> dict[str, object]:
+    return ErrorEvent(
+        event=EventType.ERROR,
+        **wire_envelope(),
+        call_session_id=call_session_id,
+        turn_id=None,
+        code=ErrorCode.INVALID_MESSAGE,
+        detail="A valid error event.",
+        retryable=False,
+    ).model_dump(mode="json")
+
+
+def assert_error_event(
+    response: dict[str, object],
+    *,
+    code: ErrorCode,
+    call_session_id: str,
+) -> None:
+    assert set(response) == ERROR_FIELDS
+    error = ErrorEvent.model_validate(response)
+    assert error.code is code
+    assert error.call_session_id == call_session_id
+    assert error.event == "error"
+    assert error.detail
+    assert isinstance(error.retryable, bool)
 
 
 @pytest.fixture(autouse=True)
@@ -56,12 +146,14 @@ def test_new_websocket_creates_state_and_sends_initial_greeting() -> None:
         assert state.conversation_history == []
 
     assert response["event"] == "agent_response"
+    assert set(response) == AGENT_RESPONSE_FIELDS
     assert response["call_session_id"] == call_id
     assert response["turn_id"] == "initial"
     assert response["decision"] == "greeting"
     assert response["response_type"] == "greeting"
     assert response["spoken_response"] == "Hello! Welcome to AU Bank. How can I help you today?"
     assert response["response_language"] == "en"
+    assert response["schema_version"] == 1
     assert state_manager.get_state(call_id) is None
 
 
@@ -69,6 +161,7 @@ def test_transcript_uses_existing_state_and_updates_history() -> None:
     call_id = "call-existing-state"
     transcript_event = {
         "event": "user_transcript",
+        **wire_envelope(),
         "call_session_id": call_id,
         "turn_id": "turn-12",
         "transcript": "I want to block my debit card",
@@ -96,11 +189,57 @@ def test_transcript_uses_existing_state_and_updates_history() -> None:
 
     assert greeting["decision"] == "greeting"
     assert response["event"] == "agent_response"
+    assert set(response) == AGENT_RESPONSE_FIELDS
     assert response["call_session_id"] == call_id
     assert response["turn_id"] == "turn-12"
     assert response["decision"] == "clarify"
     assert response["response_type"] == "clarification"
     assert state_manager.get_state(call_id) is None
+
+
+def test_agent_message_ids_differ_across_greeting_and_consecutive_responses() -> None:
+    call_id = "call-unique-agent-message-ids"
+    with client.websocket_connect(f"/ws/call/{call_id}") as websocket:
+        greeting = websocket.receive_json()
+        responses = []
+        for turn_id in ("turn-one", "turn-two"):
+            websocket.send_json(
+                {
+                    "event": "user_transcript",
+                    **wire_envelope(),
+                    "call_session_id": call_id,
+                    "turn_id": turn_id,
+                    "transcript": "Please help",
+                    "stt_confidence": 0.97,
+                    "detected_language": "en",
+                    "barge_in": False,
+                }
+            )
+            responses.append(websocket.receive_json())
+
+    message_ids = [
+        UUID(message["message_id"])
+        for message in (greeting, *responses)
+    ]
+    assert len(set(message_ids)) == 3
+
+
+def test_separate_error_events_receive_different_message_ids() -> None:
+    call_id = "call-unique-error-message-ids"
+    with client.websocket_connect(f"/ws/call/{call_id}") as websocket:
+        websocket.receive_json()
+        errors = []
+        for malformed_json in ("{", "not-json"):
+            websocket.send_text(malformed_json)
+            errors.append(websocket.receive_json())
+
+    for error in errors:
+        assert_error_event(
+            error,
+            code=ErrorCode.INVALID_MESSAGE,
+            call_session_id=call_id,
+        )
+    assert errors[0]["message_id"] != errors[1]["message_id"]
 
 
 def test_disconnect_cleans_up_call_state() -> None:
@@ -125,6 +264,7 @@ def test_disconnect_does_not_remove_another_sessions_state() -> None:
             second_websocket.send_json(
                 {
                     "event": "user_transcript",
+                    **wire_envelope(),
                     "call_session_id": second_call,
                     "turn_id": "second-turn",
                     "transcript": "Second session",
@@ -145,6 +285,7 @@ def test_disconnect_does_not_remove_another_sessions_state() -> None:
         first_websocket.send_json(
             {
                 "event": "user_transcript",
+                **wire_envelope(),
                 "call_session_id": first_call,
                 "turn_id": "first-turn",
                 "transcript": "First session",
@@ -175,9 +316,10 @@ def test_duplicate_connection_is_rejected_without_affecting_original_state() -> 
         # to receive a clear rejection, then closed with policy code 1008.
         with client.websocket_connect(f"/ws/call/{call_id}") as duplicate:
             rejection = duplicate.receive_json()
-            assert rejection["event"] == "error"
-            assert rejection["detail"] == (
-                "An active connection already exists for this call_session_id."
+            assert_error_event(
+                rejection,
+                code=ErrorCode.SESSION_CONFLICT,
+                call_session_id=call_id,
             )
             with pytest.raises(WebSocketDisconnect):
                 duplicate.receive_json()
@@ -191,6 +333,7 @@ def test_duplicate_connection_is_rejected_without_affecting_original_state() -> 
         original.send_json(
             {
                 "event": "user_transcript",
+                **wire_envelope(),
                 "call_session_id": call_id,
                 "turn_id": "original-turn",
                 "transcript": "Please help",
@@ -216,6 +359,7 @@ def test_invalid_transcript_event_returns_error_and_connection_continues() -> No
         websocket.send_json(
             {
                 "event": "user_transcript",
+                **wire_envelope(),
                 "call_session_id": call_id,
                 "turn_id": "turn-valid",
                 "transcript": "Please help",
@@ -226,10 +370,148 @@ def test_invalid_transcript_event_returns_error_and_connection_continues() -> No
         )
         valid_response = websocket.receive_json()
 
-    assert error_response["event"] == "error"
-    assert error_response["detail"] == "Invalid user transcript event."
-    assert error_response["errors"]
+    assert_error_event(
+        error_response,
+        code=ErrorCode.INVALID_MESSAGE,
+        call_session_id=call_id,
+    )
     assert valid_response["response_type"] == "clarification"
+
+
+@pytest.mark.parametrize(
+    "payload_builder",
+    [valid_agent_response_payload, valid_error_payload],
+    ids=["agent-response", "error-event"],
+)
+def test_non_transcript_events_are_rejected_as_incoming_messages(
+    payload_builder: Callable[[str], dict[str, object]],
+) -> None:
+    call_id = "call-wrong-event-type"
+    with client.websocket_connect(f"/ws/call/{call_id}") as websocket:
+        websocket.receive_json()
+        websocket.send_json(payload_builder(call_id))
+        response = websocket.receive_json()
+
+    assert_error_event(
+        response,
+        code=ErrorCode.INVALID_MESSAGE,
+        call_session_id=call_id,
+    )
+    assert "errors" not in response
+
+
+def test_malformed_json_returns_public_invalid_message_error() -> None:
+    call_id = "call-malformed-json"
+    with client.websocket_connect(f"/ws/call/{call_id}") as websocket:
+        websocket.receive_json()
+        websocket.send_text("{")
+        response = websocket.receive_json()
+
+    assert_error_event(
+        response,
+        code=ErrorCode.INVALID_MESSAGE,
+        call_session_id=call_id,
+    )
+
+
+def test_invalid_binary_frame_returns_public_invalid_message_error() -> None:
+    call_id = "call-invalid-binary-frame"
+    with client.websocket_connect(f"/ws/call/{call_id}") as websocket:
+        websocket.receive_json()
+        websocket.send_bytes(b"\xff")
+        response = websocket.receive_json()
+
+    assert_error_event(
+        response,
+        code=ErrorCode.INVALID_MESSAGE,
+        call_session_id=call_id,
+    )
+
+
+def test_state_creation_failure_returns_safe_internal_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    call_id = "call-state-creation-failure"
+    create_state = state_manager.create_state
+
+    def fail_create_state(
+        *args: object,
+        **kwargs: object,
+    ) -> None:
+        create_state(*args, **kwargs)
+        raise RuntimeError("private state creation detail")
+
+    monkeypatch.setattr(state_manager, "create_state", fail_create_state)
+    with client.websocket_connect(f"/ws/call/{call_id}") as websocket:
+        response = websocket.receive_json()
+        with pytest.raises(WebSocketDisconnect):
+            websocket.receive_json()
+
+    assert_error_event(
+        response,
+        code=ErrorCode.INTERNAL_ERROR,
+        call_session_id=call_id,
+    )
+    assert response["detail"] == "The call session could not be initialized."
+    assert state_manager.get_state(call_id) is None
+
+
+def test_initial_greeting_failure_returns_safe_internal_error_and_cleans_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.api import websocket as websocket_module
+
+    call_id = "call-greeting-creation-failure"
+
+    def fail_greeting(call_session_id: str) -> None:
+        raise RuntimeError("private greeting construction detail")
+
+    monkeypatch.setattr(websocket_module, "create_initial_greeting", fail_greeting)
+    with client.websocket_connect(f"/ws/call/{call_id}") as websocket:
+        response = websocket.receive_json()
+        with pytest.raises(WebSocketDisconnect):
+            websocket.receive_json()
+
+    assert_error_event(
+        response,
+        code=ErrorCode.INTERNAL_ERROR,
+        call_session_id=call_id,
+    )
+    assert response["detail"] == "The initial response could not be created."
+    assert state_manager.get_state(call_id) is None
+
+
+def test_state_lookup_failure_returns_safe_internal_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    call_id = "call-state-lookup-failure"
+
+    def fail_get_state(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("private state lookup detail")
+
+    monkeypatch.setattr(state_manager, "get_state", fail_get_state)
+    with client.websocket_connect(f"/ws/call/{call_id}") as websocket:
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "event": "user_transcript",
+                **wire_envelope(),
+                "call_session_id": call_id,
+                "turn_id": "turn-1",
+                "transcript": "Hello",
+                "stt_confidence": 0.97,
+                "detected_language": "en",
+                "barge_in": False,
+            }
+        )
+        response = websocket.receive_json()
+
+    assert_error_event(
+        response,
+        code=ErrorCode.INTERNAL_ERROR,
+        call_session_id=call_id,
+    )
+    assert response["detail"] == "Conversation state is unavailable for this call."
 
 
 def test_mismatched_call_id_returns_error() -> None:
@@ -238,6 +520,7 @@ def test_mismatched_call_id_returns_error() -> None:
         websocket.send_json(
             {
                 "event": "user_transcript",
+                **wire_envelope(),
                 "call_session_id": "different-id",
                 "turn_id": "turn-1",
                 "transcript": "Hello",
@@ -248,21 +531,37 @@ def test_mismatched_call_id_returns_error() -> None:
         )
         response = websocket.receive_json()
 
-    assert response["event"] == "error"
-    assert response["detail"] == "call_session_id does not match the WebSocket path."
+    assert_error_event(
+        response,
+        code=ErrorCode.INVALID_MESSAGE,
+        call_session_id="call-path-id",
+    )
+    assert response["turn_id"] == "turn-1"
 
 
+@pytest.mark.parametrize(
+    ("error_type", "retryable"),
+    [
+        (NLUTimeoutError, True),
+        (NLUConfigurationError, False),
+        (NLURateLimitError, True),
+        (NLUNetworkError, True),
+        (NLUInvalidOutputError, True),
+    ],
+)
 def test_nlu_failure_returns_error_without_recording_turn(
     monkeypatch: pytest.MonkeyPatch,
+    error_type: type[Exception],
+    retryable: bool,
 ) -> None:
-    call_id = "call-nlu-timeout"
+    call_id = f"call-nlu-{error_type.__name__}"
 
     async def timeout_nlu(
         transcript: str,
         detected_language: str,
         state: ConversationState,
     ) -> NLUResult:
-        raise NLUTimeoutError("Gemini request timed out.")
+        raise error_type("Private provider-specific detail.")
 
     monkeypatch.setattr(nlu_service, "analyze", timeout_nlu)
     with client.websocket_connect(f"/ws/call/{call_id}") as websocket:
@@ -270,6 +569,7 @@ def test_nlu_failure_returns_error_without_recording_turn(
         websocket.send_json(
             {
                 "event": "user_transcript",
+                **wire_envelope(),
                 "call_session_id": call_id,
                 "turn_id": "turn-timeout",
                 "transcript": "Yes",
@@ -283,11 +583,15 @@ def test_nlu_failure_returns_error_without_recording_turn(
         assert state is not None
         assert state.conversation_history == []
 
-    assert response == {
-        "event": "error",
-        "code": "timeout",
-        "detail": "Gemini request timed out.",
-    }
+    assert_error_event(
+        response,
+        code=ErrorCode.SERVICE_UNAVAILABLE,
+        call_session_id=call_id,
+    )
+    assert response["turn_id"] == "turn-timeout"
+    assert response["retryable"] is retryable
+    assert response["detail"] == "Conversation processing is temporarily unavailable."
+    assert "Private provider-specific detail." not in response["detail"]
     assert state_manager.get_state(call_id) is None
 
 
@@ -299,6 +603,7 @@ def test_missing_session_state_returns_error() -> None:
         websocket.send_json(
             {
                 "event": "user_transcript",
+                **wire_envelope(),
                 "call_session_id": call_id,
                 "turn_id": "turn-1",
                 "transcript": "Please help",
@@ -309,11 +614,45 @@ def test_missing_session_state_returns_error() -> None:
         )
         response = websocket.receive_json()
 
-    assert response["event"] == "error"
-    assert response["detail"] == "Conversation state is unavailable for this call."
+    assert_error_event(
+        response,
+        code=ErrorCode.INTERNAL_ERROR,
+        call_session_id=call_id,
+    )
+    assert response["turn_id"] == "turn-1"
 
 
-def test_unexpected_processing_error_is_propagated_and_state_cleaned(
+def test_exchange_persistence_failure_returns_normalized_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    call_id = "call-record-failure"
+    monkeypatch.setattr(state_manager, "record_exchange", lambda *args, **kwargs: False)
+
+    with client.websocket_connect(f"/ws/call/{call_id}") as websocket:
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "event": "user_transcript",
+                **wire_envelope(),
+                "call_session_id": call_id,
+                "turn_id": "turn-1",
+                "transcript": "Please help",
+                "stt_confidence": 0.97,
+                "detected_language": "en",
+                "barge_in": False,
+            }
+        )
+        response = websocket.receive_json()
+
+    assert_error_event(
+        response,
+        code=ErrorCode.INTERNAL_ERROR,
+        call_session_id=call_id,
+    )
+    assert response["turn_id"] == "turn-1"
+
+
+def test_unexpected_processing_error_returns_safe_error_and_cleans_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app.api import websocket as websocket_module
@@ -325,20 +664,27 @@ def test_unexpected_processing_error_is_propagated_and_state_cleaned(
 
     monkeypatch.setattr(websocket_module, "process_turn", raise_processing_error)
 
-    with pytest.raises(RuntimeError, match="unexpected processing error"):
-        with client.websocket_connect(f"/ws/call/{call_id}") as websocket:
-            websocket.receive_json()
-            websocket.send_json(
-                {
-                    "event": "user_transcript",
-                    "call_session_id": call_id,
-                    "turn_id": "turn-1",
-                    "transcript": "Please help",
-                    "stt_confidence": 0.97,
-                    "detected_language": "en",
-                    "barge_in": False,
-                }
-            )
-            websocket.receive_json()
+    with client.websocket_connect(f"/ws/call/{call_id}") as websocket:
+        websocket.receive_json()
+        websocket.send_json(
+            {
+                "event": "user_transcript",
+                **wire_envelope(),
+                "call_session_id": call_id,
+                "turn_id": "turn-1",
+                "transcript": "Please help",
+                "stt_confidence": 0.97,
+                "detected_language": "en",
+                "barge_in": False,
+            }
+        )
+        response = websocket.receive_json()
 
+    assert_error_event(
+        response,
+        code=ErrorCode.INTERNAL_ERROR,
+        call_session_id=call_id,
+    )
+    assert response["turn_id"] == "turn-1"
+    assert "unexpected processing error" not in response["detail"]
     assert state_manager.get_state(call_id) is None

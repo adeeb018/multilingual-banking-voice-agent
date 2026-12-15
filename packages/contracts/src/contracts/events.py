@@ -1,0 +1,66 @@
+"""Versioned Pydantic models for the Section A/B event protocol."""
+
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
+
+from .enums import Decision, EventType, ResponseType
+
+NonEmptyString = Annotated[str, Field(min_length=1)]
+
+
+class EventEnvelope(BaseModel):
+    """Fields shared by every wire event; turn ID may be absent on errors."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    event: EventType
+    schema_version: Literal[1]
+    message_id: UUID
+    call_session_id: NonEmptyString
+    turn_id: NonEmptyString | None = None
+    occurred_at: AwareDatetime
+
+    @field_validator("occurred_at", mode="before")
+    @classmethod
+    def require_datetime_input(cls, value: object) -> object:
+        """Reject numeric timestamps; the wire format is an ISO-8601 string."""
+        if not isinstance(value, (str, datetime)):
+            raise ValueError("occurred_at must be an ISO-8601 datetime.")
+        return value
+
+    @field_validator("occurred_at")
+    @classmethod
+    def require_utc_timestamp(cls, value: datetime) -> datetime:
+        """Accept only timezone-aware UTC instants and normalize to UTC."""
+        if value.utcoffset() != timedelta(0):
+            raise ValueError("occurred_at must use a UTC offset.")
+        return value.astimezone(UTC)
+
+
+class UserTranscriptEvent(EventEnvelope):
+    """Transcript event sent by Section A after speech recognition."""
+
+    event: Literal[EventType.USER_TRANSCRIPT]
+    turn_id: NonEmptyString
+    transcript: str
+    stt_confidence: Annotated[float, Field(ge=0.0, le=1.0)]
+    detected_language: NonEmptyString
+    barge_in: bool
+
+
+class AgentResponseEvent(EventEnvelope):
+    """Response payload with distinct high-level and specific classifications.
+
+    ``decision`` is the high-level outcome; ``response_type`` identifies the
+    specific response category. Both are informational, not action authority.
+    """
+
+    event: Literal[EventType.AGENT_RESPONSE]
+    turn_id: NonEmptyString
+    spoken_response: str
+    response_language: NonEmptyString
+    decision: Decision
+    response_type: ResponseType
