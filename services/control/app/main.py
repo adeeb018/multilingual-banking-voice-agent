@@ -16,6 +16,7 @@ from contracts import AuditRecord, Channel, ControlRequest, ControlResponse, Dtm
 from .audit import AuditSink, AuditUnavailable, MemoryAuditSink, PostgresAuditSink
 from .bank import BankClient, BankUnavailable
 from .demo_bank import demo_bank
+from .http_bank import HttpBank
 from .service import ControlService, IdentityConflict, SessionStatus, TpinResult
 from .sessions import SessionExists, UnknownSession
 
@@ -44,10 +45,15 @@ def audit_from_env() -> AuditSink:
     return PostgresAuditSink(url)
 
 
+def bank_from_env() -> BankClient:
+    url = os.environ.get("BANK_API_URL", "")
+    if url:
+        return HttpBank(url)
+    return demo_bank(os.environ.get("BANK_DEMO_TPIN", ""))
+
+
 def create_app(bank: BankClient | None = None, audit: AuditSink | None = None) -> FastAPI:
-    if bank is None:
-        bank = demo_bank(os.environ.get("BANK_DEMO_TPIN", ""))
-    service = ControlService(bank, audit or audit_from_env())
+    service = ControlService(bank or bank_from_env(), audit or audit_from_env())
     app = FastAPI(title="Control layer (simulated bank)", version="0.1.0")
 
     # The default 422 body echoes the submitted values, which for /dtmf would

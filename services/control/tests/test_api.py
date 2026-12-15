@@ -77,6 +77,7 @@ def test_operation_outside_the_allow_list_is_rejected(client):
 
 
 def test_service_refuses_to_start_without_a_demo_pin(monkeypatch):
+    monkeypatch.delenv("BANK_API_URL", raising=False)
     monkeypatch.delenv("BANK_DEMO_TPIN", raising=False)
     with pytest.raises(RuntimeError):
         create_app()

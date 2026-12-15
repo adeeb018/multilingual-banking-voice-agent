@@ -86,24 +86,36 @@ for now. They belong in `packages/contracts` once all four owners agree.
 ## What the bank API needs to provide
 
 The control layer reaches the bank only through `BankClient` in `app/bank.py`.
-Until the simulated bank's HTTP API exists, it runs on `FakeBank` with two
-customers from the organisers' data. The API needs to cover:
+`HttpBank` in `app/http_bank.py` implements it over the simulated bank's API
+(`services/bank`); set `BANK_API_URL` to use it. Without it the service runs
+on `FakeBank` with two customers from the organisers' data.
 
-| Need | Suggested endpoint |
-| --- | --- |
-| Find a customer by registered mobile | `GET /customers?mobile_no=...` |
-| Check a T-PIN | `POST /customers/{id}/tpin/verify`, returns true or false only |
-| Accounts, cards, FDs, loans for a customer | `GET /customers/{id}/accounts`, `/cards`, `/fds`, `/loans` |
-| Latest transactions for one account | `GET /customers/{id}/accounts/{account_no}/transactions?count=5` |
-| Block a card | `POST /customers/{id}/cards/{card_id}/block`, with an idempotency key, returns a reference such as `BLK-102938` |
-| Turn ECOM, POS or ATM on or off | `POST /customers/{id}/cards/{card_id}/controls`, with an idempotency key, returns a reference |
-| Was this action applied? | `GET /actions/{idempotency_key}`, returns the reference or 404 |
+| Need | Endpoint | Reply | Status |
+| --- | --- | --- | --- |
+| Accounts, cards, FDs, loans | `GET /customers/{id}/accounts`, `/cards`, `/fds`, `/loans` | JSON arrays | In the bank API |
+| Latest transactions for one account | `GET /customers/{id}/accounts/{account_no}/transactions?count=5` | JSON array, newest first | In the bank API |
+| Find a customer by registered mobile | `GET /customers?mobile_no=...` | `{"customer_id": "CIF100001"}`, or 404 `{"detail": "customer_not_found"}` | Needed |
+| Check a T-PIN | `POST /customers/{id}/tpin/verify` with `{"tpin": "1234"}` | `{"verified": true}` or `false`, nothing else | Needed |
+| Block a card | `POST /customers/{id}/cards/{card_id}/block` with an `Idempotency-Key` header | `{"reference_id": "BLK-102938"}` | Needed |
+| Turn ECOM, POS or ATM on or off | `POST /customers/{id}/cards/{card_id}/controls` with `{"channel": "ECOM", "enabled": false}` and an `Idempotency-Key` header | `{"reference_id": "CTL-..."}` | Needed |
+| Was this action applied? | `GET /actions/{idempotency_key}`, key URL-encoded | `{"reference_id": "..."}`, or 404 `{"detail": "action_not_found"}` | Needed |
 
 The two action endpoints must be idempotent: the same key applies the change
 at most once and returns the same reference every time. The key is the call
 session ID and the action ID, such as `CS-8841/AC-1`. They change the `status`
 and control columns of the `cards` table, and the bank will need to record
 applied keys so it can answer the status check.
+
+How the client reads answers:
+
+- Every reply must carry `X-Simulated-Bank: true`; anything else is refused.
+- A 404 means "not found" only with the codes above. A bare 404 is a missing
+  route and is treated as the bank being unavailable, so an unbuilt endpoint
+  never makes a registered caller look unregistered.
+- For an action, 503 or a 4xx means nothing changed. A timeout, a dropped
+  connection, any other 5xx, or a 200 without a reference means the outcome is
+  unknown, and the control layer asks `GET /actions/{key}` instead of retrying.
+- A malformed PIN reply is an outage, never a wrong PIN.
 
 Full numbers are fine between the bank and the control layer; masking happens
 here, before anything reaches Section B.
@@ -141,9 +153,13 @@ from outside is refused.
 
 ```
 pip install -r requirements-standalone.txt
-BANK_DEMO_TPIN=4821 AUDIT_DATABASE_URL=postgresql://... uvicorn app.main:create_app --factory --port 8002
+BANK_DEMO_TPIN=4821 AUDIT_DATABASE_URL=postgresql://... uvicorn app.main:create_app --factory --port 8001
 pytest
 ```
+
+To use the simulated bank instead of the in-memory demo customers, start the
+bank API (port 8002, see `services/bank/README.md`) and add
+`BANK_API_URL=http://127.0.0.1:8002`. The conversation service uses port 8000.
 
 `AUDIT_DATABASE_URL=memory` keeps records in memory for a local run without
 Postgres. The service will not start if it is unset. To run the Postgres test,
