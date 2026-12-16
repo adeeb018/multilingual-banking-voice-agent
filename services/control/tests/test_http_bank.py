@@ -18,6 +18,7 @@ from conftest import PIN, ask, keypad, start, verified
 from test_actions import cards, confirm
 
 SIMULATED = {"X-Simulated-Bank": "true"}
+TOKEN = "bank-control-token"
 
 
 def _encode(value):
@@ -95,7 +96,7 @@ def server(fake):
 
 @pytest.fixture
 def http(server):
-    return HttpBank("http://bank.test", transport=httpx.MockTransport(server))
+    return HttpBank("http://bank.test", TOKEN, transport=httpx.MockTransport(server))
 
 
 @pytest.fixture
@@ -120,6 +121,17 @@ def test_a_full_card_block_over_http(service, server, fake):
     assert done.status is ControlStatus.SUCCESS and done.reference_id == "BLK-100001"
     block = next(r for r in server.requests if r.url.path.endswith("/block"))
     assert block.headers["Idempotency-Key"] == "CS-1/AC-1"
+    assert all(r.headers["Authorization"] == f"Bearer {TOKEN}" for r in server.requests)
+
+
+def test_a_rejected_token_is_an_unavailable_bank_not_an_unknown_caller(http, server):
+    server.override = lambda r: reply(401, {"detail": "control_access_required"})
+    with pytest.raises(BankUnavailable):
+        http.find_customer_by_mobile("7107420369")
+    with pytest.raises(BankUnavailable):
+        http.verify_tpin("CIF100001", PIN)
+    with pytest.raises(BankUnavailable):
+        http.block_card("CIF100001", "1", "CS-1/AC-1")
 
 
 def test_a_lost_answer_is_reconciled_over_http(service, fake):

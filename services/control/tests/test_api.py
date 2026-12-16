@@ -83,6 +83,13 @@ def test_service_refuses_to_start_without_a_demo_pin(monkeypatch):
         create_app()
 
 
+def test_service_refuses_to_start_without_the_bank_token(monkeypatch):
+    monkeypatch.setenv("BANK_API_URL", "http://127.0.0.1:8002")
+    monkeypatch.delenv("BANK_CONTROL_TOKEN", raising=False)
+    with pytest.raises(RuntimeError, match="BANK_CONTROL_TOKEN"):
+        create_app()
+
+
 def test_service_refuses_to_start_without_an_audit_log(monkeypatch):
     monkeypatch.setenv("BANK_DEMO_TPIN", PIN)
     monkeypatch.delenv("AUDIT_DATABASE_URL", raising=False)

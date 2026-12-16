@@ -49,9 +49,12 @@ def audit_from_env() -> AuditSink:
 
 def bank_from_env() -> BankClient:
     url = os.environ.get("BANK_API_URL", "")
-    if url:
-        return HttpBank(url)
-    return demo_bank(os.environ.get("BANK_DEMO_TPIN", ""))
+    if not url:
+        return demo_bank(os.environ.get("BANK_DEMO_TPIN", ""))
+    token = os.environ.get("BANK_CONTROL_TOKEN", "")
+    if not token:
+        raise RuntimeError("Set BANK_CONTROL_TOKEN to the bank service's token when BANK_API_URL is set.")
+    return HttpBank(url, token)
 
 
 def knowledge_from_env() -> KnowledgeBase | None:

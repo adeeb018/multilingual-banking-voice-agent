@@ -91,21 +91,26 @@ The control layer reaches the bank only through `BankClient` in `app/bank.py`.
 (`services/bank`); set `BANK_API_URL` to use it. Without it the service runs
 on `FakeBank` with two customers from the organisers' data.
 
+Lookup, PIN checks and actions are gated by the bank's `BANK_CONTROL_TOKEN`,
+which `HttpBank` sends as a bearer token on every request. Set the same value
+for both services; the control layer will not start with `BANK_API_URL` and no
+token. A rejected token is treated as the bank being unavailable.
+
 | Need | Endpoint | Reply | Status |
 | --- | --- | --- | --- |
 | Accounts, cards, FDs, loans | `GET /customers/{id}/accounts`, `/cards`, `/fds`, `/loans` | JSON arrays | In the bank API |
 | Latest transactions for one account | `GET /customers/{id}/accounts/{account_no}/transactions?count=5` | JSON array, newest first | In the bank API |
-| Find a customer by registered mobile | `GET /customers?mobile_no=...` | `{"customer_id": "CIF100001"}`, or 404 `{"detail": "customer_not_found"}` | Needed |
-| Check a T-PIN | `POST /customers/{id}/tpin/verify` with `{"tpin": "1234"}` | `{"verified": true}` or `false`, nothing else | Needed |
-| Block a card | `POST /customers/{id}/cards/{card_id}/block` with an `Idempotency-Key` header | `{"reference_id": "BLK-102938"}` | Needed |
-| Turn ECOM, POS or ATM on or off | `POST /customers/{id}/cards/{card_id}/controls` with `{"channel": "ECOM", "enabled": false}` and an `Idempotency-Key` header | `{"reference_id": "CTL-..."}` | Needed |
-| Was this action applied? | `GET /actions/{idempotency_key}`, key URL-encoded | `{"reference_id": "..."}`, or 404 `{"detail": "action_not_found"}` | Needed |
+| Find a customer by registered mobile | `GET /customers?mobile_no=...` | `{"customer_id": "CIF100001"}`, or 404 `{"detail": "customer_not_found"}` | In the bank API (#11) |
+| Check a T-PIN | `POST /customers/{id}/tpin/verify` with `{"tpin": "1234"}` | `{"verified": true}` or `false`, nothing else | In the bank API (#11) |
+| Block a card | `POST /customers/{id}/cards/{card_id}/block` with an `Idempotency-Key` header | `{"reference_id": "BLK-102938"}` | In the bank API (#11) |
+| Turn ECOM, POS or ATM on or off | `POST /customers/{id}/cards/{card_id}/controls` with `{"channel": "ECOM", "enabled": false}` and an `Idempotency-Key` header | `{"reference_id": "CTL-..."}` | In the bank API (#11) |
+| Was this action applied? | `GET /actions/{idempotency_key}`, key URL-encoded | `{"reference_id": "..."}`, or 404 `{"detail": "action_not_found"}` | In the bank API (#11) |
 
 The two action endpoints must be idempotent: the same key applies the change
 at most once and returns the same reference every time. The key is the call
 session ID and the action ID, such as `CS-8841/AC-1`. They change the `status`
-and control columns of the `cards` table, and the bank will need to record
-applied keys so it can answer the status check.
+and control columns of the `cards` table, and the bank records applied keys in
+`bank_actions` so it can answer the status check.
 
 How the client reads answers:
 
@@ -160,7 +165,8 @@ pytest
 
 To use the simulated bank instead of the in-memory demo customers, start the
 bank API (port 8002, see `services/bank/README.md`) and add
-`BANK_API_URL=http://127.0.0.1:8002`. The conversation service uses port 8000.
+`BANK_API_URL=http://127.0.0.1:8002` and the bank's `BANK_CONTROL_TOKEN`. The
+conversation service uses port 8000.
 
 `AUDIT_DATABASE_URL=memory` keeps records in memory for a local run without
 Postgres. The service will not start if it is unset. To run the Postgres test,

@@ -46,8 +46,18 @@ def _date(value: Any) -> date | None:
 
 
 class HttpBank:
-    def __init__(self, base_url: str, timeout: float = 5.0, transport: httpx.BaseTransport | None = None) -> None:
-        self._http = httpx.Client(base_url=base_url.rstrip("/"), timeout=timeout, transport=transport)
+    def __init__(
+        self,
+        base_url: str,
+        token: str = "",
+        timeout: float = 5.0,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        """`token` is the bank's `BANK_CONTROL_TOKEN`, which gates lookup, PIN checks and actions."""
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        self._http = httpx.Client(
+            base_url=base_url.rstrip("/"), timeout=timeout, transport=transport, headers=headers,
+        )
 
     def close(self) -> None:
         self._http.close()
