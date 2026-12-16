@@ -2,7 +2,7 @@
 
     python -m db.seed --xlsx "path/to/Inbound_Voice_Agent_Dummy_Data.xlsx"
 
-Re-running replaces all bank data. The audit log is left untouched.
+Re-running replaces all bank data and action results. The audit log is left untouched.
 """
 
 import argparse
@@ -17,7 +17,7 @@ from typing import Any
 from .tpin import hash_tpin
 
 SCHEMA = Path(__file__).with_name("schema.sql")
-BANK_TABLES = ("transactions", "cards", "loans", "fixed_deposits", "accounts", "customers", "account_types")
+BANK_TABLES = ("bank_actions", "transactions", "cards", "loans", "fixed_deposits", "accounts", "customers", "account_types")
 
 CUSTOMER_SHEET = "Customer_Master"
 MAPPING_SHEET = "Acct Debit card Mapping"

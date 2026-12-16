@@ -1,18 +1,21 @@
-"""Read-only HTTP API for the simulated bank."""
+"""Internal HTTP API for the simulated bank."""
 
-import os
-from collections.abc import Iterator
 from datetime import date
 from decimal import Decimal
 from typing import Annotated, TypeAlias
 
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from psycopg.rows import DictRow, dict_row
 from pydantic import BaseModel
 
+from .database import BankConnection
+from .operations import router as operations_router
+
 app = FastAPI(title="Simulated Bank API")
+app.include_router(operations_router)
 SIMULATED_HEADER = "X-Simulated-Bank"
 
 
@@ -69,6 +72,9 @@ async def label_simulated_response(request: Request, call_next):
 
 @app.exception_handler(psycopg.OperationalError)
 def database_unavailable(request: Request, error: psycopg.OperationalError):
+    if request.method == "POST" and request.url.path.endswith(("/block", "/controls")):
+        # A lost database connection during COMMIT may leave an applied action.
+        return JSONResponse(status_code=500, content={"detail": "action_outcome_unknown"})
     return JSONResponse(status_code=503, content={"detail": "bank_unavailable"})
 
 
@@ -76,21 +82,16 @@ def database_unavailable(request: Request, error: psycopg.OperationalError):
 def internal_error(request: Request, error: Exception):
     return JSONResponse(
         status_code=500,
-        content={"detail": "bank_read_failed"},
+        content={"detail": "bank_operation_failed" if request.method == "POST" else "bank_read_failed"},
         headers={SIMULATED_HEADER: "true"},
     )
 
 
-def connect_bank() -> Iterator[psycopg.Connection[DictRow]]:
-    database_url = os.environ.get("BANK_DATABASE_URL")
-    if not database_url:
-        raise HTTPException(status_code=503, detail="bank_unavailable")
-    with psycopg.connect(database_url, row_factory=dict_row, connect_timeout=5) as conn:
-        conn.read_only = True
-        yield conn
-
-
-BankConnection: TypeAlias = Annotated[psycopg.Connection[DictRow], Depends(connect_bank)]
+@app.exception_handler(RequestValidationError)
+async def hide_invalid_pin(request: Request, error: RequestValidationError):
+    if request.url.path.rstrip("/").endswith("/tpin/verify"):
+        return JSONResponse(status_code=422, content={"detail": "invalid_tpin_request"})
+    return await request_validation_exception_handler(request, error)
 
 
 def require_customer(customer_id: str, conn: BankConnection) -> str:

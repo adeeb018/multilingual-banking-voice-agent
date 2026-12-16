@@ -7,11 +7,13 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from db.seed import load
+from db.tpin import hash_tpin
 from test_seed import parsed
 
 CUSTOMER = "CIF100001"
 OTHER_CUSTOMER = "CIF100002"
 ACCOUNT = "10020030001"
+DEMO_PIN = "4821"
 
 
 @pytest.fixture
@@ -37,7 +39,9 @@ def seeded_database(monkeypatch):
     import psycopg
 
     data = parsed()
-    data.customers.append((OTHER_CUSTOMER, "Synthetic Customer", "7000000002", data.customers[0][3]))
+    customer_id, name, mobile_no, _ = data.customers[0]
+    data.customers[0] = (customer_id, name, mobile_no, hash_tpin(DEMO_PIN))
+    data.customers.append((OTHER_CUSTOMER, "Synthetic Customer", "7000000002", hash_tpin("0000")))
     data.transactions.extend(
         (ACCOUNT, date(2026, 12, 14), description, "debit", Decimal("1.25"))
         for description in ("first", "second")
