@@ -6,7 +6,7 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
-from .enums import Decision, EventType, ResponseType
+from .enums import Decision, DtmfPurpose, EventType, ResponseType
 
 NonEmptyString = Annotated[str, Field(min_length=1)]
 
@@ -64,3 +64,18 @@ class AgentResponseEvent(EventEnvelope):
     response_language: NonEmptyString
     decision: Decision
     response_type: ResponseType
+
+
+class DtmfEvent(EventEnvelope):
+    """Keypad digits captured by Section A, for Section C to check.
+
+    The one event whose payload is a secret. ``digits`` is kept out of
+    ``repr`` so that printing the model cannot leak a T-PIN, it goes only to
+    Section C, and it is never copied into an audit record or a transcript.
+    """
+
+    event: Literal[EventType.DTMF]
+    turn_id: NonEmptyString
+    purpose: DtmfPurpose
+    digits: Annotated[str, Field(pattern=r"^[0-9*#]{1,32}$", repr=False)]
+    complete: bool
