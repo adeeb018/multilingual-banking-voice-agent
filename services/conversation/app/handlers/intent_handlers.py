@@ -18,6 +18,7 @@ from contracts import (
 from app.nlu.schemas import ConfirmationSignal, Intent, NLUResult
 from app.response import ResponseKey, SupportedLanguage, response_service
 from app.router.intent_router import RouteDecision, RouteTarget
+from app.sanitization import contains_explicit_credential, extract_card_suffix
 from app.state.conversation_state import ConversationState, PendingWorkflowSwitch
 
 _DECISION_BY_RESPONSE_TYPE: dict[ResponseType, Decision] = {
@@ -159,6 +160,24 @@ def _continue_workflow(
                 ResponseType.CONFIRMATION_CLARIFICATION,
             )
 
+        if (
+            state.current_step == "selecting_card"
+            and contains_explicit_credential(event.transcript)
+            and extract_card_suffix(event.transcript) is None
+        ):
+            return _response(
+                event,
+                result,
+                state,
+                ResponseKey.SECURITY_WARNING,
+                ResponseType.MISSING_INFORMATION,
+            )
+
+        if not _has_entity(state, "card_last4"):
+            extracted_suffix = extract_card_suffix(event.transcript)
+            if extracted_suffix is not None:
+                state.entities["card_last4"] = extracted_suffix
+
         if not _has_entity(state, "card_type"):
             state.current_step = "selecting_card"
             return _response(
@@ -282,6 +301,7 @@ def _clear_local_workflow(state: ConversationState) -> None:
     state.entities = {}
     state.pending_action = None
     state.pending_switch = None
+    state.card_suffix_turn_ids = []
 
 
 def _response(
@@ -350,6 +370,7 @@ def _handle_workflow_switch_confirmation(
             state.pending_switch = None
             state.entities = {}
             state.pending_action = None
+            state.card_suffix_turn_ids = []
             target_decision = decision.model_copy(
                 update={
                     "target": _target_route_for_intent(pending_switch.target_intent),
@@ -458,6 +479,7 @@ def _complete_workflow(state: ConversationState) -> None:
     state.current_step = "completed"
     state.entities = {}
     state.pending_switch = None
+    state.card_suffix_turn_ids = []
 
 
 

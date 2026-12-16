@@ -39,10 +39,10 @@ Classification rules:
    - UNKNOWN means no confident interpretation is available.
    - Do not use the active workflow to reinterpret the switch reply.
 5. When BLOCK_CARD is active and current_step is selecting_card:
-   - A customer reply consisting only of exactly four digits is the card's last four digits.
-   - Interpret it as a contextual BLOCK_CARD continuation and extract card_last4.
-   - Do not infer a card suffix from unrelated numeric input outside this context.
-   - Do not return UNKNOWN merely because the reply contains no words.
+   - Extract card_last4 only when the transcript explicitly identifies it as a
+     card suffix (e.g., "ending in 4821", "4821 wala card", "अंतिम चार अंक 4821",
+     "അവസാന നാല് അക്കം 4821").
+   - Do not infer a card suffix from redacted placeholders or unrelated numbers.
 6. Use conversation history to interpret short replies and ongoing workflows.
 7. Never infer missing entities or invent information.
 8. A confirmation signal is not authorization to execute an operation.

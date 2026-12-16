@@ -145,3 +145,46 @@ def test_pending_switch_is_preserved_and_isolated_between_sessions() -> None:
     assert stored_first.pending_switch.previous_entities == {"card_type": "DEBIT"}
     assert stored_second is not None
     assert stored_second.pending_switch is None
+
+
+def test_state_manager_uses_unified_sanitization_for_amounts_credentials_and_card_suffixes() -> None:
+    manager = StateManager()
+    state = manager.create_state("call-sanitization")
+    assert state is not None
+
+    # Turn 1: financial amount preserved, credential & account number redacted.
+    state.current_intent = "OTHER_BANKING_ACTION"
+    assert manager.record_exchange(
+        state,
+        turn_id="t1",
+        customer_transcript="Transfer ₹25,000 from account 123456789012, my PIN is 4321",
+        agent_response="That service isn't available right now.",
+        language="en",
+    )
+
+    # Turn 2: explicit card suffix during BLOCK_CARD is preserved, ambiguous bare 4 digits are not.
+    state.current_intent = "BLOCK_CARD"
+    state.current_step = "selecting_card"
+    assert manager.record_exchange(
+        state,
+        turn_id="t2",
+        customer_transcript="4821",
+        agent_response="Please clarify.",
+        language="en",
+    )
+    assert manager.record_exchange(
+        state,
+        turn_id="t3",
+        customer_transcript="4821 wala debit card",
+        agent_response="Got it.",
+        language="en",
+    )
+
+    saved = manager.get_state("call-sanitization")
+    assert saved is not None
+    assert "₹25,000" in saved.conversation_history[0]["customer_transcript"]
+    assert "123456789012" not in saved.conversation_history[0]["customer_transcript"]
+    assert "4321" not in saved.conversation_history[0]["customer_transcript"]
+    assert saved.conversation_history[1]["customer_transcript"] == "[REDACTED]"
+    assert saved.conversation_history[2]["customer_transcript"] == "4821 wala debit card"
+    assert saved.card_suffix_turn_ids == ["t3"]

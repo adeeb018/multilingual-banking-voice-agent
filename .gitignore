@@ -39,14 +39,12 @@ dist/
 # Jupyter-generated checkpoint directories
 .ipynb_checkpoints/
 
-## Section B test scripting documents
-services/conversation/scripts
-
 # Knowledge base source documents
 docs/knowledge_base/*
 # Keep the directory in Git
 !docs/knowledge_base/.gitkeep
 # Generated knowledge base outputs
 services/conversation/data/kb_processed
+
 # Knowledge base inputs and outputs, shared outside Git
 services/conversation/data/

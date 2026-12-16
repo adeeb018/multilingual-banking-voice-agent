@@ -331,3 +331,121 @@ def test_completed_kb_request_is_not_retained_as_active_workflow(monkeypatch: py
     assert second.response_type == "kb_query"
     assert state.current_intent is None
     assert state.pending_switch is None
+
+
+@pytest.mark.parametrize(
+    ("transcript", "language"),
+    [
+        ("The one ending in 4821", "en"),
+        ("4821 wala debit card", "hinglish"),
+        ("अंतिम चार अंक 4821 वाला कार्ड", "hi"),
+        ("അവസാന നാല് അക്കം 4821 കാർഡ്", "ml"),
+    ],
+)
+def test_block_card_deterministically_extracts_multilingual_card_suffix(
+    monkeypatch: pytest.MonkeyPatch,
+    transcript: str,
+    language: str,
+) -> None:
+    install_results(
+        monkeypatch,
+        [
+            make_result(Intent.BLOCK_CARD, entities=NLUEntities(card_type="DEBIT"), language=language),
+            # Even if NLU omits card_last4, deterministic extraction populates it.
+            make_result(Intent.BLOCK_CARD, entities=NLUEntities(), language=language),
+        ],
+    )
+    state = ConversationState(call_session_id="call-routing")
+
+    asyncio.run(process_turn(make_event("Block my debit card"), state))
+    asyncio.run(process_turn(make_event(transcript, "turn-2"), state))
+
+    assert state.entities["card_last4"] == "4821"
+
+
+def test_ambiguous_four_digits_during_card_selection_clarifies_without_calling_provider() -> None:
+    class FailingProvider:
+        async def generate_json(self, nlu_input: object) -> str:
+            raise AssertionError("Provider must not receive ambiguous bare 4-digit input")
+
+    from app.nlu.service import NLUService
+
+    state = ConversationState(
+        call_session_id="call-ambig",
+        current_intent="BLOCK_CARD",
+        current_step="selecting_card",
+        entities={"card_type": "DEBIT"},
+    )
+    real_nlu = NLUService(provider_client=FailingProvider())
+    result = asyncio.run(real_nlu.analyze("4821", "en", state))
+
+    assert result.intent == Intent.UNKNOWN
+    assert result.entities.card_last4 is None
+
+    from app.handlers.intent_handlers import handle_route
+    from app.router.intent_router import route_intent
+
+    decision = route_intent(result, state)
+    response = handle_route(decision, make_event("4821"), result, state)
+    assert response.response_type == "missing_information"
+    assert "card_last4" not in state.entities
+
+
+def test_pin_entered_during_card_selection_returns_security_warning_and_redacts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.nlu.service import NLUService
+
+    captured: list[str] = []
+
+    class SpyProvider:
+        async def generate_json(self, nlu_input: object) -> str:
+            captured.append(nlu_input.transcript)
+            return make_result(Intent.UNKNOWN).model_dump_json()
+
+    spy = NLUService(provider_client=SpyProvider())
+    monkeypatch.setattr(nlu_service, "_provider_client", spy._provider_client)
+
+    state = ConversationState(
+        call_session_id="call-pin-selecting",
+        current_intent="BLOCK_CARD",
+        current_step="selecting_card",
+        entities={"card_type": "DEBIT"},
+    )
+
+    response = asyncio.run(process_turn(make_event("My PIN is 4321"), state))
+
+    assert captured == ["My [REDACTED]"]
+    assert "4321" not in captured[0]
+    assert response.response_type == "missing_information"
+    assert "never share your PIN" in response.spoken_response
+    assert "card_last4" not in state.entities
+
+
+def test_money_transfer_remains_unsupported_other_banking_action(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.nlu.service import NLUService
+
+    captured: list[str] = []
+
+    class SpyProvider:
+        async def generate_json(self, nlu_input: object) -> str:
+            captured.append(nlu_input.transcript)
+            return make_result(
+                Intent.OTHER_BANKING_ACTION,
+                entities=NLUEntities(amount=2000.0, currency="INR"),
+            ).model_dump_json()
+
+    spy = NLUService(provider_client=SpyProvider())
+    monkeypatch.setattr(nlu_service, "_provider_client", spy._provider_client)
+
+    state = ConversationState(call_session_id="call-transfer")
+    response = asyncio.run(process_turn(make_event("Transfer 2000 INR to my friend"), state))
+
+    assert "2000" in captured[0]
+    assert response.decision == "other_banking_action"
+    assert response.response_type == "other_banking_action"
+    assert "isn't available" in response.spoken_response
+    assert state.current_intent is None
+    assert state.pending_action is None

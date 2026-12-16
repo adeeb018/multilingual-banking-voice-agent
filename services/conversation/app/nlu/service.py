@@ -1,41 +1,32 @@
-"""Build safe NLU context, call Gemini, and validate its structured result."""
+"""Build safe NLU context, call Gemini/OpenRouter, and validate structured results."""
 
 import json
-import re
 
 from pydantic import ValidationError
 
 from app.nlu.errors import NLUInvalidOutputError
 from app.nlu.provider import NLUProvider
 from app.nlu.provider_factory import create_nlu_provider
-from app.nlu.schemas import Intent, NLUInput, NLUResult, NLUWorkflowContext
+from app.nlu.schemas import (
+    ConfirmationSignal,
+    Intent,
+    NLUEntities,
+    NLUInput,
+    NLUResult,
+    NLUWorkflowContext,
+    Sentiment,
+)
+from app.sanitization import is_ambiguous_four_digit_input, sanitize_text
 from app.state.conversation_state import ConversationState
 
-_CREDENTIAL_PATTERN = re.compile(
-    r"\b(?:pin|otp|cvv|cvc|security code|one[- ]time (?:password|code)|"
-    r"card number|full card number)\b"
-    r"\s*(?:(?:code|number|password)\b\s*)?"
-    r"(?:is|:|=|of)?\s*(?:\d[\d -]{0,18}\d|\d{1,8})",
-    flags=re.IGNORECASE,
+_INACTIVE_STEPS = frozenset(
+    {
+        "awaiting_transcript",
+        "awaiting_intent_routing",
+        "completed",
+        "cancelled",
+    }
 )
-_CREDENTIAL_AFTER_VALUE_PATTERN = re.compile(
-    r"\b(?:\d[\d -]{0,18}\d|\d{1,8})\s*(?:is|as)?\s*"
-    r"(?:my\s+)?(?:pin|otp|cvv|cvc)\b",
-    flags=re.IGNORECASE,
-)
-_CARD_SUFFIX_PATTERN = re.compile(
-    r"\b(?:ending\s+(?:in|with)|last\s+(?:four|4)\s+(?:digits?\s*)?(?:are|is)?)\s*"
-    r"(\d{4})(?![\d -]*\d)",
-    flags=re.IGNORECASE,
-)
-_NUMERIC_SEQUENCE_PATTERN = re.compile(r"(?<!\d)(?:\d[ -]?){2,18}\d(?!\d)")
-_LABELED_SECRET_PATTERN = re.compile(
-    r"\b(?:api[\s_-]?key|access token|bearer token|secret)\b"
-    r"\s*(?:is|:|=)?\s*[A-Za-z0-9_./+=-]{12,}",
-    flags=re.IGNORECASE,
-)
-_GOOGLE_API_KEY_PATTERN = re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b")
-_REDACTED = "[REDACTED]"
 
 
 def _sanitize_for_model(
@@ -43,38 +34,31 @@ def _sanitize_for_model(
     *,
     current_intent: str | Intent | None = None,
     current_step: str | None = None,
+    allow_explicit_card_suffix: bool | None = None,
 ) -> str:
-    """Redact sensitive text, preserving a standalone card suffix only in card selection context."""
-    intent_value = (
-        current_intent.value
-        if isinstance(current_intent, Intent)
-        else current_intent
+    """Redact credentials, secrets, and ambiguous numbers using the unified policy.
+
+    Bare four-digit numbers are always redacted (even during card selection)
+    because they are ambiguous with PINs. Only explicit multilingual card-suffix
+    phrases are preserved when card-suffix context applies.
+    """
+    if allow_explicit_card_suffix is None:
+        intent_value = (
+            current_intent.value
+            if isinstance(current_intent, Intent)
+            else current_intent
+        )
+        allow_explicit_card_suffix = (
+            (intent_value == Intent.BLOCK_CARD.value and current_step != "awaiting_confirmation")
+            or intent_value is None
+            or current_step in _INACTIVE_STEPS
+        )
+
+    return sanitize_text(
+        text,
+        allow_explicit_card_suffix=allow_explicit_card_suffix,
+        preserve_amounts=True,
     )
-    standalone_card_suffix = re.fullmatch(r"\s*\d{4}\s*", text)
-    if (
-        standalone_card_suffix
-        and intent_value == Intent.BLOCK_CARD.value
-        and current_step == "selecting_card"
-    ):
-        return text.strip()
-
-    text = _CREDENTIAL_PATTERN.sub(_REDACTED, text)
-    text = _CREDENTIAL_AFTER_VALUE_PATTERN.sub(_REDACTED, text)
-    text = _LABELED_SECRET_PATTERN.sub(_REDACTED, text)
-    text = _GOOGLE_API_KEY_PATTERN.sub(_REDACTED, text)
-
-    suffixes: list[str] = []
-
-    def protect_card_suffix(match: re.Match[str]) -> str:
-        suffixes.append(match.group(1))
-        token = f"CARDSUFFIXTOKEN{chr(65 + len(suffixes) - 1)}"
-        return match.group(0).replace(match.group(1), token)
-
-    text = _CARD_SUFFIX_PATTERN.sub(protect_card_suffix, text)
-    text = _NUMERIC_SEQUENCE_PATTERN.sub(_REDACTED, text)
-    for index, suffix in enumerate(suffixes):
-        text = text.replace(f"CARDSUFFIXTOKEN{chr(65 + index)}", suffix)
-    return text
 
 
 class NLUService:
@@ -92,6 +76,16 @@ class NLUService:
         state: ConversationState,
     ) -> NLUResult:
         """Classify one turn using sanitized transcript and relevant context."""
+        if is_ambiguous_four_digit_input(transcript):
+            return NLUResult(
+                intent=Intent.UNKNOWN,
+                entities=NLUEntities(),
+                language=detected_language or state.current_language or "en",
+                sentiment=Sentiment.NEUTRAL,
+                confidence=0.0,
+                confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
+            )
+
         nlu_input = NLUInput(
             transcript=_sanitize_for_model(
                 transcript,
@@ -102,7 +96,7 @@ class NLUService:
             conversation_history=self._safe_history(
                 state.conversation_history,
                 current_intent=state.current_intent,
-                current_step=state.current_step,
+                card_suffix_turn_ids=state.card_suffix_turn_ids,
             ),
             workflow_context=NLUWorkflowContext(
                 current_step=state.current_step,
@@ -142,26 +136,31 @@ class NLUService:
         *,
         current_intent: str | Intent | None = None,
         current_step: str | None = None,
+        card_suffix_turn_ids: list[str] | None = None,
     ) -> list[dict[str, str]]:
-        """Pass at most six exchanges, with credentials removed from text."""
+        """Pass at most six exchanges, applying per-turn card-suffix policy."""
+        del current_step  # Do not apply the active step indiscriminately to past turns.
+        intent_value = (
+            current_intent.value
+            if isinstance(current_intent, Intent)
+            else current_intent
+        )
+        allowed_turns = set(card_suffix_turn_ids or ())
         safe_history: list[dict[str, str]] = []
         for exchange in history[-6:]:
+            turn_id = exchange.get("turn_id")
+            allow_suffix = (
+                intent_value == Intent.BLOCK_CARD.value
+                and isinstance(turn_id, str)
+                and turn_id in allowed_turns
+            )
             safe_history.append(
                 {
                     key: value
                     if key in {"turn_id", "language"}
                     else _sanitize_for_model(
                         value,
-                        current_intent=(
-                            current_intent
-                            if key == "customer_transcript"
-                            else None
-                        ),
-                        current_step=(
-                            current_step
-                            if key == "customer_transcript"
-                            else None
-                        ),
+                        allow_explicit_card_suffix=allow_suffix,
                     )
                     for key, value in exchange.items()
                 }

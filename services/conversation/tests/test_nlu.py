@@ -343,13 +343,38 @@ def test_pending_switch_context_is_passed_to_nlu() -> None:
     assert fake.last_input.workflow_context.current_intent == "BLOCK_CARD"
 
 
-@pytest.mark.parametrize("suffix", ["1234", "4821", " 1234 "])
-def test_standalone_card_suffix_is_preserved_while_selecting_card(suffix: str) -> None:
+@pytest.mark.parametrize("ambiguous_digits", ["1234", "4821", " 1234 "])
+def test_ambiguous_bare_four_digits_are_redacted_even_while_selecting_card(
+    ambiguous_digits: str,
+) -> None:
     assert _sanitize_for_model(
-        suffix,
+        ambiguous_digits,
         current_intent="BLOCK_CARD",
         current_step="selecting_card",
-    ) == suffix.strip()
+    ) == "[REDACTED]"
+
+
+@pytest.mark.parametrize(
+    ("phrase", "expected_suffix"),
+    [
+        ("The one ending in 4821", "4821"),
+        ("last four digits are 1234", "1234"),
+        ("4821 wala debit card", "4821"),
+        ("Aakhri 4 digit 4821 hai", "4821"),
+        ("अंतिम चार अंक 4821 वाला कार्ड", "4821"),
+        ("അവസാന നാല് അക്കം 4821 കാർഡ്", "4821"),
+    ],
+)
+def test_explicit_multilingual_card_suffix_is_preserved_while_selecting_card(
+    phrase: str,
+    expected_suffix: str,
+) -> None:
+    sanitized = _sanitize_for_model(
+        phrase,
+        current_intent="BLOCK_CARD",
+        current_step="selecting_card",
+    )
+    assert expected_suffix in sanitized
 
 
 @pytest.mark.parametrize(
@@ -396,7 +421,7 @@ def test_full_card_pin_and_otp_values_remain_redacted() -> None:
     )
 
 
-def test_standalone_card_suffix_is_sent_to_nlu_in_card_selection_context() -> None:
+def test_ambiguous_four_digit_input_is_not_forwarded_to_nlu_in_card_selection() -> None:
     fake = FakeGemini(
         json.dumps(make_result(Intent.BLOCK_CARD, entities=NLUEntities(card_last4="1234")))
     )
@@ -409,37 +434,111 @@ def test_standalone_card_suffix_is_sent_to_nlu_in_card_selection_context() -> No
 
     result = asyncio.run(service.analyze("  1234  ", "en", state))
 
-    assert result.entities.card_last4 == "1234"
-    assert fake.last_input is not None
-    assert fake.last_input.transcript == "1234"
+    assert result.intent == Intent.UNKNOWN
+    assert result.entities.card_last4 is None
+    assert fake.last_input is None
 
 
-def test_card_suffix_history_is_preserved_only_in_card_selection_context() -> None:
+def test_explicit_card_suffix_history_is_preserved_only_for_block_card_turns() -> None:
     fake = FakeGemini(json.dumps(make_result(Intent.BLOCK_CARD)))
     service = NLUService(fake)
-    history = [{
-        "turn_id": "turn-1",
-        "customer_transcript": "1234",
-        "agent_response": "Which card do you mean?",
-        "language": "en",
-    }]
+    history = [
+        {
+            "turn_id": "turn-other",
+            "customer_transcript": "ending in 9999",
+            "agent_response": "Okay.",
+            "language": "en",
+        },
+        {
+            "turn_id": "turn-card",
+            "customer_transcript": "The one ending in 1234",
+            "agent_response": "Which card do you mean?",
+            "language": "en",
+        },
+    ]
 
     selecting_state = ConversationState(
         call_session_id="call-1",
         current_step="selecting_card",
         current_intent="BLOCK_CARD",
         conversation_history=history,
+        card_suffix_turn_ids=["turn-card"],
     )
     asyncio.run(service.analyze("Continue", "en", selecting_state))
     assert fake.last_input is not None
-    assert fake.last_input.conversation_history[0]["customer_transcript"] == "1234"
+    # Per-turn policy: unrelated past turn stays redacted even while BLOCK_CARD is active.
+    assert fake.last_input.conversation_history[0]["customer_transcript"] == "ending in [REDACTED]"
+    assert fake.last_input.conversation_history[1]["customer_transcript"] == "The one ending in 1234"
 
     other_state = ConversationState(
         call_session_id="call-1",
         current_step="awaiting_intent_routing",
         current_intent="PERSONAL_BANKING_QUERY",
         conversation_history=history,
+        card_suffix_turn_ids=["turn-card"],
     )
     asyncio.run(service.analyze("Continue", "en", other_state))
     assert fake.last_input is not None
-    assert fake.last_input.conversation_history[0]["customer_transcript"] == "[REDACTED]"
+    assert fake.last_input.conversation_history[1]["customer_transcript"] == "The one ending in [REDACTED]"
+
+
+@pytest.mark.parametrize(
+    ("transcript", "expected_fragment"),
+    [
+        ("Send 500 rupees", "500"),
+        ("Transfer 2000 INR", "2000"),
+        ("What about ₹25,000 fixed deposit?", "₹25,000"),
+        ("Mere dost ko 2000 bhejo", "2000"),
+        ("मुझे 25000 रुपये भेजने हैं", "25000"),
+        ("എനിക്ക് 2000 രൂപ അയയ്ക്കണം", "2000"),
+    ],
+)
+def test_legitimate_financial_amounts_reach_nlu(
+    transcript: str,
+    expected_fragment: str,
+) -> None:
+    fake = FakeGemini(json.dumps(make_result(Intent.OTHER_BANKING_ACTION)))
+    service = NLUService(fake)
+
+    asyncio.run(service.analyze(transcript, "en", ConversationState(call_session_id="call-1")))
+
+    assert fake.last_input is not None
+    assert expected_fragment in fake.last_input.transcript
+
+
+@pytest.mark.parametrize(
+    ("transcript", "secret_token"),
+    [
+        ("My password is mySecretPass99", "mySecretPass99"),
+        ("My secret key is sk_proj_abcdefGhIjKlMn", "sk_proj_abcdefGhIjKlMn"),
+        ("OPENROUTER_API_KEY=abcdefGhIjKlMnOp", "abcdefGhIjKlMnOp"),
+        ("My account number is 123456789012", "123456789012"),
+        ("Mera ATM pin 9876 hai", "9876"),
+        ("मेरा पिन 12 है", "12"),
+        ("मेरा ओटीपी 654321 है", "654321"),
+        ("എന്റെ പിൻ 4321 ആണ്", "4321"),
+        ("എന്റെ ഒടിപി 456789 ആണ്", "456789"),
+        ("എന്റെ പാസ്‌വേഡ് secret123 ആണ്", "secret123"),
+    ],
+)
+def test_multilingual_credentials_and_secrets_never_reach_nlu_provider(
+    transcript: str,
+    secret_token: str,
+) -> None:
+    fake = FakeGemini(json.dumps(make_result(Intent.UNKNOWN)))
+    service = NLUService(fake)
+
+    asyncio.run(
+        service.analyze(
+            transcript,
+            "en",
+            ConversationState(
+                call_session_id="call-1",
+                current_intent="BLOCK_CARD",
+                current_step="selecting_card",
+            ),
+        )
+    )
+
+    assert fake.last_input is not None
+    assert secret_token not in fake.last_input.transcript

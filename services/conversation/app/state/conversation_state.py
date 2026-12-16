@@ -34,3 +34,4 @@ class ConversationState(BaseModel):
     pending_action: dict[str, Any] | None = None
     failed_turns: int = Field(default=0, ge=0)
     pending_switch: PendingWorkflowSwitch | None = None
+    card_suffix_turn_ids: list[str] = Field(default_factory=list)

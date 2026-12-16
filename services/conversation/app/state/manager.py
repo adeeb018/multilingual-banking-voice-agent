@@ -1,45 +1,59 @@
 """In-memory state manager for isolated call sessions."""
 
-import re
-
+from app.nlu.schemas import Intent
+from app.sanitization import extract_card_suffix, sanitize_text
 from app.state.conversation_state import ConversationState
 
 MAX_CONVERSATION_EXCHANGES = 6
 
-# History is deliberately privacy-preserving: redact credential-labeled values
-# and any numeric sequence of 3-19 digits, including space/dash separated card
-# numbers. This may also redact ordinary numbers in transcripts.
-_CREDENTIAL_VALUE_PATTERN = re.compile(
-    r"\b(?:pin|otp|cvv|cvc|security code|one[- ]time (?:password|code))\b"
-    r"\s*(?:is|:|=|of)?\s*(?:\d[\d -]{1,14}\d|\d{1,8})",
-    flags=re.IGNORECASE,
-)
-_NUMERIC_SEQUENCE_PATTERN = re.compile(r"(?<!\d)(?:\d[ -]?){2,18}\d(?!\d)")
-_REDACTED = "[REDACTED]"
 
-
-def _redact_history_text(text: str) -> str:
-    """Remove credential values and card-like numeric sequences from text."""
-    text = _CREDENTIAL_VALUE_PATTERN.sub(_REDACTED, text)
-    return _NUMERIC_SEQUENCE_PATTERN.sub(_REDACTED, text)
+def _redact_history_text(
+    text: str,
+    *,
+    allow_explicit_card_suffix: bool = False,
+) -> str:
+    """Apply the unified sanitization policy to persisted conversation history."""
+    return sanitize_text(
+        text,
+        allow_explicit_card_suffix=allow_explicit_card_suffix,
+        preserve_amounts=True,
+    )
 
 
 def _copy_and_sanitize_state(state: ConversationState) -> ConversationState:
     """Copy state before storage and bound/sanitize its retained history."""
     stored_state = state.model_copy(deep=True)
+    recent_exchanges = stored_state.conversation_history[-MAX_CONVERSATION_EXCHANGES:]
+    retained_turn_ids = {
+        exchange["turn_id"]
+        for exchange in recent_exchanges
+        if isinstance(exchange.get("turn_id"), str)
+    }
+    stored_state.card_suffix_turn_ids = [
+        turn_id
+        for turn_id in stored_state.card_suffix_turn_ids
+        if turn_id in retained_turn_ids
+    ]
+    allowed_suffix_turns = set(stored_state.card_suffix_turn_ids)
+
     safe_history: list[dict[str, str]] = []
-    for exchange in stored_state.conversation_history:
+    for exchange in recent_exchanges:
+        turn_id = exchange.get("turn_id")
+        allow_suffix = bool(turn_id and turn_id in allowed_suffix_turns)
         safe_history.append(
             {
                 key: (
                     value
                     if key in {"turn_id", "language"}
-                    else _redact_history_text(value)
+                    else _redact_history_text(
+                        value,
+                        allow_explicit_card_suffix=allow_suffix,
+                    )
                 )
                 for key, value in exchange.items()
             }
         )
-    stored_state.conversation_history = safe_history[-MAX_CONVERSATION_EXCHANGES:]
+    stored_state.conversation_history = safe_history
     return stored_state
 
 
@@ -122,6 +136,13 @@ class StateManager:
         """Append a sanitized exchange and retain only the most recent turns."""
         if not self._owns(state.call_session_id, owner_token):
             return False
+
+        if (
+            state.current_intent == Intent.BLOCK_CARD.value
+            and extract_card_suffix(customer_transcript) is not None
+            and turn_id not in state.card_suffix_turn_ids
+        ):
+            state.card_suffix_turn_ids.append(turn_id)
 
         exchange: dict[str, str] = {
             "turn_id": turn_id,
