@@ -46,16 +46,14 @@ export default function useVoiceDesk() {
   }
   function stopSpeech(interrupt = false, speechOnset) {
     const interruptedText = interrupt && rt.status === 'speaking' ? rt.playback?.text : null
-    const started = speechOnset ?? performance.now()
-    const player = audio.current
-    player?.pause()
-    const stopMs = elapsed(started)
+    audio.current?.pause()
+    const detectionToPauseMs = speechOnset == null ? null : elapsed(speechOnset)
     if (interruptedText) {
       rt.barge = {
         barge_in: true,
         interrupted_text: interruptedText,
         trigger: speechOnset == null ? 'manual' : 'speech',
-        barge_in_stop_ms: stopMs,
+        detection_to_pause_ms: detectionToPauseMs,
       }
       setBarge(rt.barge)
       log('BARGE_IN', rt.barge)

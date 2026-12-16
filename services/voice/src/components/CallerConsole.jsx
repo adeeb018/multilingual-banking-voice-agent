@@ -35,7 +35,7 @@ export default function CallerConsole({ desk }) {
               onChange={(event) => desk.setAuto(event.target.checked)} /> Auto-VAD</label>}
         </div>
         {desk.barge && <div className="barge barge-active">
-          <Zap size={14} /><span>Barge-in · {desk.barge.trigger} · {desk.barge.barge_in_stop_ms} ms</span><p>{desk.barge.interrupted_text}</p>
+          <Zap size={14} /><span>Barge-in · {desk.barge.trigger}{desk.barge.detection_to_pause_ms != null && ` · detection to pause call ${desk.barge.detection_to_pause_ms} ms`}</span><p>{desk.barge.interrupted_text}</p>
         </div>}
         {desk.bank.after_pin && <PinKeypad desk={desk} />}
         {!desk.conversationEnabled && <div className="section-line">

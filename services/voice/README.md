@@ -25,7 +25,7 @@ Run `npm test` for the state machine checks, `npm run build` to create `dist/`, 
 | Block debit card | Choose **Block card**, use the keypad if prompted, and look for `ACT-9081` in the confirmation card. **Yes · 78%** gives a clarify turn. **Yes** or **Haan** within 60 seconds blocks the card and opens the Fraud & Disputes screen-pop. |
 | Change a channel | In a fresh call choose **Disable ATM** or **Disable ECOM**, verify on the keypad, then use **Yes** and **Approve**. **Deny** or expiry leaves the channel on. |
 | Low confidence | Choose **Unclear · 58%** to trigger `CLARIFY`. |
-| Barge-in | During playback click **Push to talk**. In live mode, speaking over playback also interrupts it once the mic has been opened during the call. For a spoken interruption, the console logs timing from the first qualifying microphone sample to the playback pause call. Use a headset and check the speech-triggered reading against 250 ms. The next transcript also carries the barge-in flag. A headset can reduce playback leakage into the mic. |
+| Barge-in | During playback click **Push to talk**. In live mode, speaking over playback also interrupts it once the mic has been opened during the call. For a spoken interruption, the console reports the time from the first analyser frame over the threshold to the browser pause call. The metric covers the detection window and pause request. The next transcript also carries the barge-in flag. A headset can reduce playback leakage into the mic. |
 
 **Push to talk** starts capture. Click again to stop, or wait for about 950 ms of silence after speech. Enable Auto-VAD to start subsequent captures on speech while the mic is open. End the call to release the mic. Starting another call resets the bank fixtures and telemetry.
 
@@ -40,6 +40,10 @@ The browser sends speech requests to the local Vite server. The server forwards 
 The local proxy forwards recordings to [Sarvam STT](https://docs.sarvam.ai/api/api-guides-tutorials/speech-to-text/how-to/keyterms) as 16 kHz mono PCM WAV multipart uploads. Browser recordings are converted to WAV locally before upload. The request is sent with `saaras:v4`, `codemix`, and banking keyterms. It uses Sarvam's language detection probability as the requested demo `stt_confidence` proxy. Missing confidence triggers clarification, as do scores below 0.70. Card block and channel change voice confirmations require 0.85 or higher. [Sarvam TTS](https://docs.sarvam.ai/api-reference/text-to-speech/convert) uses `bulbul:v4-flash`, `simran_en_customer`, pace 1.05, and the detected language.
 
 Before live playback, the app normalizes rupee amounts and percentages for English and Hindi/Hinglish speech while preserving the displayed reply. Live calls depend on the voice server having a valid Sarvam key and credits, microphone access, and browser audio playback permission. Use Chrome, Edge, or Firefox with WebM recording support. Use only simulated caller information. Speech is sent to Sarvam before transcript redaction. TTFA measures from utterance submission to audio start. Turn latency finalizes when playback ends, is interrupted, or exits without audio. TTFA is blank when playback never starts.
+
+## Measure end-to-end barge-in
+
+Use a second device to record both the caller and the speaker while interrupting the agent mid-reply. In the recording, measure from the first audible caller speech to the last audible agent audio. Repeat several times and compare the measured intervals against the 250 ms target. This includes the microphone and speaker paths that the browser diagnostic omits.
 
 ## Section B WebSocket test
 
