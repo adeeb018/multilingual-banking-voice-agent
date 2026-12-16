@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     openrouter_api_key: SecretStr | None = None
     openrouter_model: str = "openrouter/free"
     openrouter_timeout_seconds: float = Field(default=20.0, gt=0)
+    control_api_url: str | None = None
+    control_timeout_seconds: float = Field(default=10.0, gt=0)
 
 
 settings = Settings()
