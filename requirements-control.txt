@@ -1,0 +1,2 @@
+-r services/control/requirements.txt
+-e ./packages/contracts
