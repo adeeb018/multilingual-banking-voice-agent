@@ -320,4 +320,6 @@ Every answer also has `effective_date` and `source_id`.
   is `failed` with `no_rate`. Missing or malformed arguments are `refused`
   with `invalid_arguments`, and a spoken question to ask the caller.
 - If the index can't be read, or was built with a different model, both
-  operations fail with `knowledge_unavailable`.
+  operations fail with `knowledge_unavailable`. So does a search while the
+  embedding model is still loading after startup, rather than holding up
+  every other request until it finishes.
