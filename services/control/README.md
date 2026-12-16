@@ -144,10 +144,13 @@ No PIN digit, full account, card or mobile number, or customer ID is recorded.
 Parameters are cut to 64 characters, and any run of five or more digits keeps
 only its last four.
 
-If the log cannot be written, the request does not happen: verification,
-reads and actions fail with `audit_unavailable` (HTTP 503 on the session
-endpoints) and the session is left as it was. Refusing and cancelling still
-go ahead, because they are the safe outcome. Once the bank has been called,
+If the log cannot be written, nothing reaches the caller unrecorded:
+verification, reads and actions fail with `audit_unavailable` (HTTP 503 on the
+session endpoints) and the session is left as it was. For verification and
+reads the bank has already been asked, because the record describes the
+result; that result is discarded, and a PIN attempt is not counted. An action
+is never sent to the bank, because its `confirmed` record is written first.
+Refusing and cancelling still go ahead, because they are the safe outcome. Once the bank has been called,
 its result is reported to the caller even if the outcome record fails, because
 the `confirmed` record already marks the attempt.
 
