@@ -39,5 +39,8 @@ dist/
 # Jupyter-generated checkpoint directories
 .ipynb_checkpoints/
 
+## Organisers' dummy data, mounted into the Docker seed step
+services/bank/data/
+
 ## Section B test scripting documents
 services/conversation/scripts

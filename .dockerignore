@@ -1,0 +1,19 @@
+.git
+**/__pycache__
+**/.pytest_cache
+**/.venv
+**/node_modules
+**/*.egg-info
+
+# Secrets reach containers through the environment, never the image.
+**/.env
+**/.env.*
+!**/.env.example
+
+# Organisers' data and source documents are mounted at run time, not baked in.
+services/bank/data
+services/conversation/data
+*.xlsx
+
+services/voice
+qa
