@@ -4,6 +4,7 @@ These handlers only update Section B's local conversation context. They do not
 call Section C, authorize, prepare, or execute banking operations.
 """
 
+from typing import Any
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -87,8 +88,17 @@ def handle_route(
     if decision.target == RouteTarget.SWITCH_WORKFLOW_CONFIRMATION:
         previous_intent = decision.workflow_intent
         if previous_intent is not None:
+            target_entities = {
+                key: value
+                for key, value in result.entities.model_dump(
+                    mode="json",
+                    exclude_none=True,
+                ).items()
+                if value != "UNKNOWN"
+            }
             state.pending_switch = PendingWorkflowSwitch(
                 target_intent=result.intent,
+                target_entities=target_entities,
                 previous_intent=previous_intent,
                 previous_step=state.current_step,
                 previous_entities=dict(state.entities),
@@ -135,14 +145,16 @@ def _continue_workflow(
     if workflow_intent == Intent.BLOCK_CARD:
         if state.current_step == "awaiting_confirmation" or state.pending_action is not None:
             if result.confirmation_signal == ConfirmationSignal.YES:
-                state.current_step = "confirmation_received_pending_section_c"
-                return _response(
+                response = _response(
                     event,
                     result,
                     state,
                     ResponseKey.CONFIRMATION_RECORDED,
                     ResponseType.CONFIRMATION_RECEIVED,
                 )
+                _complete_workflow(state)
+                state.current_step = "confirmation_received_pending_section_c"
+                return response
             if result.confirmation_signal == ConfirmationSignal.NO:
                 _clear_local_workflow(state)
                 return _response(
@@ -221,9 +233,15 @@ def _handle_new_intent(
     event: UserTranscriptEvent,
     result: NLUResult,
     state: ConversationState,
+    *,
+    initial_entities: dict[str, Any] | None = None,
 ) -> AgentResponseEvent:
     state.current_intent = decision.intent.value
-    state.entities = result.entities.model_dump(mode="json", exclude_none=True)
+    merged_entities = dict(initial_entities) if initial_entities else {}
+    for key, value in result.entities.model_dump(mode="json", exclude_none=True).items():
+        if value != "UNKNOWN":
+            merged_entities[key] = value
+    state.entities = merged_entities
     state.current_step = "awaiting_intent_routing"
 
     if decision.target == RouteTarget.GREETING:
@@ -247,13 +265,15 @@ def _handle_new_intent(
         _complete_workflow(state)
         return response
     if decision.target == RouteTarget.PERSONAL_BANKING_QUERY:
-        return _response(
+        response = _response(
             event,
             result,
             state,
             ResponseKey.PERSONAL_DATA_UNAVAILABLE,
             ResponseType.PERSONAL_BANKING_QUERY,
         )
+        _complete_workflow(state)
+        return response
     if decision.target == RouteTarget.BLOCK_CARD:
         return _continue_workflow(
             decision.model_copy(update={"workflow_intent": Intent.BLOCK_CARD}),
@@ -365,23 +385,28 @@ def _handle_workflow_switch_confirmation(
     if result.intent == Intent.CANCELLATION:
         return _resume_previous_workflow(pending_switch, event, result, state)
 
-    if result.intent == Intent.CONFIRMATION:
-        if result.confirmation_signal == ConfirmationSignal.YES:
-            state.pending_switch = None
-            state.entities = {}
-            state.pending_action = None
-            state.card_suffix_turn_ids = []
-            target_decision = decision.model_copy(
-                update={
-                    "target": _target_route_for_intent(pending_switch.target_intent),
-                    "intent": pending_switch.target_intent,
-                    "workflow_intent": pending_switch.target_intent,
-                }
-            )
-            return _handle_new_intent(target_decision, event, result, state)
+    if result.confirmation_signal == ConfirmationSignal.YES:
+        state.pending_switch = None
+        state.entities = {}
+        state.pending_action = None
+        state.card_suffix_turn_ids = []
+        target_decision = decision.model_copy(
+            update={
+                "target": _target_route_for_intent(pending_switch.target_intent),
+                "intent": pending_switch.target_intent,
+                "workflow_intent": pending_switch.target_intent,
+            }
+        )
+        return _handle_new_intent(
+            target_decision,
+            event,
+            result,
+            state,
+            initial_entities=pending_switch.target_entities,
+        )
 
-        if result.confirmation_signal == ConfirmationSignal.NO:
-            return _resume_previous_workflow(pending_switch, event, result, state)
+    if result.confirmation_signal == ConfirmationSignal.NO:
+        return _resume_previous_workflow(pending_switch, event, result, state)
 
     return _response(
         event,
@@ -458,7 +483,7 @@ def _restore_previous_workflow(state: ConversationState) -> None:
     state.pending_action = (
         dict(pending_switch.previous_pending_action)
         if pending_switch.previous_pending_action is not None
-        else state.pending_action
+        else None
     )
 
 
@@ -478,6 +503,7 @@ def _complete_workflow(state: ConversationState) -> None:
     state.current_intent = None
     state.current_step = "completed"
     state.entities = {}
+    state.pending_action = None
     state.pending_switch = None
     state.card_suffix_turn_ids = []
 

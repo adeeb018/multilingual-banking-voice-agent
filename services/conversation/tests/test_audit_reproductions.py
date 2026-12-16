@@ -1,9 +1,4 @@
-"""Reproduction-first verification tests for the Section B audit.
-
-Added focused regression tests (production code untouched).
-Each test asserts the expected (non-buggy) behavior and is marked
-``xfail(strict=True)`` where the failure was reproduced at runtime.
-"""
+"""Regression verification tests for Section B state, routing, and WebSocket reliability."""
 
 import asyncio
 from datetime import UTC, datetime
@@ -14,8 +9,9 @@ import pytest
 from fastapi import WebSocket
 from fastapi.testclient import TestClient
 
-from contracts import UserTranscriptEvent
+from contracts import AgentResponseEvent, UserTranscriptEvent
 
+from app.handlers import intent_handlers as intent_handlers_module
 from app.handlers.conversation import process_turn
 from app.main import app
 from app.nlu import nlu_service
@@ -30,6 +26,7 @@ from app.nlu.schemas import (
 from app.nlu.service import NLUService, _sanitize_for_model
 from app.state import state_manager
 from app.state.conversation_state import ConversationState
+from app.state.manager import MAX_DEDUP_MESSAGES, StateManager
 
 
 def make_transcript_event(
@@ -252,10 +249,6 @@ def test_issue4_hindi_2digit_credential_not_matched_by_credential_pattern() -> N
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Audit Issue 5: YES in awaiting_confirmation leaves pending_action non-None, trapping subsequent turns.",
-)
 def test_issue5_post_yes_confirmation_does_not_trap_subsequent_turns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -284,6 +277,10 @@ def test_issue5_post_yes_confirmation_does_not_trap_subsequent_turns(
 
     turn1 = asyncio.run(process_turn(to_user_event("audit-issue5", "t1", "Yes"), state))
     assert turn1.response_type == "confirmation_received"
+    assert "no card action has been executed" in turn1.spoken_response
+    assert state.pending_action is None
+    assert state.current_intent is None
+    assert state.current_step == "confirmation_received_pending_section_c"
 
     turn2 = asyncio.run(
         process_turn(to_user_event("audit-issue5", "t2", "What is my account balance?"), state)
@@ -296,10 +293,6 @@ def test_issue5_post_yes_confirmation_does_not_trap_subsequent_turns(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Audit Issue 6a: _handle_workflow_switch_confirmation ignores confirmation_signal=YES when intent!=CONFIRMATION.",
-)
 def test_issue6a_workflow_switch_yes_classified_as_target_intent_should_switch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -331,12 +324,11 @@ def test_issue6a_workflow_switch_yes_classified_as_target_intent_should_switch(
     )
 
     assert turn3.response_type == "personal_banking_query"
+    assert state.pending_switch is None
+    assert state.current_intent is None
+    assert state.current_step == "completed"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Audit Issue 6b: PendingWorkflowSwitch omits target_entities, dropping entities on switch confirmation.",
-)
 def test_issue6b_workflow_switch_preserves_target_entities(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -359,6 +351,16 @@ def test_issue6b_workflow_switch_preserves_target_entities(
         return next(results)
 
     monkeypatch.setattr(nlu_service, "analyze", fake_analyze)
+
+    observed_target_entities: list[dict[str, Any]] = []
+    real_complete = intent_handlers_module._complete_workflow
+
+    def spy_complete(state: ConversationState) -> None:
+        observed_target_entities.append(dict(state.entities))
+        real_complete(state)
+
+    monkeypatch.setattr(intent_handlers_module, "_complete_workflow", spy_complete)
+
     state = ConversationState(call_session_id="audit-issue6b")
 
     asyncio.run(process_turn(to_user_event("audit-issue6b", "t1", "Block my debit card"), state))
@@ -368,9 +370,22 @@ def test_issue6b_workflow_switch_preserves_target_entities(
             state,
         )
     )
-    asyncio.run(process_turn(to_user_event("audit-issue6b", "t3", "Yes"), state))
+    assert state.pending_switch is not None
+    assert state.pending_switch.target_entities == {
+        "account_type": "SAVINGS",
+        "amount": 500.0,
+        "currency": "INR",
+    }
 
-    assert state.entities == {"account_type": "SAVINGS", "amount": 500.0, "currency": "INR"}
+    turn3 = asyncio.run(process_turn(to_user_event("audit-issue6b", "t3", "Yes"), state))
+
+    assert turn3.response_type == "other_banking_action"
+    assert observed_target_entities == [
+        {"account_type": "SAVINGS", "amount": 500.0, "currency": "INR"}
+    ]
+    # Once the single-turn OTHER_BANKING_ACTION finishes, stale entities are cleared.
+    assert state.entities == {}
+    assert state.current_intent is None
 
 
 # ---------------------------------------------------------------------------
@@ -378,10 +393,6 @@ def test_issue6b_workflow_switch_preserves_target_entities(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Audit Issue 7: _handle_new_intent skips _complete_workflow for PERSONAL_BANKING_QUERY.",
-)
 def test_issue7_personal_banking_query_clears_completed_workflow_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -433,10 +444,6 @@ def test_issue7_personal_banking_query_clears_completed_workflow_state(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Audit Issue 8: process_turn ignores event.stt_confidence and event.barge_in.",
-)
 def test_issue8_low_stt_confidence_and_barge_in_affect_processing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -465,6 +472,7 @@ def test_issue8_low_stt_confidence_and_barge_in_affect_processing(
         )
     )
 
+    assert degraded_resp.response_type == "clarification"
     assert (degraded_resp.response_type, degraded_resp.spoken_response) != (
         normal_resp.response_type,
         normal_resp.spoken_response,
@@ -476,10 +484,6 @@ def test_issue8_low_stt_confidence_and_barge_in_affect_processing(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Audit Issue 9: call_websocket has no message_id deduplication; processes duplicate twice.",
-)
 def test_issue9_duplicate_message_id_is_deduplicated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -527,10 +531,6 @@ def test_issue9_duplicate_message_id_is_deduplicated(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Audit Issue 10: record_exchange commits before send_json (transient pre-delete divergence), though finally cleans up state.",
-)
 def test_issue10_state_recorded_before_websocket_send_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -578,3 +578,265 @@ def test_issue10_state_recorded_before_websocket_send_fails(
 
     assert state_manager.get_state(call_id) is None
     assert recorded_before_delete == [0]
+
+
+# ---------------------------------------------------------------------------
+# Phase A additional reliability, concurrency, and workflow regression tests
+# ---------------------------------------------------------------------------
+
+
+def test_dedup_cache_is_bounded_and_scoped_per_session() -> None:
+    manager = StateManager()
+    manager.create_state("call-a")
+    manager.create_state("call-b")
+
+    sample_response = AgentResponseEvent(
+        event="agent_response",
+        schema_version=1,
+        message_id=uuid4(),
+        call_session_id="call-a",
+        turn_id="t0",
+        occurred_at=datetime.now(UTC),
+        spoken_response="ok",
+        response_language="en",
+        decision="kb_query",
+        response_type="kb_query",
+    )
+
+    ids = [uuid4() for _ in range(MAX_DEDUP_MESSAGES + 5)]
+    for idx, msg_id in enumerate(ids):
+        resp = sample_response.model_copy(update={"turn_id": f"t{idx}", "message_id": uuid4()})
+        assert manager.cache_response("call-a", msg_id, resp)
+
+    # Oldest 5 entries were evicted; newest MAX_DEDUP_MESSAGES are retained.
+    for old_id in ids[:5]:
+        assert manager.get_cached_response("call-a", old_id) is None
+    for recent_id in ids[5:]:
+        assert manager.get_cached_response("call-a", recent_id) is not None
+
+    # Scoped per session: call-b cannot see call-a's cached message IDs.
+    assert manager.get_cached_response("call-b", ids[-1]) is None
+
+
+def test_concurrent_same_session_updates_are_serialized() -> None:
+    manager = StateManager()
+    manager.create_state("call-concurrent")
+
+    async def run_two_turns() -> None:
+        async def apply_turn(turn_id: str, delay: float) -> None:
+            lock = manager.get_lock("call-concurrent")
+            assert lock is not None
+            async with lock:
+                snapshot = manager.get_state("call-concurrent")
+                assert snapshot is not None
+                await asyncio.sleep(delay)
+                snapshot.entities[turn_id] = "ok"
+                assert manager.record_exchange(
+                    snapshot,
+                    turn_id=turn_id,
+                    customer_transcript=f"transcript {turn_id}",
+                    agent_response=f"reply {turn_id}",
+                    language="en",
+                )
+
+        await asyncio.gather(
+            apply_turn("turn-1", 0.03),
+            apply_turn("turn-2", 0.01),
+        )
+
+    asyncio.run(run_two_turns())
+    final_state = manager.get_state("call-concurrent")
+    assert final_state is not None
+    assert final_state.entities == {"turn-1": "ok", "turn-2": "ok"}
+    assert [ex["turn_id"] for ex in final_state.conversation_history] == ["turn-1", "turn-2"]
+
+
+def test_independent_sessions_are_not_serialized_by_global_lock() -> None:
+    manager = StateManager()
+    manager.create_state("call-slow")
+    manager.create_state("call-fast")
+
+    async def run_independent() -> list[str]:
+        slow_entered = asyncio.Event()
+        release_slow = asyncio.Event()
+        completion_order: list[str] = []
+
+        async def slow_session() -> None:
+            lock = manager.get_lock("call-slow")
+            assert lock is not None
+            async with lock:
+                slow_entered.set()
+                await release_slow.wait()
+                completion_order.append("slow")
+
+        async def fast_session() -> None:
+            await slow_entered.wait()
+            lock = manager.get_lock("call-fast")
+            assert lock is not None
+            async with lock:
+                completion_order.append("fast")
+            release_slow.set()
+
+        await asyncio.gather(slow_session(), fast_session())
+        return completion_order
+
+    assert asyncio.run(run_independent()) == ["fast", "slow"]
+
+
+def test_record_exchange_failure_allows_safe_retry_with_same_message_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    analyze_calls = 0
+
+    async def fake_analyze(
+        transcript: str,
+        detected_language: str,
+        state: ConversationState,
+    ) -> NLUResult:
+        nonlocal analyze_calls
+        analyze_calls += 1
+        return make_nlu_result(Intent.KB_QUERY)
+
+    monkeypatch.setattr(nlu_service, "analyze", fake_analyze)
+
+    real_record = state_manager.record_exchange
+    attempts = 0
+
+    def fail_once_record(*args: Any, **kwargs: Any) -> bool:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return False
+        return real_record(*args, **kwargs)
+
+    monkeypatch.setattr(state_manager, "record_exchange", fail_once_record)
+
+    client = TestClient(app)
+    call_id = "audit-retry-record-fail"
+    msg_id = str(uuid4())
+    payload = make_transcript_event(
+        call_session_id=call_id,
+        turn_id="turn-retry",
+        transcript="What are FD rates?",
+        message_id=msg_id,
+    )
+
+    with client.websocket_connect(f"/ws/call/{call_id}") as ws:
+        ws.receive_json()
+        ws.send_json(payload)
+        first = ws.receive_json()
+        assert first["event"] == "error"
+        assert first["retryable"] is True
+
+        # Retry with same message_id after persistence recovers: succeeds and gets cached.
+        ws.send_json(payload)
+        second = ws.receive_json()
+        assert second["event"] == "agent_response"
+        assert second["response_type"] == "kb_query"
+
+        # Third delivery hits dedup cache without calling NLU again.
+        ws.send_json(payload)
+        third = ws.receive_json()
+        assert third["message_id"] == second["message_id"]
+
+    assert analyze_calls == 2
+
+
+def test_workflow_switch_rejection_restores_previous_workflow_and_entities(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    results = iter(
+        [
+            make_nlu_result(
+                Intent.OTHER_BANKING_ACTION,
+                entities=NLUEntities(account_type="SAVINGS", amount=1500.0, currency="INR"),
+            ),
+            make_nlu_result(Intent.CONFIRMATION, signal=ConfirmationSignal.NO),
+        ]
+    )
+
+    async def fake_analyze(
+        transcript: str,
+        detected_language: str,
+        state: ConversationState,
+    ) -> NLUResult:
+        return next(results)
+
+    monkeypatch.setattr(nlu_service, "analyze", fake_analyze)
+
+    state = ConversationState(
+        call_session_id="audit-switch-reject",
+        current_intent="BLOCK_CARD",
+        current_step="selecting_card",
+        entities={"card_type": "DEBIT"},
+    )
+
+    switch_prompt = asyncio.run(
+        process_turn(to_user_event("audit-switch-reject", "t1", "Transfer 1500 INR"), state)
+    )
+    assert switch_prompt.response_type == "workflow_switch_confirmation"
+    assert state.pending_switch is not None
+    assert state.pending_switch.target_entities == {
+        "account_type": "SAVINGS",
+        "amount": 1500.0,
+        "currency": "INR",
+    }
+
+    rejected = asyncio.run(process_turn(to_user_event("audit-switch-reject", "t2", "No"), state))
+    assert rejected.response_type == "missing_information"
+    assert state.pending_switch is None
+    assert state.current_intent == "BLOCK_CARD"
+    assert state.current_step == "selecting_card"
+    assert state.entities == {"card_type": "DEBIT"}
+    assert state.pending_action is None
+
+
+def test_low_stt_confidence_preserves_pending_confirmation_and_high_barge_in_proceeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    nlu_calls = 0
+
+    async def fake_analyze(
+        transcript: str,
+        detected_language: str,
+        state: ConversationState,
+    ) -> NLUResult:
+        nonlocal nlu_calls
+        nlu_calls += 1
+        return make_nlu_result(Intent.KB_QUERY)
+
+    monkeypatch.setattr(nlu_service, "analyze", fake_analyze)
+
+    pending_state = ConversationState(
+        call_session_id="audit-stt-confirm",
+        current_intent="BLOCK_CARD",
+        current_step="awaiting_confirmation",
+        entities={"card_type": "DEBIT", "card_last4": "4821"},
+        pending_action={"action": "BLOCK_CARD"},
+    )
+    clarify = asyncio.run(
+        process_turn(
+            to_user_event("audit-stt-confirm", "t1", "Yes", stt_confidence=0.80, barge_in=False),
+            pending_state,
+        )
+    )
+    assert clarify.response_type == "confirmation_clarification"
+    assert nlu_calls == 0
+    assert pending_state.pending_action == {"action": "BLOCK_CARD"}
+    assert pending_state.current_step == "awaiting_confirmation"
+
+    barge_state = ConversationState(call_session_id="audit-barge-high")
+    barge_resp = asyncio.run(
+        process_turn(
+            to_user_event(
+                "audit-barge-high",
+                "t1",
+                "Tell me FD rates",
+                stt_confidence=0.95,
+                barge_in=True,
+            ),
+            barge_state,
+        )
+    )
+    assert barge_resp.response_type == "kb_query"
+    assert nlu_calls == 1

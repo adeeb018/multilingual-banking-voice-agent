@@ -2,6 +2,7 @@
 
 import json
 import logging
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -125,77 +126,103 @@ async def call_websocket(websocket: WebSocket, call_session_id: str) -> None:
                 )
                 continue
 
-            try:
-                state = state_manager.get_state(
+            lock = state_manager.get_lock(call_session_id, owner_token=owner_token)
+            async with lock if lock is not None else nullcontext():
+                cached_response = state_manager.get_cached_response(
                     call_session_id,
+                    event.message_id,
                     owner_token=owner_token,
                 )
-            except Exception:
-                logger.exception("Failed to retrieve conversation state.")
-                await _send_error(
-                    websocket,
-                    call_session_id=call_session_id,
-                    turn_id=event.turn_id,
-                    code=ErrorCode.INTERNAL_ERROR,
-                    detail="Conversation state is unavailable for this call.",
-                )
-                continue
-            if state is None:
-                await _send_error(
-                    websocket,
-                    call_session_id=call_session_id,
-                    turn_id=event.turn_id,
-                    code=ErrorCode.INTERNAL_ERROR,
-                    detail="Conversation state is unavailable for this call.",
-                )
-                continue
+                if cached_response is not None:
+                    await websocket.send_json(cached_response.model_dump(mode="json"))
+                    continue
 
-            try:
-                response = await process_turn(event, state)
-            except NLUServiceError as exc:
-                await _send_error(
-                    websocket,
-                    call_session_id=call_session_id,
-                    turn_id=event.turn_id,
-                    code=ErrorCode.SERVICE_UNAVAILABLE,
-                    detail="Conversation processing is temporarily unavailable.",
-                    retryable=not isinstance(exc, NLUConfigurationError),
-                )
-                continue
-            except Exception:
-                logger.exception("Unexpected failure while processing a conversation turn.")
-                await _send_error(
-                    websocket,
-                    call_session_id=call_session_id,
-                    turn_id=event.turn_id,
-                    code=ErrorCode.INTERNAL_ERROR,
-                    detail="An internal error prevented this turn from being processed.",
-                )
-                continue
+                try:
+                    state = state_manager.get_state(
+                        call_session_id,
+                        owner_token=owner_token,
+                    )
+                except Exception:
+                    logger.exception("Failed to retrieve conversation state.")
+                    await _send_error(
+                        websocket,
+                        call_session_id=call_session_id,
+                        turn_id=event.turn_id,
+                        code=ErrorCode.INTERNAL_ERROR,
+                        detail="Conversation state is unavailable for this call.",
+                    )
+                    continue
+                if state is None:
+                    await _send_error(
+                        websocket,
+                        call_session_id=call_session_id,
+                        turn_id=event.turn_id,
+                        code=ErrorCode.INTERNAL_ERROR,
+                        detail="Conversation state is unavailable for this call.",
+                    )
+                    continue
 
-            try:
-                recorded = state_manager.record_exchange(
-                    state,
-                    turn_id=event.turn_id,
-                    customer_transcript=event.transcript,
-                    agent_response=response.spoken_response,
-                    language=state.current_language,
+                pre_turn_state = state.model_copy(deep=True)
+                working_state = state.model_copy(deep=True)
+
+                try:
+                    response = await process_turn(event, working_state)
+                except NLUServiceError as exc:
+                    await _send_error(
+                        websocket,
+                        call_session_id=call_session_id,
+                        turn_id=event.turn_id,
+                        code=ErrorCode.SERVICE_UNAVAILABLE,
+                        detail="Conversation processing is temporarily unavailable.",
+                        retryable=not isinstance(exc, NLUConfigurationError),
+                    )
+                    continue
+                except Exception:
+                    logger.exception("Unexpected failure while processing a conversation turn.")
+                    await _send_error(
+                        websocket,
+                        call_session_id=call_session_id,
+                        turn_id=event.turn_id,
+                        code=ErrorCode.INTERNAL_ERROR,
+                        detail="An internal error prevented this turn from being processed.",
+                    )
+                    continue
+
+                try:
+                    recorded = state_manager.record_exchange(
+                        working_state,
+                        turn_id=event.turn_id,
+                        customer_transcript=event.transcript,
+                        agent_response=response.spoken_response,
+                        language=working_state.current_language,
+                        owner_token=owner_token,
+                    )
+                except Exception:
+                    logger.exception("Failed to persist a conversation exchange.")
+                    recorded = False
+                if not recorded:
+                    await _send_error(
+                        websocket,
+                        call_session_id=call_session_id,
+                        turn_id=event.turn_id,
+                        code=ErrorCode.INTERNAL_ERROR,
+                        detail="Conversation state could not be updated for this call.",
+                        retryable=True,
+                    )
+                    continue
+
+                try:
+                    await websocket.send_json(response.model_dump(mode="json"))
+                except Exception:
+                    state_manager.update_state(pre_turn_state, owner_token=owner_token)
+                    raise
+
+                state_manager.cache_response(
+                    call_session_id,
+                    event.message_id,
+                    response,
                     owner_token=owner_token,
                 )
-            except Exception:
-                logger.exception("Failed to persist a conversation exchange.")
-                recorded = False
-            if not recorded:
-                await _send_error(
-                    websocket,
-                    call_session_id=call_session_id,
-                    turn_id=event.turn_id,
-                    code=ErrorCode.INTERNAL_ERROR,
-                    detail="Conversation state could not be updated for this call.",
-                )
-                continue
-
-            await websocket.send_json(response.model_dump(mode="json"))
     except WebSocketDisconnect:
         pass
     finally:

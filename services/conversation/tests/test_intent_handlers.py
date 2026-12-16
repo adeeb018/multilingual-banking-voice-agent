@@ -153,7 +153,8 @@ def test_yes_confirmation_is_handled_by_active_workflow_not_authorized() -> None
 
     assert response.response_type == "confirmation_received"
     assert "no card action has been executed" in response.spoken_response
-    assert state.pending_action is not None
+    assert state.pending_action is None
+    assert state.current_intent is None
     assert state.current_step == "confirmation_received_pending_section_c"
 
 

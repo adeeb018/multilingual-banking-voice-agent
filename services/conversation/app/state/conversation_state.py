@@ -13,6 +13,7 @@ class PendingWorkflowSwitch(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     target_intent: Intent
+    target_entities: dict[str, Any] = Field(default_factory=dict)
     previous_intent: Intent
     previous_step: str
     previous_entities: dict[str, Any] = Field(default_factory=dict)

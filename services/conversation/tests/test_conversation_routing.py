@@ -136,7 +136,8 @@ def test_pending_confirmation_is_delegated_and_does_not_authorize(
 
     assert response.response_type == "confirmation_received"
     assert "no card action has been executed" in response.spoken_response
-    assert state.pending_action is not None
+    assert state.pending_action is None
+    assert state.current_intent is None
     assert state.current_step == "confirmation_received_pending_section_c"
 
 
@@ -227,7 +228,8 @@ def test_yes_accepts_switch_and_resets_old_entities(monkeypatch: pytest.MonkeyPa
     response = asyncio.run(process_turn(make_event("Yes", "turn-3"), state))
 
     assert response.response_type == "personal_banking_query"
-    assert state.current_intent == "PERSONAL_BANKING_QUERY"
+    assert state.current_intent is None
+    assert state.current_step == "completed"
     assert state.pending_switch is None
     assert state.entities == {}
 

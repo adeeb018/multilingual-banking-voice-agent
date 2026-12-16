@@ -60,9 +60,9 @@ def test_non_greeting_returns_clarification(monkeypatch: pytest.MonkeyPatch) -> 
     )
     assert response.decision == "personal_banking_query"
     assert response.response_type == "personal_banking_query"
-    assert state.current_step == "awaiting_intent_routing"
+    assert state.current_step == "completed"
     assert state.current_language == "en"
-    assert state.current_intent == "PERSONAL_BANKING_QUERY"
+    assert state.current_intent is None
 
 
 def test_greeting_transcript_does_not_trigger_initial_greeting(

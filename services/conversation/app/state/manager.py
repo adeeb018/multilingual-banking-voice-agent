@@ -1,10 +1,17 @@
 """In-memory state manager for isolated call sessions."""
 
+import asyncio
+from collections import OrderedDict
+from uuid import UUID
+
+from contracts import AgentResponseEvent
+
 from app.nlu.schemas import Intent
 from app.sanitization import extract_card_suffix, sanitize_text
 from app.state.conversation_state import ConversationState
 
 MAX_CONVERSATION_EXCHANGES = 6
+MAX_DEDUP_MESSAGES = 64
 
 
 def _redact_history_text(
@@ -63,6 +70,8 @@ class StateManager:
     def __init__(self) -> None:
         self._states: dict[str, ConversationState] = {}
         self._owners: dict[str, object] = {}
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._dedup_responses: dict[str, OrderedDict[UUID, AgentResponseEvent]] = {}
 
     def create_state(
         self,
@@ -77,7 +86,54 @@ class StateManager:
         state = ConversationState(call_session_id=call_session_id)
         self._states[call_session_id] = _copy_and_sanitize_state(state)
         self._owners[call_session_id] = owner_token if owner_token is not None else object()
+        self._locks[call_session_id] = asyncio.Lock()
+        self._dedup_responses[call_session_id] = OrderedDict()
         return state.model_copy(deep=True)
+
+    def get_lock(
+        self,
+        call_session_id: str,
+        *,
+        owner_token: object | None = None,
+    ) -> asyncio.Lock | None:
+        """Return the per-session asyncio lock if present and owned by caller."""
+        if not self._owns(call_session_id, owner_token):
+            return None
+        return self._locks.get(call_session_id)
+
+    def get_cached_response(
+        self,
+        call_session_id: str,
+        message_id: UUID,
+        *,
+        owner_token: object | None = None,
+    ) -> AgentResponseEvent | None:
+        """Return a cached response for a repeated message ID within the session."""
+        if not self._owns(call_session_id, owner_token):
+            return None
+        cache = self._dedup_responses.get(call_session_id)
+        if cache is None or message_id not in cache:
+            return None
+        cache.move_to_end(message_id)
+        return cache[message_id].model_copy(deep=True)
+
+    def cache_response(
+        self,
+        call_session_id: str,
+        message_id: UUID,
+        response: AgentResponseEvent,
+        *,
+        owner_token: object | None = None,
+    ) -> bool:
+        """Record a sent response in the bounded per-session deduplication cache."""
+        if not self._owns(call_session_id, owner_token):
+            return False
+        cache = self._dedup_responses.setdefault(call_session_id, OrderedDict())
+        cache[message_id] = response.model_copy(deep=True)
+        cache.move_to_end(message_id)
+        while len(cache) > MAX_DEDUP_MESSAGES:
+            cache.popitem(last=False)
+        return True
 
     def get_state(
         self,
@@ -115,6 +171,8 @@ class StateManager:
         existed = self._states.pop(call_session_id, None) is not None
         if existed:
             self._owners.pop(call_session_id, None)
+            self._locks.pop(call_session_id, None)
+            self._dedup_responses.pop(call_session_id, None)
         return existed
 
     def _owns(self, call_session_id: str, owner_token: object | None) -> bool:

@@ -23,6 +23,7 @@ _INACTIVE_STEPS = frozenset(
     {
         "awaiting_transcript",
         "awaiting_intent_routing",
+        "confirmation_received_pending_section_c",
         "completed",
         "cancelled",
     }

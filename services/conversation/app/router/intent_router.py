@@ -11,6 +11,7 @@ MIN_INTENT_CONFIDENCE = 0.65
 _INACTIVE_STEPS = {
     "awaiting_transcript",
     "awaiting_intent_routing",
+    "confirmation_received_pending_section_c",
     "cancelled",
     "completed",
 }
