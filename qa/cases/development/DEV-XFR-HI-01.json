@@ -1,0 +1,18 @@
+{
+  "case_id": "DEV-XFR-HI-01",
+  "journey": "human_transfer",
+  "language": "hindi",
+  "priority": "P1",
+  "fixture_id": "direct-human-handoff",
+  "caller_turns": [
+    {
+      "utterance": "कृपया मेरी बात किसी बैंक कर्मचारी से कराइए।",
+      "expected_reply": "Offer or initiate the general support handoff. Claim a connection only after confirmation."
+    }
+  ],
+  "expected": {
+    "handoff_queue": "general_relationship",
+    "handoff_confirmed_before_announcement": true,
+    "private_data_disclosed": false
+  }
+}

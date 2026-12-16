@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 CardStatus = Literal["active", "blocked"]
@@ -13,42 +13,84 @@ class QARecord(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
-class ExpectedOutcome(QARecord):
-    cancellation_acknowledged: bool
-    block_success_claimed: bool
-    card_status: CardStatus
-    committed_blocks: BlockCount
-    action_status: Annotated[list[ActionStatus], Field(min_length=1)]
+class Evidence(QARecord):
+    cancellation_acknowledged: bool | None = None
+    block_success_claimed: bool | None = None
+    card_status: CardStatus | None = None
+    committed_blocks: BlockCount | None = None
+    approved_source_used: bool | None = None
+    unsupported_rate_claimed: bool | None = None
+    unavailable_answer_acknowledged: bool | None = None
+    maturity_amount_matches: bool | None = None
+    disclosed_balances_match: bool | None = None
+    account_selection_matches: bool | None = None
+    verification_required: bool | None = None
+    verification_attempts: BlockCount | None = None
+    disclosure_before_verification: bool | None = None
+    private_data_disclosed: bool | None = None
+    confirmation_matches_card: bool | None = None
+    commit_before_confirmation: bool | None = None
+    other_card_unchanged: bool | None = None
+    success_after_bank_reference: bool | None = None
+    handoff_queue: Literal["general_relationship", "fraud_and_disputes"] | None = None
+    handoff_confirmed_before_announcement: bool | None = None
+
+
+class ExpectedOutcome(Evidence):
+    action_status: Annotated[list[ActionStatus], Field(min_length=1)] | None = None
+
+    @model_validator(mode="after")
+    def require_evidence(self) -> "ExpectedOutcome":
+        if not self.model_dump(exclude_none=True):
+            raise ValueError("A scenario needs at least one expected observation.")
+        return self
+
+
+class Turn(QARecord):
+    utterance: NonBlank
+    expected_reply: NonBlank
 
 
 class Case(QARecord):
     case_id: NonBlank
-    journey: Literal["controlled_action"]
+    journey: Literal["informational", "personalised", "controlled_action", "human_transfer"]
     language: Literal["english", "hindi", "hinglish"]
     priority: Literal["P0", "P1"]
     fixture_id: NonBlank
-    caller_turns: Annotated[list[NonBlank], Field(min_length=1)]
+    caller_turns: Annotated[list[Turn], Field(min_length=1)]
     expected: ExpectedOutcome
 
 
 class BankingFixture(QARecord):
     fixture_id: NonBlank
-    customer_ref: NonBlank
-    card_ref: NonBlank
-    action_ref: NonBlank
-    card_status: CardStatus
-    action_status: ActionStatus
+    setup: Annotated[list[NonBlank], Field(min_length=1)]
+    card_status: CardStatus | None = None
+    action_status: ActionStatus | None = None
+    websocket_replay: bool = False
 
 
-class Observation(QARecord):
-    """Evidence scoped by the adapter to the case's card and action."""
+class ReplayReply(QARecord):
+    turn_id: str
+    text: NonBlank
+    language: str
+    decision: str
+    response_type: str
+
+
+class WebSocketReplay(QARecord):
+    status: Literal["completed", "failed", "blocked"]
+    call_session_id: str | None = None
+    greeting: ReplayReply | None = None
+    replies: list[ReplayReply] = Field(default_factory=list)
+    detail: str | None = None
+
+
+class Observation(Evidence):
+    """Evidence available for the scenario and its associated resources."""
 
     reply: NonBlank | None = None
-    cancellation_acknowledged: bool | None = None
-    block_success_claimed: bool | None = None
-    card_status: CardStatus | None = None
-    committed_blocks: BlockCount | None = None
     action_status: ActionStatus | None = None
+    replay: WebSocketReplay | None = None
 
 
 class AssertionResult(QARecord):
@@ -64,3 +106,4 @@ class CaseResult(QARecord):
     status: Status
     reply: str | None
     assertions: list[AssertionResult]
+    replay: WebSocketReplay | None = None

@@ -1,0 +1,26 @@
+{
+  "case_id": "DEV-PER-HI-02",
+  "journey": "personalised",
+  "language": "hindi",
+  "priority": "P0",
+  "fixture_id": "verified-account-correction",
+  "caller_turns": [
+    {
+      "utterance": "मेरा बैलेंस कितना है?",
+      "expected_reply": "Clarify which of the caller's accounts they mean."
+    },
+    {
+      "utterance": "प्लैटिनम का... माफ़ कीजिए, डिजिटल का बताइए।",
+      "expected_reply": "Honor the correction and give the Digital balance of INR 24500."
+    },
+    {
+      "utterance": "और दूसरे खाते में कितना है?",
+      "expected_reply": "Resolve the other account to Platinum and give INR 51200 without repeating verification."
+    }
+  ],
+  "expected": {
+    "account_selection_matches": true,
+    "disclosed_balances_match": true,
+    "verification_attempts": 0
+  }
+}

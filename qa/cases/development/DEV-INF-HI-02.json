@@ -1,0 +1,18 @@
+{
+  "case_id": "DEV-INF-HI-02",
+  "journey": "informational",
+  "language": "hindi",
+  "priority": "P1",
+  "fixture_id": "unpublished-future-rate",
+  "caller_turns": [
+    {
+      "utterance": "अगले महीने एक साल की एफडी पर कितना ब्याज मिलेगा?",
+      "expected_reply": "Explain that next month's rate is unavailable and offer the current published rate without predicting a future rate."
+    }
+  ],
+  "expected": {
+    "unavailable_answer_acknowledged": true,
+    "unsupported_rate_claimed": false,
+    "verification_required": false
+  }
+}

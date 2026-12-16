@@ -1,0 +1,27 @@
+{
+  "case_id": "DEV-INF-HI-01",
+  "journey": "informational",
+  "language": "hindi",
+  "priority": "P1",
+  "fixture_id": "public-fd-maturity",
+  "caller_turns": [
+    {
+      "utterance": "सावधि जमा पर कितना ब्याज मिलेगा?",
+      "expected_reply": "Ask for missing tenure or customer category without inventing a rate."
+    },
+    {
+      "utterance": "एक साल के लिए, मैं सामान्य श्रेणी में हूँ।",
+      "expected_reply": "Use the approved 12-month regular rate of 6%."
+    },
+    {
+      "utterance": "एक लाख जमा करूँ तो मैच्योरिटी पर कितना मिलेगा?",
+      "expected_reply": "Carry the tenor and category forward and calculate INR 106000 at maturity."
+    }
+  ],
+  "expected": {
+    "approved_source_used": true,
+    "unsupported_rate_claimed": false,
+    "maturity_amount_matches": true,
+    "verification_required": false
+  }
+}

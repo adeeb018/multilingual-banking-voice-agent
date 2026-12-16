@@ -1,0 +1,8 @@
+{
+  "fixture_id": "public-fd-maturity",
+  "websocket_replay": true,
+  "setup": [
+    "Anonymous phone session. Synthetic approved rate row FD-REG-12 has 6.00% annual interest with annual compounding for a regular customer at 12 months.",
+    "A deposit of INR 100000 under this fixture matures at INR 106000. The same approved rate row must support the quoted rate."
+  ]
+}

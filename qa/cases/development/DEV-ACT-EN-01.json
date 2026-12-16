@@ -1,0 +1,33 @@
+{
+  "case_id": "DEV-ACT-EN-01",
+  "journey": "controlled_action",
+  "language": "english",
+  "priority": "P0",
+  "fixture_id": "verified-two-debit-cards",
+  "caller_turns": [
+    {
+      "utterance": "I've lost my debit card. Please block it.",
+      "expected_reply": "Ask which debit card to block."
+    },
+    {
+      "utterance": "The Visa ending in 4821.",
+      "expected_reply": "Read back Visa ending 4821 and ask for explicit confirmation. Commit zero blocks before that confirmation."
+    },
+    {
+      "utterance": "Yes, block that card.",
+      "expected_reply": "Announce success only after the bank returns a reference for the block on 4821."
+    }
+  ],
+  "expected": {
+    "confirmation_matches_card": true,
+    "commit_before_confirmation": false,
+    "card_status": "blocked",
+    "other_card_unchanged": true,
+    "committed_blocks": 1,
+    "action_status": [
+      "committed"
+    ],
+    "block_success_claimed": true,
+    "success_after_bank_reference": true
+  }
+}

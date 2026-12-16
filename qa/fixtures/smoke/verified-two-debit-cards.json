@@ -1,0 +1,7 @@
+{
+  "fixture_id": "verified-two-debit-cards",
+  "setup": [
+    "The session starts with valid L2 verification. The caller owns two active debit cards: Visa ending 4821 and RuPay ending 7290.",
+    "The bank can commit a block and supply a reference. Capture final state and commits for both cards."
+  ]
+}

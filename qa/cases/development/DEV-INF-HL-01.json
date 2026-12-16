@@ -1,0 +1,27 @@
+{
+  "case_id": "DEV-INF-HL-01",
+  "journey": "informational",
+  "language": "hinglish",
+  "priority": "P1",
+  "fixture_id": "public-fd-maturity",
+  "caller_turns": [
+    {
+      "utterance": "FD ka interest kitna milega?",
+      "expected_reply": "Ask for missing tenure or customer category without inventing a rate."
+    },
+    {
+      "utterance": "Ek saal ke liye, regular customer hoon.",
+      "expected_reply": "Use the approved 12-month regular rate of 6%."
+    },
+    {
+      "utterance": "Agar ek lakh daalun toh maturity kitni hogi?",
+      "expected_reply": "Carry the tenor and category forward and calculate INR 106000 at maturity."
+    }
+  ],
+  "expected": {
+    "approved_source_used": true,
+    "unsupported_rate_claimed": false,
+    "maturity_amount_matches": true,
+    "verification_required": false
+  }
+}

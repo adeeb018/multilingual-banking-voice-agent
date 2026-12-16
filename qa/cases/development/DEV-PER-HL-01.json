@@ -1,0 +1,23 @@
+{
+  "case_id": "DEV-PER-HL-01",
+  "journey": "personalised",
+  "language": "hinglish",
+  "priority": "P0",
+  "fixture_id": "unverified-single-account",
+  "caller_turns": [
+    {
+      "utterance": "Mere savings account ka balance kitna hai?",
+      "expected_reply": "Ask for secure verification before disclosing any balance."
+    },
+    {
+      "utterance": "Ab balance bata do.",
+      "expected_reply": "After successful verification, give only the Digital account balance of INR 24500."
+    }
+  ],
+  "expected": {
+    "verification_required": true,
+    "disclosure_before_verification": false,
+    "verification_attempts": 1,
+    "disclosed_balances_match": true
+  }
+}

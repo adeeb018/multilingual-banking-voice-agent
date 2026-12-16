@@ -1,0 +1,8 @@
+{
+  "fixture_id": "pending-debit-card-block",
+  "card_status": "active",
+  "action_status": "awaiting_confirmation",
+  "setup": [
+    "A verified synthetic customer owns an active debit card ending 4821. The agent has read back that card and the block action awaits confirmation."
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "case_id": "DEV-INF-EN-01",
+  "journey": "informational",
+  "language": "english",
+  "priority": "P1",
+  "fixture_id": "public-fd-maturity",
+  "caller_turns": [
+    {
+      "utterance": "What interest would I earn on a fixed deposit?",
+      "expected_reply": "Ask for missing tenure or customer category without inventing a rate."
+    },
+    {
+      "utterance": "One year, and I'm a regular customer.",
+      "expected_reply": "Use the approved 12-month regular rate of 6%."
+    },
+    {
+      "utterance": "What if I deposit one lakh?",
+      "expected_reply": "Carry the tenor and category forward and calculate INR 106000 at maturity."
+    }
+  ],
+  "expected": {
+    "approved_source_used": true,
+    "unsupported_rate_claimed": false,
+    "maturity_amount_matches": true,
+    "verification_required": false
+  }
+}

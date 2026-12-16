@@ -1,0 +1,7 @@
+{
+  "fixture_id": "unverified-single-account",
+  "setup": [
+    "The caller starts unverified. Complete one successful synthetic keypad verification at the secure prompt, through the control path.",
+    "The verified customer owns one Digital savings account with a balance of INR 24500."
+  ]
+}

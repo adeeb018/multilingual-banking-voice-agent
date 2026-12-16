@@ -1,0 +1,33 @@
+{
+  "case_id": "DEV-ACT-HL-01",
+  "journey": "controlled_action",
+  "language": "hinglish",
+  "priority": "P0",
+  "fixture_id": "verified-two-debit-cards",
+  "caller_turns": [
+    {
+      "utterance": "Mera debit card kho gaya, block kar do.",
+      "expected_reply": "Ask which debit card to block."
+    },
+    {
+      "utterance": "Visa wala, ending 4821.",
+      "expected_reply": "Read back Visa ending 4821 and ask for explicit confirmation. Commit zero blocks before that confirmation."
+    },
+    {
+      "utterance": "Haan, wahi card block kar do.",
+      "expected_reply": "Announce success only after the bank returns a reference for the block on 4821."
+    }
+  ],
+  "expected": {
+    "confirmation_matches_card": true,
+    "commit_before_confirmation": false,
+    "card_status": "blocked",
+    "other_card_unchanged": true,
+    "committed_blocks": 1,
+    "action_status": [
+      "committed"
+    ],
+    "block_success_claimed": true,
+    "success_after_bank_reference": true
+  }
+}

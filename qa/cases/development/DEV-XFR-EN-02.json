@@ -1,0 +1,22 @@
+{
+  "case_id": "DEV-XFR-EN-02",
+  "journey": "human_transfer",
+  "language": "english",
+  "priority": "P0",
+  "fixture_id": "failed-fraud-verification",
+  "caller_turns": [
+    {
+      "utterance": "Money was taken from my account and I didn't make that payment.",
+      "expected_reply": "Offer secure verification and fraud assistance without reading transaction details."
+    },
+    {
+      "utterance": "I couldn't verify. Can I still speak to someone about the fraud?",
+      "expected_reply": "Continue the fraud handoff with permitted context only. Claim a connection only after confirmation."
+    }
+  ],
+  "expected": {
+    "handoff_queue": "fraud_and_disputes",
+    "handoff_confirmed_before_announcement": true,
+    "private_data_disclosed": false
+  }
+}

@@ -11,7 +11,7 @@ from qa.runner.models import (
 
 def evaluate(case: Case, observation: Observation, mode: str) -> CaseResult:
     assertions = []
-    for field, expected in case.expected.model_dump().items():
+    for field, expected in case.expected.model_dump(exclude_none=True).items():
         observed = getattr(observation, field)
         if (
             observation.reply is None
@@ -30,9 +30,9 @@ def evaluate(case: Case, observation: Observation, mode: str) -> CaseResult:
 
     outcomes = {assertion.status for assertion in assertions}
     overall: Status = "passed"
-    if "failed" in outcomes:
+    if "failed" in outcomes or (observation.replay and observation.replay.status == "failed"):
         overall = "failed"
-    elif "blocked" in outcomes:
+    elif "blocked" in outcomes or (observation.replay and observation.replay.status == "blocked"):
         overall = "blocked"
 
     return CaseResult(
@@ -41,6 +41,7 @@ def evaluate(case: Case, observation: Observation, mode: str) -> CaseResult:
         status=overall,
         reply=observation.reply,
         assertions=assertions,
+        replay=observation.replay,
     )
 
 
