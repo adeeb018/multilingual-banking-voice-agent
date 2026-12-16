@@ -1,8 +1,8 @@
 # Simulated bank (Section C)
 
 **SIMULATED BANK – DEMO DATA.** The PostgreSQL schema for the mock bank and the
-append-only audit log, a loader for the organisers' dummy data, and a
-read-only API for the control service.
+append-only audit log, a loader for the organisers' dummy data, and an
+internal API for the control service.
 
 ## Run it
 
@@ -16,7 +16,7 @@ Then, from `services/bank/`:
 
 ```
 pip install -r requirements.txt
-cp .env.example .env        # fill in the three values, then load them into your shell
+cp .env.example .env        # fill in the relevant values, then load them into your shell
 python -m db.seed
 ```
 
@@ -25,8 +25,8 @@ organisers' Use Case 3 folder; the file is not committed. `BANK_DEMO_TPIN` is
 the four-digit keypad PIN every demo customer shares. Only its salted scrypt
 hash is stored.
 
-The loader creates the tables if they are missing, replaces all bank data, and
-prints a row count per table. It never touches `audit_log`. A changed table
+The loader creates the tables if they are missing, replaces all bank data and
+action results, and prints a row count per table. It leaves `audit_log` intact. A changed table
 definition needs a fresh database, because `CREATE TABLE IF NOT EXISTS` does
 not alter an existing table.
 
@@ -57,6 +57,35 @@ This internal API is for the control service in the simulated environment.
 Keep it private. The control service owns caller verification and masks results
 before forwarding them to conversation or voice.
 
+## Customer verification and card actions
+
+Set `BANK_CONTROL_TOKEN` on the bank service and send the same value from
+Control in `Authorization: Bearer <token>` on the five routes below. This
+credential gates service access. Control still owns caller verification,
+attempt limits, and action confirmation.
+
+| Method and path | Request and response |
+| --- | --- |
+| GET `/customers?mobile_no=...` | A ten-digit registered mobile number. Returns `{"customer_id":"CIF..."}` or `404`. |
+| POST `/customers/{customer_id}/tpin/verify` | Body `{"tpin":"..."}`. Returns `{"verified":true}` or `{"verified":false}`. An unknown customer returns `{"verified":false}`. |
+| POST `/customers/{customer_id}/cards/{card_id}/block` | Send an `Idempotency-Key` header. Returns `{"reference_id":"BLK-..."}`. |
+| POST `/customers/{customer_id}/cards/{card_id}/controls` | Send the same header and a body such as `{"channel":"ECOM","enabled":false}`. Returns `{"reference_id":"CTL-..."}` for an active debit card. Channels are `ECOM`, `POS`, and `ATM`. |
+| GET `/actions/{idempotency_key}` | Returns the committed reference or `404`. Use the exact key sent with the mutation. A key such as `call-01/action-01` is valid. |
+
+Reuse the key when retrying the same operation. The bank commits the card
+change and its result together. Replaying a committed request returns its
+original reference. Reusing the key with different arguments returns `409`.
+After a lost reply, Control can check the action result before announcing
+success. Treat a mutation timeout, lost connection, or server error as an
+unknown outcome and reconcile with the same key. A `404` from the result
+lookup means no committed result is visible at that moment. A request may
+still be in flight. A rejected operation leaves no action record.
+
+For a database created before these endpoints were added, apply
+`db/schema.sql` to create `bank_actions` without reseeding. Resetting the
+demo via the seed loader clears action results, so coordinate the reset
+with Control and QA.
+
 ## Tables
 
 | Table | From the sheet | Notes |
@@ -68,6 +97,7 @@ before forwarding them to conversation or voice.
 | `loans` | Loan and EMI columns | Same |
 | `cards` | Debit and credit card columns | `card_type` is `debit` or `credit`; `status` starts `active` |
 | `transactions` | Last_5_Transactions | Indexed for "latest N for an account" |
+| `bank_actions` | — | One committed result per idempotency key |
 | `audit_log` | — | Mirrors `contracts.audit.AuditRecord`. Updates, deletes and truncates are rejected |
 
 Loaded today: 100 customers, 177 accounts, 67 FDs, 52 loans, 161 cards (79

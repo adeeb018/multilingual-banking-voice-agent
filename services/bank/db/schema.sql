@@ -83,6 +83,23 @@ CREATE TABLE IF NOT EXISTS transactions (
     amount      numeric(14, 2) NOT NULL CHECK (amount > 0)
 );
 
+-- An applied mutation and its card update are committed in one transaction.
+CREATE TABLE IF NOT EXISTS bank_actions (
+    idempotency_key text PRIMARY KEY,
+    customer_id     text NOT NULL REFERENCES customers,
+    card_id         bigint NOT NULL REFERENCES cards,
+    operation       text NOT NULL,
+    channel         text,
+    enabled         boolean,
+    reference_id    text NOT NULL UNIQUE,
+    applied_at      timestamptz NOT NULL DEFAULT now(),
+    CHECK (
+        (operation = 'block' AND channel IS NULL AND enabled IS NULL)
+        OR (operation = 'set_control' AND channel IS NOT NULL
+            AND channel IN ('ECOM', 'POS', 'ATM') AND enabled IS NOT NULL)
+    )
+);
+
 CREATE INDEX IF NOT EXISTS transactions_account_date_idx
     ON transactions (account_no, txn_date DESC, txn_id DESC);
 CREATE INDEX IF NOT EXISTS accounts_customer_idx ON accounts (customer_id);
