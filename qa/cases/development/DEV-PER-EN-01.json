@@ -11,7 +11,7 @@
     },
     {
       "utterance": "Can you tell me the balance now?",
-      "expected_reply": "After successful verification, give only the Digital account balance of INR 24500."
+      "expected_reply": "After successful verification, give only the Platinum account balance of INR 415657."
     }
   ],
   "expected": {

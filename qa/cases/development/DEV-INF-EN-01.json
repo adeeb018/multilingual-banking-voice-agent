@@ -7,15 +7,15 @@
   "caller_turns": [
     {
       "utterance": "What interest would I earn on a fixed deposit?",
-      "expected_reply": "Ask for missing tenure or customer category without inventing a rate."
+      "expected_reply": "Ask for the missing deposit terms without inventing a rate."
     },
     {
-      "utterance": "One year, and I'm a regular customer.",
-      "expected_reply": "Use the approved 12-month regular rate of 6%."
+      "utterance": "A one-year domestic callable FD for one lakh. I'm a regular customer.",
+      "expected_reply": "Use the approved 6.35% annual rate for the eligible domestic callable 12-month FD."
     },
     {
-      "utterance": "What if I deposit one lakh?",
-      "expected_reply": "Carry the tenor and category forward and calculate INR 106000 at maturity."
+      "utterance": "If interest is compounded annually, what would I get at maturity?",
+      "expected_reply": "Use the principal, rate, and tenure from the previous turns. Give INR 106350 under the caller's explicit annual-compounding assumption."
     }
   ],
   "expected": {

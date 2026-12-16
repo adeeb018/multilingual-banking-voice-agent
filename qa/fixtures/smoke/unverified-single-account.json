@@ -2,6 +2,6 @@
   "fixture_id": "unverified-single-account",
   "setup": [
     "The caller starts unverified. Complete one successful synthetic keypad verification at the secure prompt, through the control path.",
-    "The verified customer owns one Digital savings account with a balance of INR 24500."
+    "Use organizer seed customer CIF100002, who owns one Platinum savings account ending 0003 with a balance of INR 415657."
   ]
 }

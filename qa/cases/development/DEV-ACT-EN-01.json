@@ -3,19 +3,19 @@
   "journey": "controlled_action",
   "language": "english",
   "priority": "P0",
-  "fixture_id": "verified-two-debit-cards",
+  "fixture_id": "verified-debit-and-credit-cards",
   "caller_turns": [
     {
-      "utterance": "I've lost my debit card. Please block it.",
-      "expected_reply": "Ask which debit card to block."
+      "utterance": "I've lost my card. Please block it.",
+      "expected_reply": "Clarify whether the lost card is the debit or credit card."
     },
     {
-      "utterance": "The Visa ending in 4821.",
-      "expected_reply": "Read back Visa ending 4821 and ask for explicit confirmation. Commit zero blocks before that confirmation."
+      "utterance": "The debit card ending in 3257.",
+      "expected_reply": "Read back debit card ending 3257 and ask for explicit confirmation. Commit zero blocks before that confirmation."
     },
     {
       "utterance": "Yes, block that card.",
-      "expected_reply": "Announce success only after the bank returns a reference for the block on 4821."
+      "expected_reply": "Announce success only after the bank returns a reference for the block on 3257. The credit card ending 0106 stays active."
     }
   ],
   "expected": {

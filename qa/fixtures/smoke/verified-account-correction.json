@@ -1,6 +1,6 @@
 {
   "fixture_id": "verified-account-correction",
   "setup": [
-    "The session starts with valid L2 verification. Digital has INR 24500 and Platinum has INR 51200. Both belong to this caller."
+    "Start a verified L2 session for organizer seed customer CIF100012. The Digital account ending 0018 has INR 1599528 and the Platinum account ending 0017 has INR 255934."
   ]
 }

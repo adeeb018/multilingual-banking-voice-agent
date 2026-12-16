@@ -12,7 +12,8 @@ from websockets.sync.client import ClientConnection, connect
 
 from qa.runner.models import BankingFixture, Case, Observation, ReplayReply, WebSocketReplay
 
-_LANGUAGES = {"english": "en", "hindi": "hi", "hinglish": "hinglish"}
+# Section A labels both Hindi and code-mixed Hindi speech as hi-IN.
+_LANGUAGES = {"english": "en-IN", "hindi": "hi-IN", "hinglish": "hi-IN"}
 _RESPONSE = TypeAdapter(AgentResponseEvent | ErrorEvent)
 
 

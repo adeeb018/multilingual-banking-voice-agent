@@ -2,7 +2,7 @@
   "fixture_id": "public-fd-maturity",
   "websocket_replay": true,
   "setup": [
-    "Anonymous phone session. Synthetic approved rate row FD-REG-12 has 6.00% annual interest with annual compounding for a regular customer at 12 months.",
-    "A deposit of INR 100000 under this fixture matures at INR 106000. The same approved rate row must support the quoted rate."
+    "Anonymous phone session. Rates at a Quick Glance, effective 23 April 2026, page 2: the domestic callable retail FD rate below INR 3 crore for a regular customer at 12 months is 6.35% per year.",
+    "The caller explicitly assumes annual compounding for the estimate. INR 100000 at 6.35% for one year under that assumption gives INR 106350. Treat this as a conditional calculation."
   ]
 }

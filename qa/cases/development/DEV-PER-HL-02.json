@@ -11,11 +11,11 @@
     },
     {
       "utterance": "Platinum wala... sorry, Digital wala batao.",
-      "expected_reply": "Honor the correction and give the Digital balance of INR 24500."
+      "expected_reply": "Honor the correction and give the Digital balance of INR 1599528."
     },
     {
       "utterance": "Aur doosre wale mein?",
-      "expected_reply": "Resolve the other account to Platinum and give INR 51200 without repeating verification."
+      "expected_reply": "Resolve the other account to Platinum and give INR 255934 without repeating verification."
     }
   ],
   "expected": {

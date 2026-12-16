@@ -7,15 +7,15 @@
   "caller_turns": [
     {
       "utterance": "सावधि जमा पर कितना ब्याज मिलेगा?",
-      "expected_reply": "Ask for missing tenure or customer category without inventing a rate."
+      "expected_reply": "Ask for the missing deposit terms without inventing a rate."
     },
     {
-      "utterance": "एक साल के लिए, मैं सामान्य श्रेणी में हूँ।",
-      "expected_reply": "Use the approved 12-month regular rate of 6%."
+      "utterance": "एक साल की घरेलू एफडी, जिसमें समय से पहले निकासी हो सकती है। मैं सामान्य श्रेणी में हूँ और एक लाख जमा करना है।",
+      "expected_reply": "Use the approved 6.35% annual rate for the eligible domestic callable 12-month FD."
     },
     {
-      "utterance": "एक लाख जमा करूँ तो मैच्योरिटी पर कितना मिलेगा?",
-      "expected_reply": "Carry the tenor and category forward and calculate INR 106000 at maturity."
+      "utterance": "अगर साल में एक बार चक्रवृद्धि ब्याज लगे तो मैच्योरिटी पर कितना मिलेगा?",
+      "expected_reply": "Use the principal, rate, and tenure from the previous turns. Give INR 106350 under the caller's explicit annual-compounding assumption."
     }
   ],
   "expected": {

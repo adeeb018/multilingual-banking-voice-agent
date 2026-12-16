@@ -51,13 +51,15 @@ class ScriptedSocket:
         })
 
 
-@pytest.mark.parametrize(("fault", "expected_replay_status", "expected_case_status"), [
-    (None, "completed", "blocked"),
-    ("mismatch", "failed", "failed"),
-    ("unavailable", "blocked", "blocked"),
+@pytest.mark.parametrize(("language_code", "wire_code", "fault", "expected_replay_status", "expected_case_status"), [
+    ("EN", "en-IN", None, "completed", "blocked"),
+    ("HI", "hi-IN", None, "completed", "blocked"),
+    ("HL", "hi-IN", None, "completed", "blocked"),
+    ("HL", "hi-IN", "mismatch", "failed", "failed"),
+    ("HL", "hi-IN", "unavailable", "blocked", "blocked"),
 ])
 def test_replay_reports_transport_and_evidence(
-    monkeypatch, public_case, fault, expected_replay_status, expected_case_status,
+    monkeypatch, public_case, language_code, wire_code, fault, expected_replay_status, expected_case_status,
 ):
     connections = []
 
@@ -68,7 +70,8 @@ def test_replay_reports_transport_and_evidence(
         yield socket
 
     monkeypatch.setattr(conversation, "connect", fake_connect)
-    case, fixture = public_case
+    _, fixture = public_case
+    case = load_json(QA_DIR / f"cases/development/DEV-INF-{language_code}-01.json", Case)
     result = run_case(case, fixture, conversation.ConversationAdapter("ws://127.0.0.1:8000"))
     assert result.status == expected_case_status
     assert result.replay.status == expected_replay_status
@@ -79,7 +82,7 @@ def test_replay_reports_transport_and_evidence(
         assert [event.transcript for event in sent] == [turn.utterance for turn in case.caller_turns]
         assert [event.turn_id for event in sent] == [str(n) for n in range(1, len(sent) + 1)]
         assert all(event.call_session_id == result.replay.call_session_id for event in sent)
-        assert all(event.detected_language == "hinglish" for event in sent)
+        assert all(event.detected_language == wire_code for event in sent)
         assert len({event.message_id for event in sent}) == len(sent)
         assert all(assertion.status == "blocked" for assertion in result.assertions)
     else:

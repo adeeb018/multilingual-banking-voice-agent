@@ -7,15 +7,15 @@
   "caller_turns": [
     {
       "utterance": "FD ka interest kitna milega?",
-      "expected_reply": "Ask for missing tenure or customer category without inventing a rate."
+      "expected_reply": "Ask for the missing deposit terms without inventing a rate."
     },
     {
-      "utterance": "Ek saal ke liye, regular customer hoon.",
-      "expected_reply": "Use the approved 12-month regular rate of 6%."
+      "utterance": "Ek saal ki domestic callable FD, ek lakh ki. Main regular customer hoon.",
+      "expected_reply": "Use the approved 6.35% annual rate for the eligible domestic callable 12-month FD."
     },
     {
-      "utterance": "Agar ek lakh daalun toh maturity kitni hogi?",
-      "expected_reply": "Carry the tenor and category forward and calculate INR 106000 at maturity."
+      "utterance": "Agar interest annually compound ho, toh maturity pe kitna milega?",
+      "expected_reply": "Use the principal, rate, and tenure from the previous turns. Give INR 106350 under the caller's explicit annual-compounding assumption."
     }
   ],
   "expected": {
