@@ -11,6 +11,7 @@ export async function openCapture({ level, voice, quiet }) {
   let started
   let lastVoice
   let voicedFrames = 0
+  let speechOnset
   let lastUpdate = 0
   try {
     await context.resume()
@@ -27,10 +28,15 @@ export async function openCapture({ level, voice, quiet }) {
         level(rms)
         lastUpdate = now
       }
-      voicedFrames = rms >= .024 ? voicedFrames + 1 : 0
+      if (rms >= .024) {
+        if (!voicedFrames) speechOnset = performance.now()
+        voicedFrames += 1
+      } else {
+        voicedFrames = 0
+      }
       if (voicedFrames >= 3) {
         if (recorder?.state === 'recording') lastVoice = now
-        else voice()
+        else voice(speechOnset)
       }
       if (recorder?.state === 'recording' &&
           ((lastVoice && now - lastVoice >= 950) || (!lastVoice && now - started >= 5500) || now - started >= 25_000)) quiet()

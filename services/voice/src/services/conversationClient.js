@@ -1,5 +1,20 @@
 const timeoutMs = 30_000
 
+export function createTranscriptEvent({ callSessionId, turnId, transcript, confidence, language, bargeIn }) {
+  return {
+    event: 'user_transcript',
+    schema_version: 1,
+    message_id: crypto.randomUUID(),
+    call_session_id: callSessionId,
+    turn_id: String(turnId),
+    occurred_at: new Date().toISOString(),
+    transcript,
+    stt_confidence: confidence,
+    detected_language: language,
+    barge_in: bargeIn,
+  }
+}
+
 export function openConversation(baseUrl, sessionId) {
   const url = new URL(baseUrl)
   if (!['ws:', 'wss:'].includes(url.protocol)) throw new Error('The conversation URL must start with ws:// or wss://.')
