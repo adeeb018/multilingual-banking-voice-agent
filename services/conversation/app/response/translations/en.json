@@ -68,6 +68,7 @@
   "human_handoff_confirmed": "I am connecting you to {queue_name} now.",
   "human_handoff_confirmed_with_ref": "I am connecting you to {queue_name} now. Your handoff reference ID is {handoff_id}.",
   "kb_result": "According to our banking information: {answer}",
+  "kb_grounded_source": "{answer} (Source: {sources})",
   "kb_empty": "I could not find specific details about that in our banking information. Would you like me to connect you with a support agent?",
   "ask_fd_tenure": "For how long would you like the fixed deposit? Please share the tenure in months or days.",
   "ask_loan_type": "Which loan interest rate would you like to know, such as personal loan, housing loan, car loan, education loan, or gold loan?",

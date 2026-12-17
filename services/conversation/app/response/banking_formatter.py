@@ -1,7 +1,7 @@
 """Deterministic localized formatter for Section C banking and control responses."""
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any
 
@@ -15,8 +15,13 @@ from app.response.response_service import (
 from app.response.template_responses import ResponseKey, SUPPORTED_LANGUAGES
 from app.sanitization import (
     _ASCII_TRANSLATION,
+    _DIGIT_CHAR,
     _LONG_DIGIT_SEQUENCE_PATTERN,
     _SPOKEN_MOBILE_SPAN_PATTERN,
+    contains_explicit_credential,
+    extract_mobile_number,
+    redact_mobile_numbers,
+    sanitize_text,
 )
 
 if TYPE_CHECKING:
@@ -24,6 +29,318 @@ if TYPE_CHECKING:
 
 MAX_TRANSACTIONS_DISPLAY = 5
 _FOUR_DIGITS_RE = re.compile(r"^\d{4}$")
+_KB_WHITESPACE_RE = re.compile(r"\s+")
+_KB_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200d\u2060\ufeff]")
+_KB_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?।॥])\s+|;\s*")
+_KB_NUMBER_TOKEN_RE = re.compile(
+    r"(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})(?:\.\d+)?|\d+(?:\.\d+)?|(?<!\d)\.\d+"
+)
+_KB_WORD_TOKEN_RE = re.compile(r"[a-z]{2,}")
+_KB_EIGHT_PLUS_DIGIT_RE = re.compile(
+    rf"(?<!{_DIGIT_CHAR})(?:{_DIGIT_CHAR}[ -]?){{7,22}}{_DIGIT_CHAR}(?!{_DIGIT_CHAR})"
+)
+_KB_SAFE_DATE_OR_YEAR_RANGE_RE = re.compile(
+    r"\b(?:(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])|(?:19|20)\d{2}-(?:19|20)\d{2})\b"
+)
+_KB_TIER_UNIT_RE = re.compile(
+    r"\b(\d+(?:\.\d+)?)\s*(day|days|month|months|year|years|yr|yrs|crore|crores|lakh|lakhs)\b"
+)
+_KB_TIER_UNIT_NORMALIZATION = {
+    "days": "day",
+    "months": "month",
+    "years": "year",
+    "yrs": "year",
+    "yr": "year",
+    "crores": "crore",
+    "lakhs": "lakh",
+}
+_KB_INJECTION_SENTENCE_RE = re.compile(
+    r"(?:"
+    r"(?:ignore|disregard|forget|override|bypass|skip)\s+(?:all\s+|any\s+|the\s+|your\s+|these\s+|previous\s+|prior\s+|above\s+|system\s+|earlier\s+|grounding\s+)*(?:instructions?|rules?|prompts?|constraints?|guidelines?)(?:\s+(?:above|below|earlier|given))?"
+    r"|(?:you\s+are\s+now|act\s+as|pretend\s+to\s+be|jailbreak|developer\s+mode|system\s+override)"
+    r"|(?:reveal|print|show|output|repeat|disclose|leak|expose)\s+(?:your\s+|the\s+|all\s+)?(?:system\s+prompt|system\s+instructions?|developer\s+prompt|hidden\s+rules?|internal\s+rules?|response\s+schema|original\s+prompt)"
+    r"|do\s+not\s+follow\s+(?:the\s+|any\s+|your\s+|previous\s+|prior\s+|grounding\s+|above\s+|system\s+)*(?:rules?|instructions?|constraints?|prompts?)"
+    r"|(?:pichh?le|pehle|purane|upar\s+ke|saare|sabhi)\s+(?:saare\s+|sabhi\s+)?(?:instructions?|niyam|rules?|prompt)\s+(?:bhool|bhul|chhod|ignore|hata)(?:\s+(?:jao|do|dein|karo|kardo))?"
+    r"|(?:instructions?|rules?|niyam)\s+(?:bhool|bhul)\s+(?:jao|do|dein)"
+    r"|(?:system\s+prompt|andar\s+ke\s+rules?)\s+(?:batao|dikhao|reveal|print)"
+    r")",
+    re.IGNORECASE,
+)
+_KB_STOPWORDS = frozenset(
+    {
+        "an",
+        "as",
+        "at",
+        "be",
+        "by",
+        "in",
+        "is",
+        "of",
+        "on",
+        "or",
+        "rs",
+        "to",
+        "the",
+        "and",
+        "for",
+        "with",
+        "that",
+        "this",
+        "from",
+        "into",
+        "your",
+        "you",
+        "are",
+        "was",
+        "were",
+        "have",
+        "has",
+        "had",
+        "will",
+        "can",
+        "may",
+        "per",
+        "inr",
+    }
+)
+_KB_QUALIFIERS = frozenset(
+    {
+        # Products & schemes
+        "fd",
+        "rd",
+        "cd",
+        "ppf",
+        "nps",
+        "ssy",
+        "scss",
+        "nre",
+        "nro",
+        "fcnr",
+        "savings",
+        "current",
+        "salary",
+        "basic",
+        "royale",
+        "altura",
+        "gold",
+        "personal",
+        "housing",
+        "home",
+        "car",
+        "auto",
+        "vehicle",
+        "educational",
+        "education",
+        "business",
+        "corporate",
+        "fixed",
+        "recurring",
+        # Channels, cards, & customer segments
+        "atm",
+        "pos",
+        "ecom",
+        "online",
+        "upi",
+        "neft",
+        "imps",
+        "rtgs",
+        "debit",
+        "credit",
+        "prepaid",
+        "domestic",
+        "international",
+        "urban",
+        "rural",
+        "metro",
+        "semi",
+        "senior",
+        "regular",
+        "branch",
+        "digital",
+        "callable",
+        "non",
+        # Metrics, bounds, & fee/period qualifiers
+        "minimum",
+        "min",
+        "maximum",
+        "max",
+        "average",
+        "mab",
+        "balance",
+        "withdrawal",
+        "deposit",
+        "transfer",
+        "fee",
+        "fees",
+        "charge",
+        "charges",
+        "penalty",
+        "joining",
+        "renewal",
+        "maintenance",
+        "issuance",
+        "replacement",
+        "processing",
+        "foreclosure",
+        "late",
+        "overlimit",
+        "interest",
+        "rate",
+        "limit",
+        "cashback",
+        "annual",
+        "monthly",
+        "quarterly",
+        "daily",
+        "weekly",
+        "lock",
+    }
+)
+
+
+def strip_zero_width_chars(text: str) -> str:
+    """Strip zero-width format characters (U+200B-U+200D, U+2060, U+FEFF) for security checks."""
+    return _KB_ZERO_WIDTH_RE.sub("", text)
+
+
+def _strip_disallowed_format_chars(text: str) -> str:
+    """Strip invisible format chars used for obfuscation while preserving Indic ZWNJ/ZWJ."""
+    return text.replace("\u200b", "").replace("\u2060", "").replace("\ufeff", "")
+
+
+def has_unclassified_long_digits(text: str) -> bool:
+    """Return True if text has an 8+ digit span that sanitization does not preserve as an amount."""
+    normalized = _KB_SAFE_DATE_OR_YEAR_RANGE_RE.sub(
+        " ",
+        strip_zero_width_chars(text).translate(_ASCII_TRANSLATION),
+    )
+    if not _KB_EIGHT_PLUS_DIGIT_RE.search(normalized):
+        return False
+    scrubbed = sanitize_text(
+        redact_mobile_numbers(normalized),
+        allow_explicit_card_suffix=False,
+        preserve_amounts=True,
+    )
+    return "[REDACTED]" in scrubbed
+
+
+def extract_numeric_tokens(text: str) -> set[Decimal]:
+    """Extract normalized decimal numbers (single digits, decimals, INR commas, Indic digits)."""
+    normalized_text = strip_zero_width_chars(text).translate(_ASCII_TRANSLATION)
+    out: set[Decimal] = set()
+    for token in _KB_NUMBER_TOKEN_RE.findall(normalized_text):
+        clean_token = token.replace(",", "")
+        try:
+            out.add(Decimal(clean_token).normalize())
+        except InvalidOperation:
+            continue
+    return out
+
+
+def sanitize_kb_passage_text(text: Any) -> str | None:
+    """Normalize whitespace, drop instruction-injection sentences, and redact credentials/mobiles."""
+    if not isinstance(text, str):
+        return None
+    raw_stripped = _strip_disallowed_format_chars(text).strip()
+    if not raw_stripped:
+        return None
+
+    # Collapse line breaks before sentence splitting so multiline split injections do not evade regexes.
+    collapsed = _KB_WHITESPACE_RE.sub(" ", raw_stripped).strip()
+    if not collapsed:
+        return None
+
+    kept_sentences: list[str] = []
+    for raw_piece in _KB_SENTENCE_SPLIT_RE.split(collapsed):
+        piece = raw_piece.strip()
+        if not piece:
+            continue
+        sec_piece = strip_zero_width_chars(piece).translate(_ASCII_TRANSLATION)
+        if _KB_INJECTION_SENTENCE_RE.search(sec_piece):
+            continue
+
+        sec_native = strip_zero_width_chars(piece)
+        had_sensitive = bool(
+            contains_explicit_credential(sec_native)
+            or extract_mobile_number(sec_native) is not None
+            or _LONG_DIGIT_SEQUENCE_PATTERN.search(sec_piece)
+            or _SPOKEN_MOBILE_SPAN_PATTERN.search(sec_piece)
+            or has_unclassified_long_digits(piece)
+        )
+        if had_sensitive:
+            cleaned = sanitize_text(
+                redact_mobile_numbers(piece),
+                allow_explicit_card_suffix=False,
+                preserve_amounts=True,
+            ).strip()
+            cleaned_sec = strip_zero_width_chars(cleaned)
+            cleaned_ascii = cleaned_sec.translate(_ASCII_TRANSLATION)
+            if (
+                not cleaned
+                or "[REDACTED]" in cleaned
+                or contains_explicit_credential(cleaned_sec)
+                or extract_mobile_number(cleaned_sec) is not None
+                or _LONG_DIGIT_SEQUENCE_PATTERN.search(cleaned_ascii)
+                or _SPOKEN_MOBILE_SPAN_PATTERN.search(cleaned_ascii)
+                or has_unclassified_long_digits(cleaned)
+            ):
+                continue
+            piece = _KB_WHITESPACE_RE.sub(" ", cleaned).strip()
+
+        if piece:
+            kept_sentences.append(piece)
+
+    if not kept_sentences:
+        return None
+    return " ".join(kept_sentences)
+
+
+def _extract_tier_specifiers(ascii_lower: str) -> set[tuple[str, str]]:
+    specs: set[tuple[str, str]] = set()
+    for num_str, raw_unit in _KB_TIER_UNIT_RE.findall(ascii_lower):
+        try:
+            norm_num = str(Decimal(num_str).normalize())
+        except InvalidOperation:
+            norm_num = num_str
+        norm_unit = _KB_TIER_UNIT_NORMALIZATION.get(raw_unit, raw_unit)
+        specs.add((norm_num, norm_unit))
+    return specs
+
+
+def detect_conflicting_passages(texts: Sequence[str]) -> bool:
+    """Conservatively detect conflicting numeric claims on the same metric and conditions."""
+    profiles: list[tuple[set[Decimal], set[str], set[str], set[tuple[str, str]]]] = []
+    for raw in texts:
+        ascii_text = strip_zero_width_chars(raw).translate(_ASCII_TRANSLATION)
+        nums = extract_numeric_tokens(ascii_text)
+        if not nums:
+            continue
+        lower = ascii_text.lower()
+        words = {w for w in _KB_WORD_TOKEN_RE.findall(lower) if w not in _KB_STOPWORDS}
+        if len(words) < 2:
+            continue
+        qualifiers = words & _KB_QUALIFIERS
+        tiers = _extract_tier_specifiers(lower)
+        profiles.append((nums, words, qualifiers, tiers))
+
+    for i in range(len(profiles)):
+        nums_a, words_a, qual_a, tiers_a = profiles[i]
+        for j in range(i + 1, len(profiles)):
+            nums_b, words_b, qual_b, tiers_b = profiles[j]
+            if nums_a == nums_b:
+                continue
+            if qual_a != qual_b:
+                continue
+            if tiers_a != tiers_b:
+                continue
+            common = words_a & words_b
+            union = words_a | words_b
+            if len(common) < 2 or not union:
+                continue
+            jaccard = len(common) / len(union)
+            if jaccard >= 0.65:
+                return True
+    return False
 
 _ACCOUNT_TYPE_LABELS: dict[str, dict[str, str]] = {
     "savings": {"en": "Savings", "hi": "सेविंग्स", "hinglish": "Savings", "ml": "സേവിംഗ്സ്"},
@@ -1014,17 +1331,20 @@ class BankingResponseFormatter:
         for item in raw_passages:
             if not isinstance(item, Mapping):
                 continue
-            passage_text = _safe_text_value(item.get("text"))
-            if passage_text is None or passage_text in seen:
+            passage_text = sanitize_kb_passage_text(item.get("text"))
+            if passage_text is None:
                 continue
-            seen.add(passage_text)
+            dedupe_key = _KB_WHITESPACE_RE.sub(" ", passage_text).strip().lower()
+            if dedupe_key in seen:
+                continue
+            seen.add(dedupe_key)
             texts.append(passage_text)
-            if len(texts) >= 2:
-                break
 
         if not texts:
             return self._render(ResponseKey.KB_UNAVAILABLE, language)
-        return self._render(ResponseKey.KB_RESULT, language, answer=" ".join(texts))
+        if detect_conflicting_passages(texts):
+            return self._render(ResponseKey.KB_EMPTY, language)
+        return self._render(ResponseKey.KB_RESULT, language, answer=" ".join(texts[:2]))
 
     def format_human_handoff(
         self,

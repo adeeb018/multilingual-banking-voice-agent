@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from pydantic import SecretStr
+from pydantic import BaseModel, SecretStr
 
 from app.nlu.errors import (
     NLUConfigurationError,
@@ -50,6 +50,22 @@ class OpenRouterClient:
 
     async def generate_json(self, nlu_input: NLUInput) -> str:
         """Request structured JSON and return the assistant message content."""
+        return await self.generate_structured(
+            system_instruction=SYSTEM_INSTRUCTIONS,
+            user_content=nlu_input.model_dump_json(),
+            response_model=NLUResult,
+            schema_name="NLUResult",
+        )
+
+    async def generate_structured(
+        self,
+        *,
+        system_instruction: str,
+        user_content: str,
+        response_model: type[BaseModel],
+        schema_name: str,
+    ) -> str:
+        """Request strict schema-constrained JSON using the configured OpenRouter client."""
         if not self._api_key:
             raise NLUConfigurationError("OPENROUTER_API_KEY is not configured.")
 
@@ -58,15 +74,15 @@ class OpenRouterClient:
             response = await client.chat.completions.create(
                 model=self.model,
                 messages=[
-                    {"role": "system", "content": SYSTEM_INSTRUCTIONS},
-                    {"role": "user", "content": nlu_input.model_dump_json()},
+                    {"role": "system", "content": system_instruction},
+                    {"role": "user", "content": user_content},
                 ],
                 response_format={
                     "type": "json_schema",
                     "json_schema": {
-                        "name": "NLUResult",
+                        "name": schema_name,
                         "strict": True,
-                        "schema": _strict_json_schema(),
+                        "schema": _strict_json_schema(response_model),
                     },
                 },
                 extra_body={"provider": {"require_parameters": True}},
@@ -119,9 +135,9 @@ def _raise_controlled_api_error(error: Exception) -> None:
     raise NLUNetworkError("OpenRouter request failed.") from error
 
 
-def _strict_json_schema() -> dict[str, Any]:
+def _strict_json_schema(schema_model: type[BaseModel] = NLUResult) -> dict[str, Any]:
     """Make Pydantic's generated schema conform to strict JSON-schema rules."""
-    schema = NLUResult.model_json_schema()
+    schema = schema_model.model_json_schema()
 
     def require_all_properties(node: dict[str, Any]) -> None:
         properties = node.get("properties")

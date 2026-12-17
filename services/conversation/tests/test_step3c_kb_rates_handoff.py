@@ -30,7 +30,8 @@ from app.nlu.schemas import (
     RateProduct,
     Sentiment,
 )
-from app.response import SupportedLanguage, banking_formatter
+from app.response import SupportedLanguage, banking_formatter, kb_responder
+from app.response.kb_responder import KBGroundedAnswer
 from app.state.conversation_state import ConversationState
 
 
@@ -101,6 +102,17 @@ def test_l0_kb_search_success_empty_malformed_refused_and_timeout(
         return _make_result(Intent.KB_QUERY)
 
     monkeypatch.setattr(nlu_service, "analyze", fake_analyze)
+
+    class _MockKBProvider:
+        async def generate_structured(self, **kwargs: Any) -> str:
+            return KBGroundedAnswer(
+                answer="Minimum average monthly balance is INR 5000 for urban branches.",
+                grounded=True,
+                insufficient_evidence=False,
+                used_source_ids=["kb-1"],
+            ).model_dump_json()
+
+    monkeypatch.setattr(kb_responder, "_provider_client", _MockKBProvider())
 
     # 1. Success at L0 without customer identification
     client_ok, reqs_ok = _mock_control(
@@ -962,6 +974,17 @@ def test_workflow_switch_acceptance_to_general_kb_searches_original_sanitized_qu
         return next(results)
 
     monkeypatch.setattr(nlu_service, "analyze", fake_analyze)
+
+    class _MockSwitchKBProvider:
+        async def generate_structured(self, **kwargs: Any) -> str:
+            return KBGroundedAnswer(
+                answer="Branches operate 9:30 AM to 4:00 PM.",
+                grounded=True,
+                insufficient_evidence=False,
+                used_source_ids=["kb-2"],
+            ).model_dump_json()
+
+    monkeypatch.setattr(kb_responder, "_provider_client", _MockSwitchKBProvider())
 
     client, reqs = _mock_control(
         lambda req, body: httpx.Response(

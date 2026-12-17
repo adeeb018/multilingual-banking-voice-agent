@@ -25,7 +25,7 @@ from app.handlers.intent_handlers import (
     build_text_response,
 )
 from app.nlu.schemas import ConfirmationSignal, Intent, NLUResult
-from app.response import ResponseKey, banking_formatter
+from app.response import ResponseKey, banking_formatter, kb_responder
 from app.router.intent_router import RouteDecision, RouteTarget
 from app.sanitization import redact_mobile_numbers, sanitize_text
 from app.state.conversation_state import ConversationState
@@ -361,12 +361,16 @@ async def _execute_kb_search(
             nlu_language=result.language,
         )
 
-    localized = banking_formatter.format_knowledge_search(ctrl_resp, language)
+    kb_result = await kb_responder.generate_answer(
+        question=sanitized_query,
+        control_response=ctrl_resp,
+        language=language,
+    )
     return build_text_response(
         event,
         state,
-        text=localized.text,
-        language=localized.language,
+        text=kb_result.text,
+        language=kb_result.language,
         response_type=ResponseType.KB_QUERY,
     )
 

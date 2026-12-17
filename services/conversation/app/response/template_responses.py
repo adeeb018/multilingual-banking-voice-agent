@@ -80,6 +80,7 @@ class ResponseKey(StrEnum):
     HUMAN_HANDOFF_CONFIRMED = "human_handoff_confirmed"
     HUMAN_HANDOFF_CONFIRMED_WITH_REF = "human_handoff_confirmed_with_ref"
     KB_RESULT = "kb_result"
+    KB_GROUNDED_SOURCE = "kb_grounded_source"
     KB_EMPTY = "kb_empty"
     ASK_FD_TENURE = "ask_fd_tenure"
     ASK_LOAN_TYPE = "ask_loan_type"
