@@ -24,9 +24,11 @@ SECTION_B_ROOT = Path(__file__).resolve().parents[1]
 if str(SECTION_B_ROOT) not in sys.path:
     sys.path.insert(0, str(SECTION_B_ROOT))
 
+from contracts import Operation
+
 from app.nlu.schemas import Intent
 from app.nlu.service import NLUService
-from app.state.conversation_state import ConversationState
+from app.state.conversation_state import ConversationState, PendingAction
 
 
 @dataclass
@@ -37,7 +39,7 @@ class Case:
     expected_intent: Intent
     current_intent: str | None = None
     current_step: str = "awaiting_transcript"
-    pending_action: dict | None = None
+    pending_action: PendingAction | None = None
     history: list[dict[str, str]] | None = None
     expected_card_last4: str | None = None
 
@@ -109,10 +111,11 @@ CASES = [
         Intent.CONFIRMATION,
         current_intent="BLOCK_CARD",
         current_step="awaiting_confirmation",
-        pending_action={
-            "action": "BLOCK_CARD",
-            "status": "PENDING_CONFIRMATION",
-        },
+        pending_action=PendingAction(
+            action_id="AC-1",
+            confirmation_token="tok-1",
+            operation=Operation.REQUEST_CARD_BLOCK,
+        ),
     ),
     Case(
         "Cancel a pending action",
@@ -121,10 +124,11 @@ CASES = [
         Intent.CANCELLATION,
         current_intent="BLOCK_CARD",
         current_step="awaiting_confirmation",
-        pending_action={
-            "action": "BLOCK_CARD",
-            "status": "PENDING_CONFIRMATION",
-        },
+        pending_action=PendingAction(
+            action_id="AC-1",
+            confirmation_token="tok-1",
+            operation=Operation.REQUEST_CARD_BLOCK,
+        ),
     ),
 ]
 

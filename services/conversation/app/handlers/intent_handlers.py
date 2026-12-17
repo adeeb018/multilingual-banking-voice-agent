@@ -149,8 +149,13 @@ def handle_route(
                 previous_step=state.current_step,
                 previous_entities=dict(state.entities),
                 previous_pending_action=(
-                    dict(state.pending_action)
+                    state.pending_action.model_copy(deep=True)
                     if state.pending_action is not None
+                    else None
+                ),
+                previous_pending_control_request=(
+                    state.pending_control_request.model_copy(deep=True)
+                    if state.pending_control_request is not None
                     else None
                 ),
             )
@@ -196,72 +201,18 @@ def _continue_workflow(
         )
     _merge_entities(state, result)
 
-    if workflow_intent == Intent.BLOCK_CARD:
+    if workflow_intent in {Intent.BLOCK_CARD, Intent.CARD_CONTROL}:
         if state.current_step == "awaiting_confirmation" or state.pending_action is not None:
-            if result.confirmation_signal == ConfirmationSignal.YES:
-                response = _response(
-                    event,
-                    result,
-                    state,
-                    ResponseKey.CONFIRMATION_RECORDED,
-                    ResponseType.CONFIRMATION_RECEIVED,
-                )
-                _complete_workflow(state)
-                state.current_step = "confirmation_received_pending_section_c"
-                return response
-            if result.confirmation_signal == ConfirmationSignal.NO:
-                _clear_local_workflow(state)
-                return _response(
-                    event,
-                    result,
-                    state,
-                    ResponseKey.LOCAL_CANCELLATION_NOTICE,
-                    ResponseType.CANCELLED,
-                )
-            return _response(
-                event,
-                result,
-                state,
-                ResponseKey.CONFIRMATION_CLARIFICATION,
-                ResponseType.CONFIRMATION_CLARIFICATION,
-            )
+            return _handle_pending_confirmation(event, result, state)
 
-        if (
-            state.current_step == "selecting_card"
-            and contains_explicit_credential(event.transcript)
-            and extract_card_suffix(event.transcript) is None
-        ):
-            return _response(
-                event,
-                result,
-                state,
-                ResponseKey.SECURITY_WARNING,
-                ResponseType.MISSING_INFORMATION,
-            )
-
-        if not _has_entity(state, "card_last4"):
-            extracted_suffix = extract_card_suffix(event.transcript)
-            if extracted_suffix is not None:
-                state.entities["card_last4"] = extracted_suffix
-
-        if not _has_entity(state, "card_type"):
-            state.current_step = "selecting_card"
-            return _response(
-                event,
-                result,
-                state,
-                ResponseKey.ASK_CARD_TYPE_OR_LAST_FOUR,
-                ResponseType.MISSING_INFORMATION,
-            )
-        if not _has_entity(state, "card_last4"):
-            state.current_step = "selecting_card"
-            return _response(
-                event,
-                result,
-                state,
-                ResponseKey.ASK_CARD_LAST_FOUR,
-                ResponseType.MISSING_INFORMATION,
-            )
+        missing_step = _collect_card_selection_entities(
+            event,
+            result,
+            state,
+            require_card_type=(workflow_intent == Intent.BLOCK_CARD),
+        )
+        if missing_step is not None:
+            return missing_step
 
         state.current_step = "awaiting_intent_routing"
         return _response(
@@ -328,9 +279,14 @@ def _handle_new_intent(
         )
         _complete_workflow(state)
         return response
-    if decision.target == RouteTarget.BLOCK_CARD:
+    if decision.target in {RouteTarget.BLOCK_CARD, RouteTarget.CARD_CONTROL}:
+        workflow_intent = (
+            Intent.CARD_CONTROL
+            if decision.target == RouteTarget.CARD_CONTROL
+            else Intent.BLOCK_CARD
+        )
         return _continue_workflow(
-            decision.model_copy(update={"workflow_intent": Intent.BLOCK_CARD}),
+            decision.model_copy(update={"workflow_intent": workflow_intent}),
             event,
             result,
             state,
@@ -368,12 +324,95 @@ def _has_entity(state: ConversationState, name: str) -> bool:
     return value is not None and value != "UNKNOWN" and value != ""
 
 
+def _handle_pending_confirmation(
+    event: UserTranscriptEvent,
+    result: NLUResult,
+    state: ConversationState,
+) -> AgentResponseEvent:
+    """Handle local confirmation YES/NO/UNCLEAR before Section C execution."""
+    if result.confirmation_signal == ConfirmationSignal.YES:
+        response = _response(
+            event,
+            result,
+            state,
+            ResponseKey.CONFIRMATION_RECORDED,
+            ResponseType.CONFIRMATION_RECEIVED,
+        )
+        _complete_workflow(state)
+        state.current_step = "confirmation_received_pending_section_c"
+        return response
+    if result.confirmation_signal == ConfirmationSignal.NO:
+        _clear_local_workflow(state)
+        return _response(
+            event,
+            result,
+            state,
+            ResponseKey.LOCAL_CANCELLATION_NOTICE,
+            ResponseType.CANCELLED,
+        )
+    return _response(
+        event,
+        result,
+        state,
+        ResponseKey.CONFIRMATION_CLARIFICATION,
+        ResponseType.CONFIRMATION_CLARIFICATION,
+    )
+
+
+def _collect_card_selection_entities(
+    event: UserTranscriptEvent,
+    result: NLUResult,
+    state: ConversationState,
+    *,
+    require_card_type: bool,
+) -> AgentResponseEvent | None:
+    """Collect safe card selection attributes while rejecting bare credentials."""
+    if (
+        state.current_step == "selecting_card"
+        and contains_explicit_credential(event.transcript)
+        and extract_card_suffix(event.transcript) is None
+    ):
+        return _response(
+            event,
+            result,
+            state,
+            ResponseKey.SECURITY_WARNING,
+            ResponseType.MISSING_INFORMATION,
+        )
+
+    if not _has_entity(state, "card_last4"):
+        extracted_suffix = extract_card_suffix(event.transcript)
+        if extracted_suffix is not None:
+            state.entities["card_last4"] = extracted_suffix
+
+    if require_card_type and not _has_entity(state, "card_type"):
+        state.current_step = "selecting_card"
+        return _response(
+            event,
+            result,
+            state,
+            ResponseKey.ASK_CARD_TYPE_OR_LAST_FOUR,
+            ResponseType.MISSING_INFORMATION,
+        )
+    if not _has_entity(state, "card_last4"):
+        state.current_step = "selecting_card"
+        return _response(
+            event,
+            result,
+            state,
+            ResponseKey.ASK_CARD_LAST_FOUR,
+            ResponseType.MISSING_INFORMATION,
+        )
+    return None
+
+
 def _clear_local_workflow(state: ConversationState) -> None:
     """Clear only Section B context; does not cancel any Section C preparation."""
     state.current_intent = None
     state.current_step = "awaiting_transcript"
     state.entities = {}
     state.pending_auth_intent = None
+    state.pending_control_request = None
     state.pending_action = None
     state.pending_switch = None
     state.card_suffix_turn_ids = []
@@ -435,6 +474,7 @@ def _handle_workflow_switch_confirmation(
         state.pending_switch = None
         state.entities = {}
         state.pending_auth_intent = None
+        state.pending_control_request = None
         state.pending_action = None
         state.card_suffix_turn_ids = []
         target_decision = decision.model_copy(
@@ -474,8 +514,13 @@ def _resume_previous_workflow(
     state.current_intent = pending_switch.previous_intent.value
     state.current_step = pending_switch.previous_step
     state.entities = dict(pending_switch.previous_entities)
+    state.pending_control_request = (
+        pending_switch.previous_pending_control_request.model_copy(deep=True)
+        if pending_switch.previous_pending_control_request is not None
+        else None
+    )
     state.pending_action = (
-        dict(pending_switch.previous_pending_action)
+        pending_switch.previous_pending_action.model_copy(deep=True)
         if pending_switch.previous_pending_action is not None
         else None
     )
@@ -489,20 +534,25 @@ def _resume_previous_workflow(
             ResponseType.MISSING_INFORMATION,
         )
 
-    if pending_switch.previous_intent == Intent.BLOCK_CARD:
+    if pending_switch.previous_intent in {Intent.BLOCK_CARD, Intent.CARD_CONTROL}:
         if state.current_step == "awaiting_confirmation" or state.pending_action is not None:
+            action_text = (
+                "blocking this card"
+                if pending_switch.previous_intent == Intent.BLOCK_CARD
+                else "updating your card controls"
+            )
             return _response(
                 event,
                 result,
                 state,
                 ResponseKey.ASK_CONFIRMATION,
                 ResponseType.MISSING_INFORMATION,
-                action="blocking this card",
+                action=action_text,
             )
         decision = RouteDecision(
             target=RouteTarget.CONTINUE_WORKFLOW,
-            intent=Intent.BLOCK_CARD,
-            workflow_intent=Intent.BLOCK_CARD,
+            intent=pending_switch.previous_intent,
+            workflow_intent=pending_switch.previous_intent,
             reason="Resume the previous workflow after rejecting a switch.",
         )
         return _continue_workflow(decision, event, result, state)
@@ -523,6 +573,7 @@ def _target_route_for_intent(intent: Intent) -> RouteTarget:
         Intent.KB_QUERY: RouteTarget.KB_QUERY,
         Intent.PERSONAL_BANKING_QUERY: RouteTarget.PERSONAL_BANKING_QUERY,
         Intent.BLOCK_CARD: RouteTarget.BLOCK_CARD,
+        Intent.CARD_CONTROL: RouteTarget.CARD_CONTROL,
         Intent.OTHER_BANKING_ACTION: RouteTarget.OTHER_BANKING_ACTION,
     }.get(intent, RouteTarget.CLARIFICATION)
 
@@ -536,8 +587,13 @@ def _restore_previous_workflow(state: ConversationState) -> None:
     state.current_intent = pending_switch.previous_intent.value
     state.current_step = pending_switch.previous_step
     state.entities = dict(pending_switch.previous_entities)
+    state.pending_control_request = (
+        pending_switch.previous_pending_control_request.model_copy(deep=True)
+        if pending_switch.previous_pending_control_request is not None
+        else None
+    )
     state.pending_action = (
-        dict(pending_switch.previous_pending_action)
+        pending_switch.previous_pending_action.model_copy(deep=True)
         if pending_switch.previous_pending_action is not None
         else None
     )
@@ -546,6 +602,7 @@ def _restore_previous_workflow(state: ConversationState) -> None:
 def _workflow_description(intent: Intent | None) -> str:
     descriptions = {
         Intent.BLOCK_CARD: "block your debit card",
+        Intent.CARD_CONTROL: "manage your card controls",
         Intent.PERSONAL_BANKING_QUERY: "check your account balance",
         Intent.KB_QUERY: "get banking information",
         Intent.OTHER_BANKING_ACTION: "handle another banking request",
@@ -560,6 +617,7 @@ def _complete_workflow(state: ConversationState) -> None:
     state.current_step = "completed"
     state.entities = {}
     state.pending_auth_intent = None
+    state.pending_control_request = None
     state.pending_action = None
     state.pending_switch = None
     state.card_suffix_turn_ids = []

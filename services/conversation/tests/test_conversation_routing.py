@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import pytest
 
-from contracts import UserTranscriptEvent
+from contracts import Operation, UserTranscriptEvent
 
 from app.handlers.conversation import process_turn
 from app.nlu import nlu_service
@@ -18,7 +18,7 @@ from app.nlu.schemas import (
     NLUResult,
     Sentiment,
 )
-from app.state.conversation_state import ConversationState
+from app.state.conversation_state import ConversationState, PendingAction
 
 
 def make_event(transcript: str, turn_id: str = "turn-1") -> UserTranscriptEvent:
@@ -129,7 +129,11 @@ def test_pending_confirmation_is_delegated_and_does_not_authorize(
         call_session_id="call-routing",
         current_intent="BLOCK_CARD",
         current_step="awaiting_confirmation",
-        pending_action={"action": "BLOCK_CARD", "status": "PENDING_CONFIRMATION"},
+        pending_action=PendingAction(
+            action_id="AC-1",
+            confirmation_token="tok-1",
+            operation=Operation.REQUEST_CARD_BLOCK,
+        ),
     )
 
     response = asyncio.run(process_turn(make_event("Yes"), state))
@@ -171,7 +175,11 @@ def test_cancellation_resets_local_workflow_without_claiming_external_cancel(
         current_intent="BLOCK_CARD",
         current_step="awaiting_confirmation",
         entities={"card_type": "DEBIT"},
-        pending_action={"action": "BLOCK_CARD", "status": "PENDING_CONFIRMATION"},
+        pending_action=PendingAction(
+            action_id="AC-1",
+            confirmation_token="tok-1",
+            operation=Operation.REQUEST_CARD_BLOCK,
+        ),
     )
 
     response = asyncio.run(process_turn(make_event("Cancel"), state))

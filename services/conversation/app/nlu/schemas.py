@@ -3,6 +3,7 @@
 from enum import StrEnum
 from typing import Annotated
 
+from contracts import CardChannel
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
@@ -11,6 +12,7 @@ class Intent(StrEnum):
     KB_QUERY = "KB_QUERY"
     PERSONAL_BANKING_QUERY = "PERSONAL_BANKING_QUERY"
     BLOCK_CARD = "BLOCK_CARD"
+    CARD_CONTROL = "CARD_CONTROL"
     OTHER_BANKING_ACTION = "OTHER_BANKING_ACTION"
     CONFIRMATION = "CONFIRMATION"
     CANCELLATION = "CANCELLATION"
@@ -46,6 +48,28 @@ class AccountType(StrEnum):
     OTHER = "OTHER"
 
 
+class CardBlockReason(StrEnum):
+    LOST = "LOST"
+    STOLEN = "STOLEN"
+    OTHER = "OTHER"
+
+
+class PersonalQueryType(StrEnum):
+    ACCOUNTS_SUMMARY = "ACCOUNTS_SUMMARY"
+    CARDS = "CARDS"
+    FDS = "FDS"
+    LOANS = "LOANS"
+    TRANSACTIONS = "TRANSACTIONS"
+
+
+class RateProduct(StrEnum):
+    FIXED_DEPOSIT = "fixed_deposit"
+    NRE_FD = "nre_fd"
+    NRO_FD = "nro_fd"
+    SAVINGS = "savings"
+    LOAN = "loan"
+
+
 class NLUEntities(BaseModel):
     """Banking-related values explicitly present or inferable from context."""
 
@@ -53,7 +77,17 @@ class NLUEntities(BaseModel):
 
     card_type: CardType | None = None
     card_last4: Annotated[str, Field(pattern=r"^\d{4}$")] | None = None
+    card_reason: CardBlockReason | None = None
+    card_channel: CardChannel | None = None
+    channel_enabled: bool | None = None
     account_type: AccountType | None = None
+    personal_query_type: PersonalQueryType | None = None
+    transaction_count: Annotated[int, Field(ge=1)] | None = None
+    rate_product: RateProduct | None = None
+    tenure_months: Annotated[int, Field(ge=0)] | None = None
+    tenure_days: Annotated[int, Field(ge=0)] | None = None
+    senior_citizen: bool | None = None
+    loan_type: str | None = None
     amount: float | None = None
     currency: Annotated[str, Field(min_length=3, max_length=3)] | None = None
 

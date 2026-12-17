@@ -28,6 +28,7 @@ class RouteTarget(StrEnum):
     KB_QUERY = "kb_query"
     PERSONAL_BANKING_QUERY = "personal_banking_query"
     BLOCK_CARD = "block_card"
+    CARD_CONTROL = "card_control"
     OTHER_BANKING_ACTION = "other_banking_action"
     CLARIFICATION = "clarification"
 
@@ -129,6 +130,7 @@ def route_intent(
         Intent.KB_QUERY: RouteTarget.KB_QUERY,
         Intent.PERSONAL_BANKING_QUERY: RouteTarget.PERSONAL_BANKING_QUERY,
         Intent.BLOCK_CARD: RouteTarget.BLOCK_CARD,
+        Intent.CARD_CONTROL: RouteTarget.CARD_CONTROL,
         Intent.OTHER_BANKING_ACTION: RouteTarget.OTHER_BANKING_ACTION,
     }
     target = target_by_intent.get(result.intent, RouteTarget.CLARIFICATION)
@@ -152,7 +154,7 @@ def _active_intent(state: ConversationState) -> Intent | None:
     if state.current_step == "awaiting_mobile_number":
         return (
             intent
-            if intent in {Intent.PERSONAL_BANKING_QUERY, Intent.BLOCK_CARD}
+            if intent in {Intent.PERSONAL_BANKING_QUERY, Intent.BLOCK_CARD, Intent.CARD_CONTROL}
             else None
         )
     if intent in {

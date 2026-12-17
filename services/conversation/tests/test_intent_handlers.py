@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 
-from contracts import Decision, ResponseType, UserTranscriptEvent
+from contracts import Decision, Operation, ResponseType, UserTranscriptEvent
 
 from app.handlers.intent_handlers import (
     _DECISION_BY_RESPONSE_TYPE,
@@ -19,7 +19,17 @@ from app.nlu.schemas import (
     Sentiment,
 )
 from app.router.intent_router import RouteDecision, RouteTarget
-from app.state.conversation_state import ConversationState
+from app.state.conversation_state import ConversationState, PendingAction
+
+
+def make_pending_action(
+    operation: Operation = Operation.REQUEST_CARD_BLOCK,
+) -> PendingAction:
+    return PendingAction(
+        action_id="AC-1",
+        confirmation_token="tok-1",
+        operation=operation,
+    )
 
 
 @pytest.mark.parametrize(
@@ -135,7 +145,7 @@ def test_yes_confirmation_is_handled_by_active_workflow_not_authorized() -> None
         call_session_id="call-1",
         current_intent="BLOCK_CARD",
         current_step="awaiting_confirmation",
-        pending_action={"action": "BLOCK_CARD", "status": "PENDING_CONFIRMATION"},
+        pending_action=make_pending_action(),
     )
     decision = RouteDecision(
         target=RouteTarget.CONTINUE_WORKFLOW,
@@ -164,7 +174,7 @@ def test_confirmation_no_clears_only_local_state_with_section_c_warning() -> Non
         current_intent="BLOCK_CARD",
         current_step="awaiting_confirmation",
         entities={"card_type": "DEBIT"},
-        pending_action={"action": "BLOCK_CARD"},
+        pending_action=make_pending_action(),
     )
     decision = RouteDecision(
         target=RouteTarget.CONTINUE_WORKFLOW,
@@ -194,7 +204,7 @@ def test_explicit_cancellation_resets_local_workflow_only() -> None:
         current_intent="BLOCK_CARD",
         current_step="selecting_card",
         entities={"card_type": "DEBIT"},
-        pending_action={"action": "BLOCK_CARD"},
+        pending_action=make_pending_action(),
     )
     decision = RouteDecision(
         target=RouteTarget.CANCEL_WORKFLOW,

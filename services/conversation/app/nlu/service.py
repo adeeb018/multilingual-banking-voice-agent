@@ -50,7 +50,10 @@ def _sanitize_for_model(
             else current_intent
         )
         allow_explicit_card_suffix = (
-            (intent_value == Intent.BLOCK_CARD.value and current_step != "awaiting_confirmation")
+            (
+                intent_value in {Intent.BLOCK_CARD.value, Intent.CARD_CONTROL.value}
+                and current_step != "awaiting_confirmation"
+            )
             or intent_value is None
             or current_step in _INACTIVE_STEPS
         )
@@ -151,7 +154,7 @@ class NLUService:
         for exchange in history[-6:]:
             turn_id = exchange.get("turn_id")
             allow_suffix = (
-                intent_value == Intent.BLOCK_CARD.value
+                intent_value in {Intent.BLOCK_CARD.value, Intent.CARD_CONTROL.value}
                 and isinstance(turn_id, str)
                 and turn_id in allowed_turns
             )

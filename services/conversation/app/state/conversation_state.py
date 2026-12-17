@@ -1,10 +1,181 @@
 """Pydantic model for the mutable state of one call session."""
 
+import math
+import re
+from collections.abc import Mapping
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from contracts import AuthLevel, HandoffQueue, Operation
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.nlu.schemas import Intent
+from app.sanitization import (
+    _ASCII_TRANSLATION,
+    _LONG_DIGIT_SEQUENCE_PATTERN,
+    _SPOKEN_MOBILE_SPAN_PATTERN,
+    contains_explicit_credential,
+    extract_mobile_number,
+    is_ambiguous_four_digit_input,
+)
+
+_FORBIDDEN_STATE_ARG_KEYS = frozenset(
+    {
+        "mobile",
+        "mobile_no",
+        "phone",
+        "phone_number",
+        "pin",
+        "tpin",
+        "t_pin",
+        "otp",
+        "cvv",
+        "mpin",
+        "password",
+        "secret",
+        "api_key",
+        "access_token",
+        "auth_token",
+        "bearer_token",
+        "passcode",
+        "passphrase",
+        "card_no",
+        "card_number",
+        "full_card_number",
+        "account_no",
+        "account_number",
+        "acct_no",
+        "acct_number",
+        "full_account_number",
+    }
+)
+_AMOUNT_SAFE_KEYS = frozenset(
+    {
+        "amount",
+        "balance",
+        "total_balance",
+        "credit_limit",
+        "available_limit",
+        "outstanding",
+        "emi_amount",
+    }
+)
+_NUMERIC_SAFE_KEYS = _AMOUNT_SAFE_KEYS | frozenset(
+    {
+        "count",
+        "limit",
+        "tenure_months",
+        "tenure_days",
+        "expires_in_seconds",
+        "interest_rate",
+        "emis_paid",
+        "emis_left",
+    }
+)
+_BARE_DIGITS_PATTERN = re.compile(r"^\s*\d(?:[ \t]*\d){2,7}\s*$")
+_FOUR_DIGITS_PATTERN = re.compile(r"^\d{4}$")
+
+
+def _validate_non_sensitive_value(value: Any, *, key_hint: str | None = None) -> None:
+    """Recursively ensure secrets, credentials, mobile numbers, and full numbers stay out of state."""
+    if value is None or isinstance(value, bool):
+        return
+
+    if isinstance(value, Mapping):
+        for raw_key, nested in value.items():
+            if not isinstance(raw_key, str):
+                raise ValueError("State mapping keys must be strings.")
+            normalized_key = raw_key.strip().lower().replace("-", "_").replace(" ", "_")
+            if normalized_key in _FORBIDDEN_STATE_ARG_KEYS:
+                raise ValueError(
+                    f"Sensitive key {raw_key!r} is not allowed in conversation state."
+                )
+            _validate_non_sensitive_value(nested, key_hint=normalized_key)
+        return
+
+    if isinstance(value, (list, tuple, set)):
+        for item in value:
+            _validate_non_sensitive_value(item, key_hint=key_hint)
+        return
+
+    if isinstance(value, (int, float)):
+        if not math.isfinite(value):
+            raise ValueError("Non-finite numbers are not allowed in conversation state.")
+        int_digits = str(int(abs(value)))
+        if (
+            len(int_digits) >= 9
+            or _SPOKEN_MOBILE_SPAN_PATTERN.search(int_digits)
+            or _LONG_DIGIT_SEQUENCE_PATTERN.search(int_digits)
+        ):
+            raise ValueError("Mobile, card, or account-length numbers are not allowed in state.")
+        if key_hint not in _NUMERIC_SAFE_KEYS and abs(value) >= 100:
+            raise ValueError(
+                f"Unclassified numeric value under key {key_hint!r} is not allowed in state."
+            )
+        return
+
+    if isinstance(value, str):
+        ascii_value = value.translate(_ASCII_TRANSLATION)
+        if key_hint == "last4":
+            if not _FOUR_DIGITS_PATTERN.fullmatch(ascii_value):
+                raise ValueError("Card suffix 'last4' must contain exactly 4 digits.")
+            return
+
+        if (
+            contains_explicit_credential(value)
+            or extract_mobile_number(value) is not None
+            or _SPOKEN_MOBILE_SPAN_PATTERN.search(ascii_value)
+            or _LONG_DIGIT_SEQUENCE_PATTERN.search(ascii_value)
+        ):
+            raise ValueError("Sensitive credential, mobile, or account/card data is not allowed.")
+
+        if is_ambiguous_four_digit_input(value):
+            raise ValueError("Bare four-digit values are only allowed under 'last4'.")
+
+        if _BARE_DIGITS_PATTERN.fullmatch(ascii_value):
+            digits_only = re.sub(r"\D", "", ascii_value)
+            if len(digits_only) >= 3 and key_hint not in _AMOUNT_SAFE_KEYS:
+                raise ValueError(
+                    "Bare numeric codes (PIN/OTP/CVV) are not allowed under innocent keys."
+                )
+
+
+def _validate_non_sensitive_mapping(value: dict[str, Any]) -> dict[str, Any]:
+    _validate_non_sensitive_value(value)
+    return value
+
+
+class PendingControlRequest(BaseModel):
+    """Typed Section C operation request awaiting auth, confirmation, or execution."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    operation: Operation
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    origin_intent: Intent
+    required_auth_level: AuthLevel
+
+    @field_validator("arguments")
+    @classmethod
+    def validate_arguments_privacy(cls, value: dict[str, Any]) -> dict[str, Any]:
+        return _validate_non_sensitive_mapping(value)
+
+
+class PendingAction(BaseModel):
+    """Typed staged Section C action awaiting customer confirmation or cancellation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    action_id: str = Field(min_length=1)
+    confirmation_token: str = Field(min_length=1)
+    operation: Operation
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    read_back: dict[str, Any] = Field(default_factory=dict)
+    transfer_to: HandoffQueue | None = None
+
+    @field_validator("arguments", "read_back")
+    @classmethod
+    def validate_mapping_privacy(cls, value: dict[str, Any]) -> dict[str, Any]:
+        return _validate_non_sensitive_mapping(value)
 
 
 class PendingWorkflowSwitch(BaseModel):
@@ -17,7 +188,8 @@ class PendingWorkflowSwitch(BaseModel):
     previous_intent: Intent
     previous_step: str
     previous_entities: dict[str, Any] = Field(default_factory=dict)
-    previous_pending_action: dict[str, Any] | None = None
+    previous_pending_action: PendingAction | None = None
+    previous_pending_control_request: PendingControlRequest | None = None
 
 
 class ConversationState(BaseModel):
@@ -37,7 +209,8 @@ class ConversationState(BaseModel):
     verification_locked: bool = False
     attempts_left: int | None = None
     pending_auth_intent: str | None = None
-    pending_action: dict[str, Any] | None = None
+    pending_control_request: PendingControlRequest | None = None
+    pending_action: PendingAction | None = None
     failed_turns: int = Field(default=0, ge=0)
     pending_switch: PendingWorkflowSwitch | None = None
     card_suffix_turn_ids: list[str] = Field(default_factory=list)

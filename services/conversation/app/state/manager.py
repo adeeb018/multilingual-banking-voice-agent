@@ -196,7 +196,7 @@ class StateManager:
             return False
 
         if (
-            state.current_intent == Intent.BLOCK_CARD.value
+            state.current_intent in {Intent.BLOCK_CARD.value, Intent.CARD_CONTROL.value}
             and extract_card_suffix(customer_transcript) is not None
             and turn_id not in state.card_suffix_turn_ids
         ):

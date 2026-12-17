@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from contracts import Operation
 from pydantic import ValidationError
 
 from app.nlu.errors import (
@@ -25,7 +26,7 @@ from app.nlu.schemas import (
     Sentiment,
 )
 from app.nlu.service import NLUService, _sanitize_for_model
-from app.state.conversation_state import ConversationState, PendingWorkflowSwitch
+from app.state.conversation_state import ConversationState, PendingAction, PendingWorkflowSwitch
 
 
 def make_result(
@@ -144,7 +145,11 @@ def test_yes_and_no_are_signals_not_authorization() -> None:
                     call_session_id="call-1",
                     current_step="confirmation",
                     current_intent="BLOCK_CARD",
-                    pending_action={"action": "block_card"},
+                    pending_action=PendingAction(
+                        action_id="AC-1",
+                        confirmation_token="tok-1",
+                        operation=Operation.REQUEST_CARD_BLOCK,
+                    ),
                 ),
             )
         )

@@ -9,7 +9,7 @@ import pytest
 from fastapi import WebSocket
 from fastapi.testclient import TestClient
 
-from contracts import AgentResponseEvent, UserTranscriptEvent
+from contracts import AgentResponseEvent, Operation, UserTranscriptEvent
 
 from app.handlers import intent_handlers as intent_handlers_module
 from app.handlers.conversation import process_turn
@@ -25,7 +25,7 @@ from app.nlu.schemas import (
 )
 from app.nlu.service import NLUService, _sanitize_for_model
 from app.state import state_manager
-from app.state.conversation_state import ConversationState
+from app.state.conversation_state import ConversationState, PendingAction
 from app.state.manager import MAX_DEDUP_MESSAGES, StateManager
 
 
@@ -272,7 +272,11 @@ def test_issue5_post_yes_confirmation_does_not_trap_subsequent_turns(
         call_session_id="audit-issue5",
         current_intent="BLOCK_CARD",
         current_step="awaiting_confirmation",
-        pending_action={"action": "BLOCK_CARD", "status": "PENDING_CONFIRMATION"},
+        pending_action=PendingAction(
+            action_id="AC-1",
+            confirmation_token="tok-1",
+            operation=Operation.REQUEST_CARD_BLOCK,
+        ),
     )
 
     turn1 = asyncio.run(process_turn(to_user_event("audit-issue5", "t1", "Yes"), state))
@@ -807,12 +811,17 @@ def test_low_stt_confidence_preserves_pending_confirmation_and_high_barge_in_pro
 
     monkeypatch.setattr(nlu_service, "analyze", fake_analyze)
 
+    expected_pending = PendingAction(
+        action_id="AC-1",
+        confirmation_token="tok-1",
+        operation=Operation.REQUEST_CARD_BLOCK,
+    )
     pending_state = ConversationState(
         call_session_id="audit-stt-confirm",
         current_intent="BLOCK_CARD",
         current_step="awaiting_confirmation",
         entities={"card_type": "DEBIT", "card_last4": "4821"},
-        pending_action={"action": "BLOCK_CARD"},
+        pending_action=expected_pending,
     )
     clarify = asyncio.run(
         process_turn(
@@ -822,7 +831,7 @@ def test_low_stt_confidence_preserves_pending_confirmation_and_high_barge_in_pro
     )
     assert clarify.response_type == "confirmation_clarification"
     assert nlu_calls == 0
-    assert pending_state.pending_action == {"action": "BLOCK_CARD"}
+    assert pending_state.pending_action == expected_pending
     assert pending_state.current_step == "awaiting_confirmation"
 
     barge_state = ConversationState(call_session_id="audit-barge-high")
