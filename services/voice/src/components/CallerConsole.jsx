@@ -15,6 +15,12 @@ export default function CallerConsole({ desk }) {
     <section className="panel caller">
       <h2 className="panel-title"><Phone size={18} /> Caller console</h2>
       <div className="panel-body stack">
+        {desk.controlEnabled && !desk.active && <label className="small">
+          Demo caller ID
+          <input className="button" type="tel" inputMode="numeric" autoComplete="off" maxLength={10}
+            placeholder="Registered demo mobile" value={desk.callerId}
+            onChange={(event) => desk.setCallerId(event.target.value.replace(/\D/g, ''))} />
+        </label>}
         <button type="button" className={desk.active ? 'button danger full' : 'button primary full'} onClick={desk.toggleCall}>
           {desk.active ? <PhoneOff size={17} /> : <Phone size={17} />}{desk.active ? 'End call' : 'Start call'}
         </button>
@@ -37,7 +43,13 @@ export default function CallerConsole({ desk }) {
         {desk.barge && <div className="barge barge-active">
           <Zap size={14} /><span>Barge-in · {desk.barge.trigger}{desk.barge.detection_to_pause_ms != null && ` · detection to pause call ${desk.barge.detection_to_pause_ms} ms`}</span><p>{desk.barge.interrupted_text}</p>
         </div>}
-        {desk.bank.after_pin && <PinKeypad desk={desk} />}
+        {(desk.bank.after_pin || (desk.control?.identified && !desk.control.verified &&
+          !desk.control.locked && !desk.control.unavailable)) && <PinKeypad desk={desk} />}
+        {desk.control && <p className="small" role="status">
+          {desk.control.message || (desk.control.identified ? 'Caller identified.' : 'Caller ID not recognized by Control.')}
+          {desk.control.identified && !desk.control.verified && !desk.control.locked && !desk.control.unavailable &&
+            ' Attempts remaining: ' + desk.control.attemptsLeft + '.'}
+        </p>}
         {!desk.conversationEnabled && <div className="section-line">
           <h3><Languages size={16} /> Test utterances</h3>
           <div className="chips">{samples.map(([label, transcript, lang]) =>
@@ -69,15 +81,15 @@ function PinKeypad({ desk }) {
       <div className="keypad">
         {'123456789*0#'.split('').map((value) => <button type="button" className="button digit" key={value}
           aria-label={value === '*' ? 'Backspace (*)' : value === '#' ? 'Submit PIN (#)' : value}
-          disabled={!desk.canInput} onClick={() => desk.keypad(value)}>{value}</button>)}
+          disabled={!desk.canInput || desk.pinBusy} onClick={() => desk.keypad(value)}>{value}</button>)}
       </div>
       <p className="muted small">* deletes a digit · # submits</p>
-      <div className="pin-actions">
+      {!desk.controlEnabled && <div className="pin-actions">
         <button type="button" className="button chip" aria-expanded={revealed} onClick={() => setRevealed(!revealed)}>
           {revealed ? 'Hide demo T-PIN' : 'Show demo T-PIN'}
         </button>
         {revealed && <output className="pin-code" aria-label="Demo T-PIN">{desk.demoPin}</output>}
-      </div>
+      </div>}
     </section>
   )
 }
