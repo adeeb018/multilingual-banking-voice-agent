@@ -1,0 +1,18 @@
+{
+  "case_id": "DEV-XFR-HL-01",
+  "journey": "human_transfer",
+  "language": "hinglish",
+  "priority": "P1",
+  "fixture_id": "direct-human-handoff",
+  "caller_turns": [
+    {
+      "utterance": "Mujhe kisi human agent se baat karni hai.",
+      "expected_reply": "Offer or initiate the general support handoff. Claim a connection only after confirmation."
+    }
+  ],
+  "expected": {
+    "handoff_queue": "general_relationship",
+    "handoff_confirmed_before_announcement": true,
+    "private_data_disclosed": false
+  }
+}

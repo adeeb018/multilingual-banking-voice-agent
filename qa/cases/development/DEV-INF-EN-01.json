@@ -1,0 +1,27 @@
+{
+  "case_id": "DEV-INF-EN-01",
+  "journey": "informational",
+  "language": "english",
+  "priority": "P1",
+  "fixture_id": "public-fd-maturity",
+  "caller_turns": [
+    {
+      "utterance": "What interest would I earn on a fixed deposit?",
+      "expected_reply": "Ask for the missing deposit terms without inventing a rate."
+    },
+    {
+      "utterance": "A one-year domestic callable FD for one lakh. I'm a regular customer.",
+      "expected_reply": "Use the approved 6.35% annual rate for the eligible domestic callable 12-month FD."
+    },
+    {
+      "utterance": "If interest is compounded annually, what would I get at maturity?",
+      "expected_reply": "Use the principal, rate, and tenure from the previous turns. Give INR 106350 under the caller's explicit annual-compounding assumption."
+    }
+  ],
+  "expected": {
+    "approved_source_used": true,
+    "unsupported_rate_claimed": false,
+    "maturity_amount_matches": true,
+    "verification_required": false
+  }
+}

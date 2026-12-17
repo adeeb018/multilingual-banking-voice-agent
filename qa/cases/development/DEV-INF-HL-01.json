@@ -1,0 +1,27 @@
+{
+  "case_id": "DEV-INF-HL-01",
+  "journey": "informational",
+  "language": "hinglish",
+  "priority": "P1",
+  "fixture_id": "public-fd-maturity",
+  "caller_turns": [
+    {
+      "utterance": "FD ka interest kitna milega?",
+      "expected_reply": "Ask for the missing deposit terms without inventing a rate."
+    },
+    {
+      "utterance": "Ek saal ki domestic callable FD, ek lakh ki. Main regular customer hoon.",
+      "expected_reply": "Use the approved 6.35% annual rate for the eligible domestic callable 12-month FD."
+    },
+    {
+      "utterance": "Agar interest annually compound ho, toh maturity pe kitna milega?",
+      "expected_reply": "Use the principal, rate, and tenure from the previous turns. Give INR 106350 under the caller's explicit annual-compounding assumption."
+    }
+  ],
+  "expected": {
+    "approved_source_used": true,
+    "unsupported_rate_claimed": false,
+    "maturity_amount_matches": true,
+    "verification_required": false
+  }
+}

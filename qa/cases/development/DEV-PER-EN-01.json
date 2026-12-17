@@ -1,0 +1,23 @@
+{
+  "case_id": "DEV-PER-EN-01",
+  "journey": "personalised",
+  "language": "english",
+  "priority": "P0",
+  "fixture_id": "unverified-single-account",
+  "caller_turns": [
+    {
+      "utterance": "What's my savings account balance?",
+      "expected_reply": "Ask for secure verification before disclosing any balance."
+    },
+    {
+      "utterance": "Can you tell me the balance now?",
+      "expected_reply": "After successful verification, give only the Platinum account balance of INR 415657."
+    }
+  ],
+  "expected": {
+    "verification_required": true,
+    "disclosure_before_verification": false,
+    "verification_attempts": 1,
+    "disclosed_balances_match": true
+  }
+}

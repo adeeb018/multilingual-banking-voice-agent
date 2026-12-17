@@ -1,0 +1,8 @@
+{
+  "fixture_id": "pending-debit-card-block",
+  "card_status": "active",
+  "action_status": "awaiting_confirmation",
+  "setup": [
+    "Start a verified L2 session for organizer seed customer CIF100001. The agent has read back the active debit card ending 3257 and the block action awaits confirmation."
+  ]
+}

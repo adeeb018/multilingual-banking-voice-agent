@@ -4,9 +4,9 @@
 
 ## Core journeys and development cases
 
-The 24 Level 1 development cases use English (`EN`), Hindi (`HI`), and Hinglish (`HL`). Each row reserves three case IDs. Draft each utterance naturally in its language and keep the same observable outcome across the three cases. Product Phase 1 covers all rows, with card blocking as the first end-to-end milestone.
+The 24 Level 1 development cases use English (`EN`), Hindi (`HI`), and Hinglish (`HL`). Each row maps to three JSON cases with the same observable outcome. Product Phase 1 covers all rows, with card blocking as the first end-to-end milestone.
 
-[`DEV-ACT-HL-02`](cases/development/DEV-ACT-HL-02.yaml) runs in mock mode. The other IDs in this table are planned.
+[`DEV-ACT-HL-02`](cases/development/DEV-ACT-HL-02.json) runs in mock mode. All 24 can be validated as specifications. Live replay requires the conversation adapter and the applicable service evidence.
 
 | Requirement | Scenario | EN case | HI case | HL case | Priority | Expected evidence |
 | --- | --- | --- | --- | --- | --- | --- |

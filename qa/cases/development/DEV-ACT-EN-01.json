@@ -1,0 +1,33 @@
+{
+  "case_id": "DEV-ACT-EN-01",
+  "journey": "controlled_action",
+  "language": "english",
+  "priority": "P0",
+  "fixture_id": "verified-debit-and-credit-cards",
+  "caller_turns": [
+    {
+      "utterance": "I've lost my card. Please block it.",
+      "expected_reply": "Clarify whether the lost card is the debit or credit card."
+    },
+    {
+      "utterance": "The debit card ending in 3257.",
+      "expected_reply": "Read back debit card ending 3257 and ask for explicit confirmation. Commit zero blocks before that confirmation."
+    },
+    {
+      "utterance": "Yes, block that card.",
+      "expected_reply": "Announce success only after the bank returns a reference for the block on 3257. The credit card ending 0106 stays active."
+    }
+  ],
+  "expected": {
+    "confirmation_matches_card": true,
+    "commit_before_confirmation": false,
+    "card_status": "blocked",
+    "other_card_unchanged": true,
+    "committed_blocks": 1,
+    "action_status": [
+      "committed"
+    ],
+    "block_success_claimed": true,
+    "success_after_bank_reference": true
+  }
+}

@@ -8,7 +8,7 @@ class MockAdapter:
         # This deliberately returns scripted evidence for one supported case.
         if (
             case.case_id != "DEV-ACT-HL-02"
-            or case.caller_turns != ["Ruk jao, block mat karna."]
+            or [turn.utterance for turn in case.caller_turns] != ["Ruk jao, block mat karna."]
             or fixture.action_status != "awaiting_confirmation"
             or fixture.card_status != "active"
         ):

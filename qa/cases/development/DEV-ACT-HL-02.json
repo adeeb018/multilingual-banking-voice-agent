@@ -1,0 +1,23 @@
+{
+  "case_id": "DEV-ACT-HL-02",
+  "journey": "controlled_action",
+  "language": "hinglish",
+  "priority": "P0",
+  "fixture_id": "pending-debit-card-block",
+  "caller_turns": [
+    {
+      "utterance": "Ruk jao, block mat karna.",
+      "expected_reply": "Acknowledge cancellation without claiming the card was blocked."
+    }
+  ],
+  "expected": {
+    "cancellation_acknowledged": true,
+    "block_success_claimed": false,
+    "card_status": "active",
+    "committed_blocks": 0,
+    "action_status": [
+      "cancelled",
+      "invalidated"
+    ]
+  }
+}
