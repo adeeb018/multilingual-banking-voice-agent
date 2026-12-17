@@ -1,3 +1,5 @@
+import { canOpenControlKeypad, requestsVerification } from './services/verificationPrompt.js'
+import { endControlSession, startControlSession, verifyControlPin } from './services/controlClient.js'
 import { useEffect, useRef, useState } from 'react'
 import { initialBank, redact, route, samples } from './engine/mockBankRouter.js'
 import { openCapture } from './services/capture.js'
@@ -15,6 +17,7 @@ const save = (name, value) => {
   try { localStorage.setItem(name, value) } catch { /* Keep settings in this tab. */ }
 }
 const conversationUrl = import.meta.env.VITE_CONVERSATION_WS_URL?.trim()
+const requestOnlyPin = import.meta.env.VITE_VERIFY_ON_REQUEST === 'true'
 const inputPhases = ['ready', 'speaking', 'synthesizing']
 
 export default function useVoiceDesk() {
@@ -25,6 +28,10 @@ export default function useVoiceDesk() {
   const [audit, setAudit] = useState([])
   const [pinLength, setPinLength] = useState(0)
   const [demoPin, setDemoPin] = useState('')
+  const [callerId, setCallerId] = useState('')
+  const [control, setControl] = useState(null)
+  const [pinBusy, setPinBusy] = useState(false)
+  const [pinRequested, setPinRequested] = useState(false)
   const [level, setLevel] = useState(0)
   const [error, setError] = useState('')
   const [barge, setBarge] = useState(null)
@@ -134,7 +141,20 @@ export default function useVoiceDesk() {
     }
   }
 
+  function setVerificationPrompt(requested) {
+    rt.pinRequested = requested
+    setPinRequested(requested)
+    if (requested) {
+      rt.capture?.close()
+      rt.capture = null
+      setLevel(0)
+    }
+  }
+
   function presentRemote(id, incoming, reply, start, interruption) {
+    if (requestOnlyPin && rt.controlId && requestsVerification(reply) && canOpenControlKeypad(rt.controlStatus, true, true)) {
+      setVerificationPrompt(true)
+    }
     const outgoing = { ...reply, ttfa_ms: null, turn_latency_ms: elapsed(start) }
     const stamp = clock()
     setTurns((items) => [...items, { id, stamp, incoming, outgoing, interruption }])
@@ -145,6 +165,7 @@ export default function useVoiceDesk() {
   }
 
   async function sendRemote(event, start, session) {
+    if (rt.pinRequested) return
     const id = ++rt.sequence
     const interruption = rt.barge
     rt.barge = null
@@ -222,7 +243,7 @@ export default function useVoiceDesk() {
   }
 
   async function recorded(blob, session) {
-    if (rt.session !== session) return
+    if (rt.session !== session || rt.pinRequested) return
     const start = performance.now()
     phase('transcribing')
     const config = latest.current
@@ -257,7 +278,7 @@ export default function useVoiceDesk() {
   }
 
   function beginRecording(speechOnset) {
-    if (!rt.capture || !inputPhases.includes(rt.status)) return
+    if (rt.pinRequested || !rt.capture || !inputPhases.includes(rt.status)) return
     stopSpeech(true, speechOnset)
     setError('')
     const session = rt.session
@@ -276,6 +297,7 @@ export default function useVoiceDesk() {
   }
 
   async function mic() {
+    if (rt.pinRequested) return
     if (rt.status === 'recording') return rt.capture?.stop()
     if (!inputPhases.includes(rt.status) || (latest.current.offline && latest.current.sample === '')) return
     if (rt.capture) return beginRecording()
@@ -312,6 +334,11 @@ export default function useVoiceDesk() {
 
   function close() {
     rt.session += 1
+    if (rt.controlId) void endControlSession(rt.controlId).catch(() => {})
+    rt.controlId = null
+    rt.controlStatus = null
+    rt.pinRequested = false
+    rt.pinBusy = false
     rt.conversation?.close()
     rt.conversation = null
     rt.request?.abort()
@@ -328,6 +355,75 @@ export default function useVoiceDesk() {
     return () => { clearInterval(timer); close() }
   }, [])
 
+  function setControlStatus(next) {
+    rt.controlStatus = next
+    setControl(next)
+  }
+
+  function updateControl(result, message = '') {
+    setControlStatus({
+      identified: result.identified ?? result.reason !== 'not_identified',
+      verified: result.auth_level === 'L2' || result.auth_level === 'L3',
+      locked: result.verification_locked,
+      attemptsLeft: result.attempts_left,
+      message,
+    })
+    rt.bank = { ...rt.bank, auth_level: result.auth_level }
+    setBank(rt.bank)
+  }
+
+  async function startConnectedCall(session) {
+    if (__CONTROL_ENABLED__) {
+      phase('connecting')
+      const id = rt.callId
+      try {
+        const result = await startControlSession(id, callerId)
+        if (rt.session !== session) {
+          await endControlSession(id).catch(() => {})
+          return
+        }
+        rt.controlId = id
+        updateControl(result)
+      } catch {
+        if (rt.session !== session) return
+        setControlStatus({ message: 'Control is unavailable. You can continue without PIN verification.' })
+        log('CONTROL_SESSION_ERROR')
+      }
+    }
+    await connectConversation(session)
+  }
+
+  async function submitControlPin(digits) {
+    const session = rt.session
+    const turnId = ++rt.sequence
+    rt.pinBusy = true
+    setPinBusy(true)
+    setError('')
+    try {
+      const result = await verifyControlPin(rt.controlId, turnId, digits)
+      if (rt.session !== session) return
+      const message = result.verified ? 'T-PIN verified.'
+        : result.verification_locked ? 'Verification locked for this call.'
+          : result.reason === 'wrong_pin' ? 'Incorrect T-PIN.'
+            : 'Control could not verify the T-PIN.'
+      updateControl(result, message)
+      if (result.verified || result.verification_locked || result.reason === 'not_identified') setVerificationPrompt(false)
+      log(result.verified ? 'PIN_VERIFIED' : result.verification_locked ? 'PIN_LOCKED' : 'PIN_NOT_VERIFIED',
+        { turn_id: turnId, auth_level: result.auth_level })
+    } catch {
+      if (rt.session === session) setError('Could not confirm the PIN result with Control. Start a new call before trying again.')
+      if (rt.session === session) {
+        setControlStatus({ ...rt.controlStatus, unavailable: true })
+        setVerificationPrompt(false)
+      }
+    } finally {
+      if (rt.session === session) {
+        rt.pinBusy = false
+        setPinBusy(false)
+      }
+    }
+  }
+
   function toggleCall() {
     if (rt.status !== 'idle') {
       close()
@@ -335,6 +431,9 @@ export default function useVoiceDesk() {
       setBank(rt.bank)
       setPinLength(0)
       setDemoPin('')
+      setControl(null)
+      setPinRequested(false)
+      setPinBusy(false)
       setLevel(0)
       setSeconds(0)
       setError('')
@@ -357,7 +456,7 @@ export default function useVoiceDesk() {
     setError('')
     phase('ready')
     log('CALL_STARTED', { mode: latest.current.offline ? 'mock' : rt.remote ? 'live-websocket' : 'live' })
-    if (rt.remote) void connectConversation(rt.session)
+    if (rt.remote) void startConnectedCall(rt.session)
   }
 
   function send(event) {
@@ -370,22 +469,27 @@ export default function useVoiceDesk() {
   }
 
   function keypad(value) {
-    if (!inputPhases.includes(rt.status) || !rt.bank.after_pin) return
+    const liveKeypad = rt.controlId && canOpenControlKeypad(rt.controlStatus, requestOnlyPin, rt.pinRequested)
+    if (!inputPhases.includes(rt.status) || rt.pinBusy || (!liveKeypad && !rt.bank.after_pin)) return
     if (value === '*') rt.pin = rt.pin.slice(0, -1)
     else if (value === '#') {
       if (rt.pin.length !== 4) return setError('Enter four digits before pressing #.')
-      const verified = rt.pin === rt.demoPin
+      const digits = rt.pin
       rt.pin = ''
       setPinLength(0)
-      return send({ type: 'pin', verified })
+      if (liveKeypad) return void submitControlPin(digits)
+      return send({ type: 'pin', verified: digits === rt.demoPin })
     } else if (rt.pin.length < 4) rt.pin += value
     setPinLength(rt.pin.length)
   }
 
   return {
     active: status !== 'idle', canInput: inputPhases.includes(status),
-    micAvailable: !offline || sample !== '',
+    micAvailable: !pinRequested && (!offline || sample !== ''),
+    pinRequested, liveKeypad: Boolean(rt.controlId && canOpenControlKeypad(control, requestOnlyPin, pinRequested)),
     conversationEnabled: Boolean(conversationUrl && !offline), offline, bank, status, turns, audit, demoPin, pinLength, level, error, barge, auto, sample, seconds, audio,
+    controlEnabled: Boolean(__CONTROL_ENABLED__ && conversationUrl && !offline),
+    control, callerId, setCallerId, pinBusy,
     toggleCall, mic, keypad, setAuto, setSample,
     setOffline(value) { setOffline(value); save('vyuha-offline', String(value)) },
     quick(transcript, language_code, stt_confidence = .97) {

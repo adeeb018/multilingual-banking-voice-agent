@@ -50,3 +50,13 @@ Use a second device to record both the caller and the speaker while interrupting
 Set `VITE_CONVERSATION_WS_URL=ws://127.0.0.1:8000` in `.env.development.local` alongside `SARVAM_API_KEY`, then restart Vite. Run the configured [conversation service](../conversation/README.md) separately. Switch off **Demo Offline Mock Mode**, start a call, and wait for Section B's greeting. Use **Push to talk** and ask a public question such as “What are your FD rates?” Inspect A → B for the redacted transcript, Sarvam's language and confidence, the barge-in flag, and the shared event fields: schema version 1, a UUID message ID, and a UTC timestamp. Inspect B → A for the backend reply and decision.
 
 Section B mode uses the real transcript exchange for supported speech turns. Empty and low-confidence speech is clarified locally. Keypad digits and simulated bank actions stay out of the WebSocket. Section C verification remains a separate integration. Omit the WebSocket URL to use local routing, or switch on Offline Mock Mode for canned transcripts.
+
+## Section C keypad verification
+
+Set `CONTROL_API_URL=http://127.0.0.1:8001` in the voice service's local env alongside the Section B URL, then restart Vite. Start [Control](../control/README.md), including its demo bank PIN and audit configuration. In live mode enter a registered **demo caller ID** before starting the call (for example `7107420369` with Control's in-memory demo bank). Once Control identifies the caller, use the keypad and press # to submit the configured demo PIN. For a lockout test, start a separate call and submit three incorrect PINs.
+
+The Control session shares Section B's call ID. The keypad sends digits only to Control through the local voice proxy. The UI displays the Control verification result and attempts remaining. Section B must be connected to Control to use verified state in banking operations.
+
+For the post-PIN handshake preview, set `VITE_VERIFY_ON_REQUEST=true` and restart Vite. The live keypad waits for a Section B reply with `response_type: "verification_required"`. The microphone stops and remains disabled during that keypad prompt. A wrong PIN leaves the keypad open. Success and lockout close it. The default retains the standalone Control keypad test while Section B adopts the new contract.
+
+The preview submits the PIN to Control and displays the result locally. Sending the digit-free verification result over WebSocket and resuming the original action are pending the agreed shared event contract.
