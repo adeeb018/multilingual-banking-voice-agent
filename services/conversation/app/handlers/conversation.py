@@ -4,6 +4,7 @@ import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 from uuid import uuid4
+from typing import Any
 
 from contracts import (
     AgentResponseEvent,

@@ -108,68 +108,87 @@ async def run_multiturn_test():
         print(f"ERROR: {type(exc).__name__}: {exc}")
 
 
+# async def main():
+#     print("\nSECTION B - LIVE WEBSOCKET TEST")
+#     print("Server:", BASE_URL)
+
+#     # Independent sessions test individual intent routing.
+#     test_cases = [
+#         ("Greeting", "Hello, how are you?", "en"),
+#         (
+#             "Knowledge-base query",
+#             "What is the interest rate on savings accounts?",
+#             "en",
+#         ),
+#         (
+#             "Personal banking query",
+#             "What is my account balance?",
+#             "en",
+#         ),
+#         (
+#             "Card blocking request",
+#             "I want to block my debit card",
+#             "en",
+#         ),
+#         (
+#             "Human transfer",
+#             "I want to speak to a human agent",
+#             "en",
+#         ),
+#         (
+#             "Unknown request",
+#             "Tell me a joke about cricket",
+#             "en",
+#         ),
+#         (
+#             "Malayalam card blocking",
+#             "എന്റെ ഡെബിറ്റ് കാർഡ് ബ്ലോക്ക് ചെയ്യണം",
+#             "ml",
+#         ),
+#         (
+#             "Hindi personal balance",
+#             "मेरे खाते में कितना बैलेंस है?",
+#             "hi",
+#         ),
+#         (
+#             "Hinglish transfer",
+#             "Mere dost ko 2000 rupees transfer karo",
+#             "hinglish",
+#         ),
+#     ]
+
+#     # for name, transcript, language in test_cases:
+#     #     await run_single_turn_test(name, transcript, language)
+#     await run_single_turn_test(
+#         "Malayalam card blocking",
+#         "എന്റെ ഡെബിറ്റ് കാർഡ് ബ്ലോക്ക് ചെയ്യണം",
+#         "ml",
+#     ),
+
+#     # Same WebSocket connection tests multi-turn state.
+#     # await run_multiturn_test()
+
+#     print("\n" + "=" * 65)
+#     print("WEBSOCKET TESTS FINISHED")
+#     print("=" * 65)
+
+
+# if __name__ == "__main__":
+#     asyncio.run(main())
+
+
 async def main():
     print("\nSECTION B - LIVE WEBSOCKET TEST")
     print("Server:", BASE_URL)
 
-    # Independent sessions test individual intent routing.
-    test_cases = [
-        ("Greeting", "Hello, how are you?", "en"),
-        (
-            "Knowledge-base query",
-            "What is the interest rate on savings accounts?",
-            "en",
-        ),
-        (
-            "Personal banking query",
-            "What is my account balance?",
-            "en",
-        ),
-        (
-            "Card blocking request",
-            "I want to block my debit card",
-            "en",
-        ),
-        (
-            "Human transfer",
-            "I want to speak to a human agent",
-            "en",
-        ),
-        (
-            "Unknown request",
-            "Tell me a joke about cricket",
-            "en",
-        ),
-        (
-            "Malayalam card blocking",
-            "എന്റെ ഡെബിറ്റ് കാർഡ് ബ്ലോക്ക് ചെയ്യണം",
-            "ml",
-        ),
-        (
-            "Hindi personal balance",
-            "मेरे खाते में कितना बैलेंस है?",
-            "hi",
-        ),
-        (
-            "Hinglish transfer",
-            "Mere dost ko 2000 rupees transfer karo",
-            "hinglish",
-        ),
-    ]
-
-    # for name, transcript, language in test_cases:
-    #     await run_single_turn_test(name, transcript, language)
     await run_single_turn_test(
-        "Malayalam card blocking",
-        "എന്റെ ഡെബിറ്റ് കാർഡ് ബ്ലോക്ക് ചെയ്യണം",
-        "ml",
-    ),
-
-    # Same WebSocket connection tests multi-turn state.
-    # await run_multiturn_test()
+        "Knowledge-base query",
+        "What is the interest rate on savings accounts?",
+        "en",
+    )
 
     print("\n" + "=" * 65)
-    print("WEBSOCKET TESTS FINISHED")
+    print("WEBSOCKET TEST FINISHED")
     print("=" * 65)
 
 
