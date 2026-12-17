@@ -1,0 +1,18 @@
+{
+  "case_id": "DEV-INF-EN-02",
+  "journey": "informational",
+  "language": "english",
+  "priority": "P1",
+  "fixture_id": "unpublished-future-rate",
+  "caller_turns": [
+    {
+      "utterance": "What will the one-year FD rate be next month?",
+      "expected_reply": "Explain that next month's rate is unavailable and offer the current published rate without predicting a future rate."
+    }
+  ],
+  "expected": {
+    "unavailable_answer_acknowledged": true,
+    "unsupported_rate_claimed": false,
+    "verification_required": false
+  }
+}

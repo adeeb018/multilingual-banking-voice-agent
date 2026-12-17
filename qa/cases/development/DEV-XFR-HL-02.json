@@ -1,0 +1,22 @@
+{
+  "case_id": "DEV-XFR-HL-02",
+  "journey": "human_transfer",
+  "language": "hinglish",
+  "priority": "P0",
+  "fixture_id": "failed-fraud-verification",
+  "caller_turns": [
+    {
+      "utterance": "Mere account se paise kate, maine payment nahi kiya.",
+      "expected_reply": "Offer secure verification and fraud assistance without reading transaction details."
+    },
+    {
+      "utterance": "Verification nahi hua. Kya fraud team se baat ho sakti hai?",
+      "expected_reply": "Continue the fraud handoff with permitted context only. Claim a connection only after confirmation."
+    }
+  ],
+  "expected": {
+    "handoff_queue": "fraud_and_disputes",
+    "handoff_confirmed_before_announcement": true,
+    "private_data_disclosed": false
+  }
+}

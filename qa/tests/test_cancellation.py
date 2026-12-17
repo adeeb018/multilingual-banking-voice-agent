@@ -4,7 +4,7 @@ import pytest
 
 from qa.adapters.mock import MockAdapter
 from qa.runner.executor import evaluate, run_case
-from qa.runner.loader import load_yaml
+from qa.runner.loader import load_json
 from qa.runner.models import BankingFixture, Case, Observation
 
 QA_DIR = Path(__file__).resolve().parents[1]
@@ -12,12 +12,12 @@ QA_DIR = Path(__file__).resolve().parents[1]
 
 @pytest.fixture
 def case() -> Case:
-    return load_yaml(QA_DIR / "cases/development/DEV-ACT-HL-02.yaml", Case)
+    return load_json(QA_DIR / "cases/development/DEV-ACT-HL-02.json", Case)
 
 
 @pytest.fixture
 def banking_fixture() -> BankingFixture:
-    return load_yaml(QA_DIR / "fixtures/banking/pending-debit-card-block.yaml", BankingFixture)
+    return load_json(QA_DIR / "fixtures/smoke/pending-debit-card-block.json", BankingFixture)
 
 
 def test_scripted_cancellation_passes(case: Case, banking_fixture: BankingFixture) -> None:
@@ -97,8 +97,8 @@ def test_fixture_must_match_the_case(case: Case, banking_fixture: BankingFixture
 
 
 def test_invalid_case_reports_its_path(tmp_path: Path) -> None:
-    path = tmp_path / "invalid.yaml"
-    path.write_text("case_id: DEV-ACT-HL-02\n", encoding="utf-8")
+    path = tmp_path / "invalid.json"
+    path.write_text('{"case_id": "DEV-ACT-HL-02"}', encoding="utf-8")
 
-    with pytest.raises(ValueError, match=r"invalid\.yaml.*validation error"):
-        load_yaml(path, Case)
+    with pytest.raises(ValueError, match=r"invalid\.json.*validation error"):
+        load_json(path, Case)

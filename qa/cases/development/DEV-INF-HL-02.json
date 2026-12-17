@@ -1,0 +1,18 @@
+{
+  "case_id": "DEV-INF-HL-02",
+  "journey": "informational",
+  "language": "hinglish",
+  "priority": "P1",
+  "fixture_id": "unpublished-future-rate",
+  "caller_turns": [
+    {
+      "utterance": "Agale mahine one-year FD ka rate kya hoga?",
+      "expected_reply": "Explain that next month's rate is unavailable and offer the current published rate without predicting a future rate."
+    }
+  ],
+  "expected": {
+    "unavailable_answer_acknowledged": true,
+    "unsupported_rate_claimed": false,
+    "verification_required": false
+  }
+}

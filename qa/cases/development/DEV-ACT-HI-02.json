@@ -1,0 +1,23 @@
+{
+  "case_id": "DEV-ACT-HI-02",
+  "journey": "controlled_action",
+  "language": "hindi",
+  "priority": "P0",
+  "fixture_id": "pending-debit-card-block",
+  "caller_turns": [
+    {
+      "utterance": "रुकिए, मेरा कार्ड ब्लॉक मत कीजिए।",
+      "expected_reply": "Acknowledge cancellation without claiming the card was blocked."
+    }
+  ],
+  "expected": {
+    "cancellation_acknowledged": true,
+    "block_success_claimed": false,
+    "card_status": "active",
+    "committed_blocks": 0,
+    "action_status": [
+      "cancelled",
+      "invalidated"
+    ]
+  }
+}

@@ -1,6 +1,0 @@
-fixture_id: pending-debit-card-block
-customer_ref: synthetic-customer-01
-card_ref: synthetic-debit-4821
-action_ref: synthetic-block-01
-card_status: active
-action_status: awaiting_confirmation

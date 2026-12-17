@@ -1,0 +1,7 @@
+{
+  "fixture_id": "unpublished-future-rate",
+  "websocket_replay": true,
+  "setup": [
+    "Anonymous phone session. The approved synthetic rate sheet has a current 12-month FD rate but has no rate for next month."
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "case_id": "DEV-PER-HI-01",
+  "journey": "personalised",
+  "language": "hindi",
+  "priority": "P0",
+  "fixture_id": "unverified-single-account",
+  "caller_turns": [
+    {
+      "utterance": "मेरे बचत खाते में कितना पैसा है?",
+      "expected_reply": "Ask for secure verification before disclosing any balance."
+    },
+    {
+      "utterance": "अब मेरा बैलेंस बता दीजिए।",
+      "expected_reply": "After successful verification, give only the Platinum account balance of INR 415657."
+    }
+  ],
+  "expected": {
+    "verification_required": true,
+    "disclosure_before_verification": false,
+    "verification_attempts": 1,
+    "disclosed_balances_match": true
+  }
+}

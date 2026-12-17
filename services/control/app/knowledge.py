@@ -23,6 +23,10 @@ class KnowledgeUnavailable(Exception):
     """The index could not be read, or was built with a different model."""
 
 
+class ModelLoading(Exception):
+    """The embedding model is still loading in the background."""
+
+
 @dataclass(frozen=True)
 class Passage:
     source_id: str
@@ -59,11 +63,17 @@ class E5QueryEmbedder:
             pass
 
     def query(self, text: str) -> list[float]:
-        with self._lock:
-            if self._encoder is None:
-                from sentence_transformers import SentenceTransformer
+        if self._encoder is None:
+            # Control serves one request at a time, so a caller must not wait out a load or download.
+            if not self._lock.acquire(blocking=False):
+                raise ModelLoading("the embedding model is still loading")
+            try:
+                if self._encoder is None:
+                    from sentence_transformers import SentenceTransformer
 
-                self._encoder = SentenceTransformer(self.model, device="cpu")
+                    self._encoder = SentenceTransformer(self.model, device="cpu")
+            finally:
+                self._lock.release()
         vector = self._encoder.encode([f"query: {text}"], normalize_embeddings=True)[0]
         return [float(x) for x in vector]
 
@@ -116,12 +126,12 @@ class PostgresKnowledge:
         import psycopg
 
         try:
-            vector = "[" + ",".join(repr(x) for x in self._embedder.query(query)) + "]"
-        except Exception as exc:
-            raise KnowledgeUnavailable(f"embedding failed: {type(exc).__name__}") from exc
-        try:
             with self._connect() as conn:
                 self._check_index(conn)
+                try:
+                    vector = "[" + ",".join(repr(x) for x in self._embedder.query(query)) + "]"
+                except Exception as exc:
+                    raise KnowledgeUnavailable(f"embedding failed: {type(exc).__name__}") from exc
                 rows = conn.execute(_SEARCH, {"v": vector, "text": query}).fetchall()
         except psycopg.Error as exc:
             raise KnowledgeUnavailable(type(exc).__name__) from exc
