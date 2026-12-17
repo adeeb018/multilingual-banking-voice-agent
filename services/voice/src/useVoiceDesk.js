@@ -1,3 +1,4 @@
+import { canOpenControlKeypad, requestsVerification } from './services/verificationPrompt.js'
 import { endControlSession, startControlSession, verifyControlPin } from './services/controlClient.js'
 import { useEffect, useRef, useState } from 'react'
 import { initialBank, redact, route, samples } from './engine/mockBankRouter.js'
@@ -16,6 +17,7 @@ const save = (name, value) => {
   try { localStorage.setItem(name, value) } catch { /* Keep settings in this tab. */ }
 }
 const conversationUrl = import.meta.env.VITE_CONVERSATION_WS_URL?.trim()
+const requestOnlyPin = import.meta.env.VITE_VERIFY_ON_REQUEST === 'true'
 const inputPhases = ['ready', 'speaking', 'synthesizing']
 
 export default function useVoiceDesk() {
@@ -29,6 +31,7 @@ export default function useVoiceDesk() {
   const [callerId, setCallerId] = useState('')
   const [control, setControl] = useState(null)
   const [pinBusy, setPinBusy] = useState(false)
+  const [pinRequested, setPinRequested] = useState(false)
   const [level, setLevel] = useState(0)
   const [error, setError] = useState('')
   const [barge, setBarge] = useState(null)
@@ -138,7 +141,20 @@ export default function useVoiceDesk() {
     }
   }
 
+  function setVerificationPrompt(requested) {
+    rt.pinRequested = requested
+    setPinRequested(requested)
+    if (requested) {
+      rt.capture?.close()
+      rt.capture = null
+      setLevel(0)
+    }
+  }
+
   function presentRemote(id, incoming, reply, start, interruption) {
+    if (requestOnlyPin && rt.controlId && requestsVerification(reply) && canOpenControlKeypad(rt.controlStatus, true, true)) {
+      setVerificationPrompt(true)
+    }
     const outgoing = { ...reply, ttfa_ms: null, turn_latency_ms: elapsed(start) }
     const stamp = clock()
     setTurns((items) => [...items, { id, stamp, incoming, outgoing, interruption }])
@@ -149,6 +165,7 @@ export default function useVoiceDesk() {
   }
 
   async function sendRemote(event, start, session) {
+    if (rt.pinRequested) return
     const id = ++rt.sequence
     const interruption = rt.barge
     rt.barge = null
@@ -226,7 +243,7 @@ export default function useVoiceDesk() {
   }
 
   async function recorded(blob, session) {
-    if (rt.session !== session) return
+    if (rt.session !== session || rt.pinRequested) return
     const start = performance.now()
     phase('transcribing')
     const config = latest.current
@@ -261,7 +278,7 @@ export default function useVoiceDesk() {
   }
 
   function beginRecording(speechOnset) {
-    if (!rt.capture || !inputPhases.includes(rt.status)) return
+    if (rt.pinRequested || !rt.capture || !inputPhases.includes(rt.status)) return
     stopSpeech(true, speechOnset)
     setError('')
     const session = rt.session
@@ -280,6 +297,7 @@ export default function useVoiceDesk() {
   }
 
   async function mic() {
+    if (rt.pinRequested) return
     if (rt.status === 'recording') return rt.capture?.stop()
     if (!inputPhases.includes(rt.status) || (latest.current.offline && latest.current.sample === '')) return
     if (rt.capture) return beginRecording()
@@ -318,6 +336,8 @@ export default function useVoiceDesk() {
     rt.session += 1
     if (rt.controlId) void endControlSession(rt.controlId).catch(() => {})
     rt.controlId = null
+    rt.controlStatus = null
+    rt.pinRequested = false
     rt.pinBusy = false
     rt.conversation?.close()
     rt.conversation = null
@@ -335,9 +355,14 @@ export default function useVoiceDesk() {
     return () => { clearInterval(timer); close() }
   }, [])
 
+  function setControlStatus(next) {
+    rt.controlStatus = next
+    setControl(next)
+  }
+
   function updateControl(result, message = '') {
-    setControl({
-      identified: result.identified ?? true,
+    setControlStatus({
+      identified: result.identified ?? result.reason !== 'not_identified',
       verified: result.auth_level === 'L2' || result.auth_level === 'L3',
       locked: result.verification_locked,
       attemptsLeft: result.attempts_left,
@@ -361,7 +386,7 @@ export default function useVoiceDesk() {
         updateControl(result)
       } catch {
         if (rt.session !== session) return
-        setControl({ message: 'Control is unavailable. You can continue without PIN verification.' })
+        setControlStatus({ message: 'Control is unavailable. You can continue without PIN verification.' })
         log('CONTROL_SESSION_ERROR')
       }
     }
@@ -382,11 +407,15 @@ export default function useVoiceDesk() {
           : result.reason === 'wrong_pin' ? 'Incorrect T-PIN.'
             : 'Control could not verify the T-PIN.'
       updateControl(result, message)
+      if (result.verified || result.verification_locked || result.reason === 'not_identified') setVerificationPrompt(false)
       log(result.verified ? 'PIN_VERIFIED' : result.verification_locked ? 'PIN_LOCKED' : 'PIN_NOT_VERIFIED',
         { turn_id: turnId, auth_level: result.auth_level })
     } catch {
       if (rt.session === session) setError('Could not confirm the PIN result with Control. Start a new call before trying again.')
-      if (rt.session === session) setControl((previous) => ({ ...previous, unavailable: true }))
+      if (rt.session === session) {
+        setControlStatus({ ...rt.controlStatus, unavailable: true })
+        setVerificationPrompt(false)
+      }
     } finally {
       if (rt.session === session) {
         rt.pinBusy = false
@@ -403,6 +432,7 @@ export default function useVoiceDesk() {
       setPinLength(0)
       setDemoPin('')
       setControl(null)
+      setPinRequested(false)
       setPinBusy(false)
       setLevel(0)
       setSeconds(0)
@@ -439,7 +469,7 @@ export default function useVoiceDesk() {
   }
 
   function keypad(value) {
-    const liveKeypad = rt.controlId && control?.identified && !control.verified && !control.locked && !control.unavailable
+    const liveKeypad = rt.controlId && canOpenControlKeypad(rt.controlStatus, requestOnlyPin, rt.pinRequested)
     if (!inputPhases.includes(rt.status) || rt.pinBusy || (!liveKeypad && !rt.bank.after_pin)) return
     if (value === '*') rt.pin = rt.pin.slice(0, -1)
     else if (value === '#') {
@@ -455,7 +485,8 @@ export default function useVoiceDesk() {
 
   return {
     active: status !== 'idle', canInput: inputPhases.includes(status),
-    micAvailable: !offline || sample !== '',
+    micAvailable: !pinRequested && (!offline || sample !== ''),
+    pinRequested, liveKeypad: Boolean(rt.controlId && canOpenControlKeypad(control, requestOnlyPin, pinRequested)),
     conversationEnabled: Boolean(conversationUrl && !offline), offline, bank, status, turns, audit, demoPin, pinLength, level, error, barge, auto, sample, seconds, audio,
     controlEnabled: Boolean(__CONTROL_ENABLED__ && conversationUrl && !offline),
     control, callerId, setCallerId, pinBusy,

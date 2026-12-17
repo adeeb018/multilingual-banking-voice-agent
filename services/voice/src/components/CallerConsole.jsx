@@ -43,8 +43,8 @@ export default function CallerConsole({ desk }) {
         {desk.barge && <div className="barge barge-active">
           <Zap size={14} /><span>Barge-in · {desk.barge.trigger}{desk.barge.detection_to_pause_ms != null && ` · detection to pause call ${desk.barge.detection_to_pause_ms} ms`}</span><p>{desk.barge.interrupted_text}</p>
         </div>}
-        {(desk.bank.after_pin || (desk.control?.identified && !desk.control.verified &&
-          !desk.control.locked && !desk.control.unavailable)) && <PinKeypad desk={desk} />}
+        {(desk.bank.after_pin || desk.liveKeypad) && <PinKeypad desk={desk} />}
+        {desk.pinRequested && <p className="small">Microphone paused for keypad verification.</p>}
         {desk.control && <p className="small" role="status">
           {desk.control.message || (desk.control.identified ? 'Caller identified.' : 'Caller ID not recognized by Control.')}
           {desk.control.identified && !desk.control.verified && !desk.control.locked && !desk.control.unavailable &&
