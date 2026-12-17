@@ -286,7 +286,12 @@ def test_mobile_number_is_not_submitted_outside_identification_step(
     )
 
     assert resp.response_type == "kb_query"
-    assert requests == []  # L0 KB query neither checks session nor calls /identify.
+    # L0 KB query may call POST /control (search_knowledge), but never /sessions or /identify.
+    assert not any(
+        r.url.path.startswith("/sessions/") or r.url.path.endswith("/identify")
+        for r in requests
+    )
+    assert all("7107420369" not in r.content.decode("utf-8") for r in requests)
     assert "7107420369" not in seen_transcripts[0]
     assert state.identified is False
 

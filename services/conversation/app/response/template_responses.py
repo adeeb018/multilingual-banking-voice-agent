@@ -79,6 +79,11 @@ class ResponseKey(StrEnum):
     ACTION_UNKNOWN_OUTCOME = "action_unknown_outcome"
     HUMAN_HANDOFF_CONFIRMED = "human_handoff_confirmed"
     HUMAN_HANDOFF_CONFIRMED_WITH_REF = "human_handoff_confirmed_with_ref"
+    KB_RESULT = "kb_result"
+    KB_EMPTY = "kb_empty"
+    ASK_FD_TENURE = "ask_fd_tenure"
+    ASK_LOAN_TYPE = "ask_loan_type"
+    HUMAN_TRANSFER_UNAVAILABLE = "human_transfer_unavailable"
 
 SUPPORTED_LANGUAGES = tuple(language.value for language in SupportedLanguage)
 EMERGENCY_RESPONSE = "I'm sorry, I can't provide that response right now."

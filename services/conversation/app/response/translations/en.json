@@ -66,5 +66,10 @@
   "action_refused": "I cannot complete that request right now. No changes have been made.",
   "action_unknown_outcome": "I could not confirm whether your request went through. Please do not repeat it, and let me connect you with a human specialist to check.",
   "human_handoff_confirmed": "I am connecting you to {queue_name} now.",
-  "human_handoff_confirmed_with_ref": "I am connecting you to {queue_name} now. Your handoff reference ID is {handoff_id}."
+  "human_handoff_confirmed_with_ref": "I am connecting you to {queue_name} now. Your handoff reference ID is {handoff_id}.",
+  "kb_result": "According to our banking information: {answer}",
+  "kb_empty": "I could not find specific details about that in our banking information. Would you like me to connect you with a support agent?",
+  "ask_fd_tenure": "For how long would you like the fixed deposit? Please share the tenure in months or days.",
+  "ask_loan_type": "Which loan interest rate would you like to know, such as personal loan, housing loan, car loan, education loan, or gold loan?",
+  "human_transfer_unavailable": "I couldn't connect you to a human agent right now. Please try again in a moment."
 }

@@ -25,6 +25,7 @@ from app.handlers.intent_handlers import (
     build_localized_response,
     handle_route,
 )
+from app.handlers.step3c_handlers import handle_step3c_turn
 from app.nlu import nlu_service
 from app.nlu.schemas import ConfirmationSignal, Intent, NLUResult
 from app.response import ResponseKey, response_service
@@ -339,5 +340,15 @@ async def process_turn(
                 ResponseType.MISSING_INFORMATION,
                 nlu_language=result.language,
             )
+
+    step3c_response = await handle_step3c_turn(
+        decision,
+        event,
+        result,
+        state,
+        active_control_client,
+    )
+    if step3c_response is not None:
+        return step3c_response
 
     return handle_route(decision, event, result, state)

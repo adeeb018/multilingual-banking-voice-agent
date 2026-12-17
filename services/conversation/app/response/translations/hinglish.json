@@ -66,5 +66,10 @@
   "action_refused": "Main abhi yeh request complete nahi kar sakta. Koi change nahi kiya gaya hai.",
   "action_unknown_outcome": "Main confirm nahi kar paaya ki aapki request complete hui ya nahi. Please ise repeat na karein; check karne ke liye main aapko human specialist se connect kar raha hoon.",
   "human_handoff_confirmed": "Main aapko abhi {queue_name} se connect kar raha hoon.",
-  "human_handoff_confirmed_with_ref": "Main aapko abhi {queue_name} se connect kar raha hoon. Aapka handoff reference ID {handoff_id} hai."
+  "human_handoff_confirmed_with_ref": "Main aapko abhi {queue_name} se connect kar raha hoon. Aapka handoff reference ID {handoff_id} hai.",
+  "kb_result": "Hamari banking information ke hisaab se: {answer}",
+  "kb_empty": "Mujhe hamari banking information mein iski specific detail nahi mili. Kya main aapko support agent se connect kar doon?",
+  "ask_fd_tenure": "Aap fixed deposit kitne time ke liye rakhna chahte hain? Please months ya days mein tenure batayein.",
+  "ask_loan_type": "Aap kis loan ka interest rate jaanna chahte hain, jaise personal loan, home loan, car loan, education loan ya gold loan?",
+  "human_transfer_unavailable": "Main abhi aapko human agent se connect nahi kar paaya. Please thodi der baad dubara try karein."
 }

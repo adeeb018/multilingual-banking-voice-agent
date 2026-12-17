@@ -157,9 +157,10 @@ def _active_intent(state: ConversationState) -> Intent | None:
             if intent in {Intent.PERSONAL_BANKING_QUERY, Intent.BLOCK_CARD, Intent.CARD_CONTROL}
             else None
         )
+    if intent == Intent.KB_QUERY:
+        return Intent.KB_QUERY if state.current_step == "collecting_rate_parameters" else None
     if intent in {
         Intent.GREETING,
-        Intent.KB_QUERY,
         Intent.PERSONAL_BANKING_QUERY,
         Intent.OTHER_BANKING_ACTION,
         Intent.UNKNOWN,

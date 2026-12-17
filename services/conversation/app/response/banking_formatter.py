@@ -362,6 +362,8 @@ class BankingResponseFormatter:
                 return self._render(ResponseKey.KB_UNAVAILABLE, language)
             return self.format_action_outcome(response, language)
 
+        if operation is Operation.SEARCH_KNOWLEDGE:
+            return self.format_knowledge_search(response, language)
         if operation is Operation.GET_ACCOUNTS_SUMMARY:
             return self.format_account_summary(response, language)
         if operation is Operation.GET_CARDS:
@@ -989,6 +991,41 @@ class BankingResponseFormatter:
             return self._render(ResponseKey.ACTION_FAILURE, used_lang)
         return self._render(ResponseKey.ACTION_UNKNOWN_OUTCOME, used_lang)
 
+    def format_knowledge_search(
+        self,
+        data: Mapping[str, Any] | ControlResponse | None,
+        language: str,
+    ) -> LocalizedResponse:
+        """Render authoritative Section C KB search passages safely."""
+        if isinstance(data, ControlResponse) and data.status is not ControlStatus.SUCCESS:
+            return self._render(ResponseKey.KB_UNAVAILABLE, language)
+        payload = self._extract_mapping(data)
+        if payload is None:
+            return self._render(ResponseKey.KB_UNAVAILABLE, language)
+
+        raw_passages = payload.get("passages")
+        if not isinstance(raw_passages, list):
+            return self._render(ResponseKey.KB_UNAVAILABLE, language)
+        if not raw_passages:
+            return self._render(ResponseKey.KB_EMPTY, language)
+
+        texts: list[str] = []
+        seen: set[str] = set()
+        for item in raw_passages:
+            if not isinstance(item, Mapping):
+                continue
+            passage_text = _safe_text_value(item.get("text"))
+            if passage_text is None or passage_text in seen:
+                continue
+            seen.add(passage_text)
+            texts.append(passage_text)
+            if len(texts) >= 2:
+                break
+
+        if not texts:
+            return self._render(ResponseKey.KB_UNAVAILABLE, language)
+        return self._render(ResponseKey.KB_RESULT, language, answer=" ".join(texts))
+
     def format_human_handoff(
         self,
         response: ControlResponse | Mapping[str, Any] | None,
@@ -1003,12 +1040,14 @@ class BankingResponseFormatter:
             handoff = data.get("handoff") if isinstance(data.get("handoff"), Mapping) else {}
             queue = _safe_str(data.get("transfer_to")) or _safe_str(handoff.get("queue"))
             handoff_id = _safe_str(response.result_id) or _safe_str(handoff.get("handoff_id"))
+            if queue is None:
+                return self._render(ResponseKey.HUMAN_TRANSFER_UNAVAILABLE, used_lang)
         elif isinstance(response, Mapping):
             handoff = response.get("handoff") if isinstance(response.get("handoff"), Mapping) else {}
             queue = _safe_str(response.get("transfer_to")) or _safe_str(response.get("queue")) or _safe_str(handoff.get("queue"))
             handoff_id = _safe_str(response.get("handoff_id")) or _safe_str(handoff.get("handoff_id"))
         else:
-            return self._render(ResponseKey.ACTION_FAILURE, used_lang)
+            return self._render(ResponseKey.HUMAN_TRANSFER_UNAVAILABLE, used_lang)
 
         queue_name = (
             _lookup_label(_QUEUE_LABELS, queue, used_lang, _QUEUE_LABELS[HandoffQueue.SPECIALIST.value][used_lang])

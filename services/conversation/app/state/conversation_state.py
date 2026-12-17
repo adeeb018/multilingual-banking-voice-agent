@@ -190,6 +190,7 @@ class PendingWorkflowSwitch(BaseModel):
     previous_entities: dict[str, Any] = Field(default_factory=dict)
     previous_pending_action: PendingAction | None = None
     previous_pending_control_request: PendingControlRequest | None = None
+    target_query: str | None = None
 
 
 class ConversationState(BaseModel):
@@ -214,3 +215,7 @@ class ConversationState(BaseModel):
     failed_turns: int = Field(default=0, ge=0)
     pending_switch: PendingWorkflowSwitch | None = None
     card_suffix_turn_ids: list[str] = Field(default_factory=list)
+    handoff_completed: bool = False
+    handoff_id: str | None = None
+    handoff_queue: str | None = None
+    handoff_context_key: str | None = None

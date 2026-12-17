@@ -4,8 +4,9 @@ These handlers only update Section B's local conversation context. They do not
 call Section C, authorize, prepare, or execute banking operations.
 """
 
-from typing import Any
+import re
 from datetime import UTC, datetime
+from typing import Any
 from uuid import uuid4
 
 from contracts import (
@@ -20,7 +21,12 @@ from app.control_client import SessionStatus
 from app.nlu.schemas import ConfirmationSignal, Intent, NLUResult
 from app.response import ResponseKey, SupportedLanguage, response_service
 from app.router.intent_router import RouteDecision, RouteTarget
-from app.sanitization import contains_explicit_credential, extract_card_suffix
+from app.sanitization import (
+    contains_explicit_credential,
+    extract_card_suffix,
+    redact_mobile_numbers,
+    sanitize_text,
+)
 from app.state.conversation_state import ConversationState, PendingWorkflowSwitch
 
 _DECISION_BY_RESPONSE_TYPE: dict[ResponseType, Decision] = {
@@ -77,7 +83,25 @@ def build_localized_response(
         requested_language,
         **kwargs,
     )
-    state.current_language = localized.language
+    return build_text_response(
+        event,
+        state,
+        text=localized.text,
+        language=localized.language,
+        response_type=response_type,
+    )
+
+
+def build_text_response(
+    event: UserTranscriptEvent,
+    state: ConversationState,
+    *,
+    text: str,
+    language: str,
+    response_type: ResponseType,
+) -> AgentResponseEvent:
+    """Build an AgentResponseEvent from already-rendered localized text."""
+    state.current_language = language
     decision = _DECISION_BY_RESPONSE_TYPE[response_type]
     return AgentResponseEvent(
         event=EventType.AGENT_RESPONSE,
@@ -86,8 +110,8 @@ def build_localized_response(
         call_session_id=event.call_session_id,
         turn_id=event.turn_id,
         occurred_at=datetime.now(UTC),
-        spoken_response=localized.text,
-        response_language=localized.language,
+        spoken_response=text,
+        response_language=language,
         decision=decision,
         response_type=response_type,
     )
@@ -142,9 +166,19 @@ def handle_route(
                 ).items()
                 if value != "UNKNOWN"
             }
+            target_query: str | None = None
+            if result.intent == Intent.KB_QUERY and "rate_product" not in target_entities:
+                scrubbed_query = sanitize_text(
+                    redact_mobile_numbers(event.transcript),
+                    allow_explicit_card_suffix=False,
+                    preserve_amounts=True,
+                ).strip()[:500].strip()
+                if scrubbed_query and re.sub(r"\[REDACTED\]|\W+", "", scrubbed_query):
+                    target_query = scrubbed_query
             state.pending_switch = PendingWorkflowSwitch(
                 target_intent=result.intent,
                 target_entities=target_entities,
+                target_query=target_query,
                 previous_intent=previous_intent,
                 previous_step=state.current_step,
                 previous_entities=dict(state.entities),
@@ -556,6 +590,23 @@ def _resume_previous_workflow(
             reason="Resume the previous workflow after rejecting a switch.",
         )
         return _continue_workflow(decision, event, result, state)
+
+    if (
+        pending_switch.previous_intent == Intent.KB_QUERY
+        and state.current_step == "collecting_rate_parameters"
+    ):
+        key = (
+            ResponseKey.ASK_LOAN_TYPE
+            if state.entities.get("rate_product") == "loan"
+            else ResponseKey.ASK_FD_TENURE
+        )
+        return _response(
+            event,
+            result,
+            state,
+            key,
+            ResponseType.MISSING_INFORMATION,
+        )
 
     state.current_step = "awaiting_intent_routing"
     return _response(
