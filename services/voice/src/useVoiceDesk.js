@@ -3,7 +3,7 @@ import { initialBank, redact, route, samples } from './engine/mockBankRouter.js'
 import { openCapture } from './services/capture.js'
 import { synthesize, transcribe } from './services/sarvamClient.js'
 
-import { openConversation, responseLocale } from './services/conversationClient.js'
+import { createTranscriptEvent, openConversation, responseLocale } from './services/conversationClient.js'
 import { createDemoPin } from './engine/demoPin.js'
 
 const clock = () => new Date().toISOString()
@@ -44,16 +44,23 @@ export default function useVoiceDesk() {
     const item = { id: ++rt.sequence, timestamp: clock(), event, ...details }
     setAudit((items) => [item, ...items])
   }
-  function stopSpeech(interrupt = false) {
-    if (interrupt && rt.status === 'speaking' && rt.playback) {
-      rt.barge = { barge_in: true, interrupted_text: rt.playback.text }
+  function stopSpeech(interrupt = false, speechOnset) {
+    const interruptedText = interrupt && rt.status === 'speaking' ? rt.playback?.text : null
+    audio.current?.pause()
+    const detectionToPauseMs = speechOnset == null ? null : elapsed(speechOnset)
+    if (interruptedText) {
+      rt.barge = {
+        barge_in: true,
+        interrupted_text: interruptedText,
+        trigger: speechOnset == null ? 'manual' : 'speech',
+        detection_to_pause_ms: detectionToPauseMs,
+      }
       setBarge(rt.barge)
       log('BARGE_IN', rt.barge)
     }
     rt.playback?.finish()
     rt.playback = null
     if (audio.current) {
-      audio.current.pause()
       audio.current.removeAttribute('src')
       audio.current.load()
     }
@@ -141,11 +148,14 @@ export default function useVoiceDesk() {
     const id = ++rt.sequence
     const interruption = rt.barge
     rt.barge = null
-    const packet = {
-      event: 'user_transcript', call_session_id: rt.callId, turn_id: String(id),
-      transcript: redact(event.transcript), stt_confidence: event.stt_confidence,
-      detected_language: event.language_code, barge_in: Boolean(interruption),
-    }
+    const packet = createTranscriptEvent({
+      callSessionId: rt.callId,
+      turnId: id,
+      transcript: redact(event.transcript),
+      confidence: event.stt_confidence,
+      language: event.language_code,
+      bargeIn: Boolean(interruption),
+    })
     phase('waiting')
     try {
       if (!rt.conversation) throw new Error('Section B is disconnected. End the call and reconnect.')
@@ -246,9 +256,9 @@ export default function useVoiceDesk() {
     }
   }
 
-  function beginRecording() {
+  function beginRecording(speechOnset) {
     if (!rt.capture || !inputPhases.includes(rt.status)) return
-    stopSpeech(true)
+    stopSpeech(true, speechOnset)
     setError('')
     const session = rt.session
     const failed = (cause) => {
@@ -276,9 +286,9 @@ export default function useVoiceDesk() {
     try {
       const capture = await openCapture({
         level: (value) => { if (rt.session === session) setLevel(value) },
-        voice: () => {
+        voice: (speechOnset) => {
           if (rt.session === session && !latest.current.offline && (rt.status === 'speaking' ||
-              (latest.current.auto && rt.status === 'ready'))) latest.current.beginRecording()
+              (latest.current.auto && rt.status === 'ready'))) latest.current.beginRecording(speechOnset)
         },
         quiet: () => { if (rt.session === session) rt.capture?.stop() },
       })

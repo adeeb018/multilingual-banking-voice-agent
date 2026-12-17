@@ -1,3 +1,4 @@
+import { normalizeSpeech } from './normalizeSpeech.js'
 import { toSpeechWav } from './speechWav.js'
 
 const terms = ['EMI', 'FD', 'debit card', 'block', 'T-PIN', 'balance', 'statement', 'AU Bank']
@@ -47,7 +48,7 @@ export async function transcribe(blob, signal) {
 
 export async function synthesize(text, language, signal) {
   const body = await post('text-to-speech', JSON.stringify({
-    text, target_language_code: language || 'hi-IN', model: 'bulbul:v4-flash',
+    text: normalizeSpeech(text, language || 'hi-IN'), target_language_code: language || 'hi-IN', model: 'bulbul:v4-flash',
     speaker: 'simran_en_customer', pace: 1.05,
   }), signal, true)
   const audio = body.audios?.[0]
