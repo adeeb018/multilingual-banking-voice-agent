@@ -15,6 +15,24 @@ export function createTranscriptEvent({ callSessionId, turnId, transcript, confi
   }
 }
 
+export function createVerificationResultEvent({
+  callSessionId, turnId, verified, authLevel, attemptsLeft, verificationLocked, reason,
+}) {
+  return {
+    event: 'verification_result',
+    schema_version: 1,
+    message_id: crypto.randomUUID(),
+    call_session_id: callSessionId,
+    turn_id: String(turnId),
+    occurred_at: new Date().toISOString(),
+    verified,
+    auth_level: authLevel,
+    attempts_left: attemptsLeft,
+    verification_locked: verificationLocked,
+    reason: reason ?? null,
+  }
+}
+
 export function openConversation(baseUrl, sessionId) {
   const url = new URL(baseUrl)
   if (!['ws:', 'wss:'].includes(url.protocol)) throw new Error('The conversation URL must start with ws:// or wss://.')

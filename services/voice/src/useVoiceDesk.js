@@ -5,7 +5,7 @@ import { initialBank, redact, route, samples } from './engine/mockBankRouter.js'
 import { openCapture } from './services/capture.js'
 import { synthesize, transcribe } from './services/sarvamClient.js'
 
-import { createTranscriptEvent, openConversation, responseLocale } from './services/conversationClient.js'
+import { createTranscriptEvent, createVerificationResultEvent, openConversation, responseLocale } from './services/conversationClient.js'
 import { createDemoPin } from './engine/demoPin.js'
 
 const clock = () => new Date().toISOString()
@@ -182,6 +182,34 @@ export default function useVoiceDesk() {
       if (!rt.conversation) throw new Error('Section B is disconnected. End the call and reconnect.')
       const reply = await rt.conversation.send(packet)
       if (rt.session === session) presentRemote(id, packet, reply, start, interruption)
+    } catch (cause) {
+      if (rt.session !== session) return
+      setError(cause.message)
+      log('CONVERSATION_ERROR', { turn_id: id })
+      phase('ready')
+    }
+  }
+
+  // After Control checks a keypad PIN, tell Section B the outcome so it can
+  // resume the request that triggered verification. The PIN digits never go
+  // here; Section B gets only the result, over the call's existing socket.
+  async function forwardVerification(result, session) {
+    if (!rt.conversation) return
+    const id = ++rt.sequence
+    const packet = createVerificationResultEvent({
+      callSessionId: rt.controlId,
+      turnId: id,
+      verified: result.verified,
+      authLevel: result.auth_level,
+      attemptsLeft: result.attempts_left,
+      verificationLocked: result.verification_locked,
+      reason: result.reason ?? null,
+    })
+    const start = performance.now()
+    phase('waiting')
+    try {
+      const reply = await rt.conversation.send(packet)
+      if (rt.session === session) presentRemote(id, packet, reply, start)
     } catch (cause) {
       if (rt.session !== session) return
       setError(cause.message)
@@ -406,10 +434,12 @@ export default function useVoiceDesk() {
         : result.verification_locked ? 'Verification locked for this call.'
           : result.reason === 'wrong_pin' ? 'Incorrect T-PIN.'
             : 'Control could not verify the T-PIN.'
+      const resolved = result.verified || result.verification_locked || result.reason === 'not_identified'
       updateControl(result, message)
-      if (result.verified || result.verification_locked || result.reason === 'not_identified') setVerificationPrompt(false)
+      if (resolved) setVerificationPrompt(false)
       log(result.verified ? 'PIN_VERIFIED' : result.verification_locked ? 'PIN_LOCKED' : 'PIN_NOT_VERIFIED',
         { turn_id: turnId, auth_level: result.auth_level })
+      if (resolved && requestOnlyPin && rt.conversation) await forwardVerification(result, session)
     } catch {
       if (rt.session === session) setError('Could not confirm the PIN result with Control. Start a new call before trying again.')
       if (rt.session === session) {
