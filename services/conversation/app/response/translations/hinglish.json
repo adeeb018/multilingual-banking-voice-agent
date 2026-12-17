@@ -72,5 +72,11 @@
   "kb_empty": "Mujhe hamari banking information mein iski specific detail nahi mili. Kya main aapko support agent se connect kar doon?",
   "ask_fd_tenure": "Aap fixed deposit kitne time ke liye rakhna chahte hain? Please months ya days mein tenure batayein.",
   "ask_loan_type": "Aap kis loan ka interest rate jaanna chahte hain, jaise personal loan, home loan, car loan, education loan ya gold loan?",
-  "human_transfer_unavailable": "Main abhi aapko human agent se connect nahi kar paaya. Please thodi der baad dubara try karein."
+  "human_transfer_unavailable": "Main abhi aapko human agent se connect nahi kar paaya. Please thodi der baad dubara try karein.",
+  "ask_keypad_tpin": "Aage badhne ke liye, kripya apne phone keypad se apna 4-digit T-PIN enter karein. Apna PIN bolkar mat batayein.",
+  "verification_completed_pending_retry": "Dhanyavaad. Aapka keypad verification receive ho gaya hai, aur main banking service ke saath aapka request aage badhane ke liye ready hoon.",
+  "tpin_retry_with_attempts": "Enter kiya gaya T-PIN galat tha. Kripya apne phone keypad se apna 4-digit T-PIN dubara enter karein. Aapke paas {attempts_left} attempts bache hain. Apna PIN bolkar mat batayein.",
+  "tpin_retry_last_attempt": "Enter kiya gaya T-PIN galat tha. Kripya apne phone keypad se apna 4-digit T-PIN dubara enter karein. Aapke paas sirf 1 attempt bacha hai. Apna PIN bolkar mat batayein.",
+  "verification_locked_lost_card_preserved": "Is call ke liye T-PIN verification lock ho gaya hai, lekin aapka lost ya stolen card block request bina T-PIN ke bhi process ho sakta hai aur use active rakha gaya hai.",
+  "verification_auth_not_confirmed": "Banking service abhi bhi is request ke liye aapki authorization confirm nahi kar paayi, isliye koi change nahi kiya gaya hai. Please dubara try karein ya support agent se baat karein."
 }

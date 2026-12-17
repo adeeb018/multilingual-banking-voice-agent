@@ -85,6 +85,12 @@ class ResponseKey(StrEnum):
     ASK_FD_TENURE = "ask_fd_tenure"
     ASK_LOAN_TYPE = "ask_loan_type"
     HUMAN_TRANSFER_UNAVAILABLE = "human_transfer_unavailable"
+    ASK_KEYPAD_TPIN = "ask_keypad_tpin"
+    VERIFICATION_COMPLETED_PENDING_RETRY = "verification_completed_pending_retry"
+    TPIN_RETRY_WITH_ATTEMPTS = "tpin_retry_with_attempts"
+    TPIN_RETRY_LAST_ATTEMPT = "tpin_retry_last_attempt"
+    VERIFICATION_LOCKED_LOST_CARD_PRESERVED = "verification_locked_lost_card_preserved"
+    VERIFICATION_AUTH_NOT_CONFIRMED = "verification_auth_not_confirmed"
 
 SUPPORTED_LANGUAGES = tuple(language.value for language in SupportedLanguage)
 EMERGENCY_RESPONSE = "I'm sorry, I can't provide that response right now."

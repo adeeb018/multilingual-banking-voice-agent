@@ -75,7 +75,16 @@ _BARE_DIGITS_PATTERN = re.compile(r"^\s*\d(?:[ \t]*\d){2,7}\s*$")
 _FOUR_DIGITS_PATTERN = re.compile(r"^\d{4}$")
 
 
-def _validate_non_sensitive_value(value: Any, *, key_hint: str | None = None) -> None:
+_DEFAULT_SUFFIX_KEYS = frozenset({"last4"})
+_ENTITY_SUFFIX_KEYS = frozenset({"last4", "card_last4"})
+
+
+def _validate_non_sensitive_value(
+    value: Any,
+    *,
+    key_hint: str | None = None,
+    allowed_suffix_keys: frozenset[str] = _DEFAULT_SUFFIX_KEYS,
+) -> None:
     """Recursively ensure secrets, credentials, mobile numbers, and full numbers stay out of state."""
     if value is None or isinstance(value, bool):
         return
@@ -89,12 +98,20 @@ def _validate_non_sensitive_value(value: Any, *, key_hint: str | None = None) ->
                 raise ValueError(
                     f"Sensitive key {raw_key!r} is not allowed in conversation state."
                 )
-            _validate_non_sensitive_value(nested, key_hint=normalized_key)
+            _validate_non_sensitive_value(
+                nested,
+                key_hint=normalized_key,
+                allowed_suffix_keys=allowed_suffix_keys,
+            )
         return
 
     if isinstance(value, (list, tuple, set)):
         for item in value:
-            _validate_non_sensitive_value(item, key_hint=key_hint)
+            _validate_non_sensitive_value(
+                item,
+                key_hint=key_hint,
+                allowed_suffix_keys=allowed_suffix_keys,
+            )
         return
 
     if isinstance(value, (int, float)):
@@ -115,9 +132,9 @@ def _validate_non_sensitive_value(value: Any, *, key_hint: str | None = None) ->
 
     if isinstance(value, str):
         ascii_value = value.translate(_ASCII_TRANSLATION)
-        if key_hint == "last4":
+        if key_hint in allowed_suffix_keys:
             if not _FOUR_DIGITS_PATTERN.fullmatch(ascii_value):
-                raise ValueError("Card suffix 'last4' must contain exactly 4 digits.")
+                raise ValueError(f"Card suffix '{key_hint}' must contain exactly 4 digits.")
             return
 
         if (
@@ -139,8 +156,12 @@ def _validate_non_sensitive_value(value: Any, *, key_hint: str | None = None) ->
                 )
 
 
-def _validate_non_sensitive_mapping(value: dict[str, Any]) -> dict[str, Any]:
-    _validate_non_sensitive_value(value)
+def _validate_non_sensitive_mapping(
+    value: dict[str, Any],
+    *,
+    allowed_suffix_keys: frozenset[str] = _DEFAULT_SUFFIX_KEYS,
+) -> dict[str, Any]:
+    _validate_non_sensitive_value(value, allowed_suffix_keys=allowed_suffix_keys)
     return value
 
 
@@ -153,11 +174,19 @@ class PendingControlRequest(BaseModel):
     arguments: dict[str, Any] = Field(default_factory=dict)
     origin_intent: Intent
     required_auth_level: AuthLevel
+    origin_turn_id: str | None = Field(default=None, min_length=1)
+    workflow_step: str | None = None
+    entities: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("arguments")
     @classmethod
     def validate_arguments_privacy(cls, value: dict[str, Any]) -> dict[str, Any]:
         return _validate_non_sensitive_mapping(value)
+
+    @field_validator("entities")
+    @classmethod
+    def validate_entities_privacy(cls, value: dict[str, Any]) -> dict[str, Any]:
+        return _validate_non_sensitive_mapping(value, allowed_suffix_keys=_ENTITY_SUFFIX_KEYS)
 
 
 class PendingAction(BaseModel):
@@ -209,6 +238,9 @@ class ConversationState(BaseModel):
     masked_mobile: str | None = None
     verification_locked: bool = False
     attempts_left: int | None = None
+    verification_ready_for_retry: bool = False
+    control_retry_in_progress: bool = False
+    control_retry_uncertain: bool = False
     pending_auth_intent: str | None = None
     pending_control_request: PendingControlRequest | None = None
     pending_action: PendingAction | None = None

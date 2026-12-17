@@ -11,23 +11,46 @@ from uuid import uuid4
 
 from contracts import (
     AgentResponseEvent,
+    AuthLevel,
+    ControlRequest,
+    ControlResponse,
+    ControlStatus,
     Decision,
     EventType,
+    Operation,
+    Requirement,
     ResponseType,
     UserTranscriptEvent,
+    VerificationResultEvent,
 )
 
-from app.control_client import SessionStatus
+from app.control_client import ControlClient, ControlClientError, SessionStatus
 from app.nlu.schemas import ConfirmationSignal, Intent, NLUResult
-from app.response import ResponseKey, SupportedLanguage, response_service
+from app.response import ResponseKey, SupportedLanguage, banking_formatter, response_service
 from app.router.intent_router import RouteDecision, RouteTarget
 from app.sanitization import (
+    contains_credential_keyword,
     contains_explicit_credential,
     extract_card_suffix,
+    is_ambiguous_four_digit_input,
     redact_mobile_numbers,
     sanitize_text,
 )
-from app.state.conversation_state import ConversationState, PendingWorkflowSwitch
+from app.state.conversation_state import (
+    ConversationState,
+    PendingControlRequest,
+    PendingWorkflowSwitch,
+)
+
+VERIFICATION_REQUIRED_RESPONSE_TYPE: ResponseType = ResponseType.VERIFICATION_REQUIRED
+
+_PERSONAL_OPERATION_BY_QUERY_TYPE: dict[str, Operation] = {
+    "ACCOUNTS_SUMMARY": Operation.GET_ACCOUNTS_SUMMARY,
+    "CARDS": Operation.GET_CARDS,
+    "FDS": Operation.GET_FDS,
+    "LOANS": Operation.GET_LOANS,
+    "TRANSACTIONS": Operation.GET_TRANSACTIONS,
+}
 
 _DECISION_BY_RESPONSE_TYPE: dict[ResponseType, Decision] = {
     ResponseType.GREETING: Decision.GREETING,
@@ -38,6 +61,7 @@ _DECISION_BY_RESPONSE_TYPE: dict[ResponseType, Decision] = {
     ResponseType.CONFIRMATION_RECEIVED: Decision.CONFIRMATION_RECEIVED,
     ResponseType.CONFIRMATION_CLARIFICATION: Decision.CLARIFY,
     ResponseType.MISSING_INFORMATION: Decision.CLARIFY,
+    ResponseType.VERIFICATION_REQUIRED: Decision.CLARIFY,
     ResponseType.WORKFLOW_UNAVAILABLE: Decision.WORKFLOW_UNAVAILABLE,
     ResponseType.KB_QUERY: Decision.KB_QUERY,
     ResponseType.PERSONAL_BANKING_QUERY: Decision.PERSONAL_BANKING_QUERY,
@@ -92,8 +116,30 @@ def build_localized_response(
     )
 
 
+def build_localized_event_response(
+    event: UserTranscriptEvent | VerificationResultEvent,
+    state: ConversationState,
+    response_key: ResponseKey,
+    response_type: ResponseType,
+    **kwargs: object,
+) -> AgentResponseEvent:
+    """Build a localized AgentResponseEvent using the session's active language."""
+    localized = response_service.get_response(
+        response_key,
+        state.current_language,
+        **kwargs,
+    )
+    return build_text_response(
+        event,
+        state,
+        text=localized.text,
+        language=localized.language,
+        response_type=response_type,
+    )
+
+
 def build_text_response(
-    event: UserTranscriptEvent,
+    event: UserTranscriptEvent | VerificationResultEvent,
     state: ConversationState,
     *,
     text: str,
@@ -114,6 +160,148 @@ def build_text_response(
         response_language=language,
         decision=decision,
         response_type=response_type,
+    )
+
+
+def handle_requires_auth_level(
+    event: UserTranscriptEvent,
+    state: ConversationState,
+    *,
+    operation: Operation,
+    arguments: dict[str, Any],
+    origin_intent: Intent,
+    control_response: ControlResponse,
+    language: str | None = None,
+    workflow_step: str | None = None,
+) -> AgentResponseEvent:
+    """Persist pending Section C request context and ask caller to enter PIN on keypad."""
+    required_level = control_response.required_auth_level or AuthLevel.L2_VERIFIED
+    saved_entities = {
+        key: value
+        for key, value in state.entities.items()
+        if value is not None and value != "UNKNOWN"
+    }
+    state.pending_control_request = PendingControlRequest(
+        operation=operation,
+        arguments=dict(arguments),
+        origin_intent=origin_intent,
+        required_auth_level=required_level,
+        origin_turn_id=event.turn_id,
+        workflow_step=workflow_step or state.current_step,
+        entities=saved_entities,
+    )
+    state.verification_ready_for_retry = False
+    state.control_retry_in_progress = False
+    state.control_retry_uncertain = False
+    state.pending_auth_intent = origin_intent.value
+    state.current_intent = origin_intent.value
+    state.current_step = "awaiting_verification"
+    state.entities = saved_entities
+
+    target_lang = language if language else state.current_language
+    localized = banking_formatter.format_control_response(
+        operation,
+        control_response,
+        target_lang,
+    )
+    return build_text_response(
+        event,
+        state,
+        text=localized.text,
+        language=localized.language,
+        response_type=VERIFICATION_REQUIRED_RESPONSE_TYPE,
+    )
+
+
+def build_personal_banking_request(
+    result: NLUResult,
+    state: ConversationState,
+    *,
+    initial_entities: dict[str, Any] | None = None,
+) -> tuple[Operation, dict[str, Any]]:
+    """Map PERSONAL_BANKING_QUERY entities to the corresponding Section C Operation."""
+    merged = dict(initial_entities) if initial_entities else {}
+    for key, value in result.entities.model_dump(mode="json", exclude_none=True).items():
+        if value != "UNKNOWN":
+            merged[key] = value
+    state.entities = merged
+    query_type = merged.get("personal_query_type")
+    operation = _PERSONAL_OPERATION_BY_QUERY_TYPE.get(
+        str(query_type) if query_type is not None else "ACCOUNTS_SUMMARY",
+        Operation.GET_ACCOUNTS_SUMMARY,
+    )
+    arguments: dict[str, Any] = {}
+    if operation is Operation.GET_TRANSACTIONS:
+        tx_count = merged.get("transaction_count")
+        if isinstance(tx_count, int) and not isinstance(tx_count, bool) and tx_count >= 1:
+            arguments["count"] = min(tx_count, 5)
+    return operation, arguments
+
+
+async def submit_control_for_operation(
+    event: UserTranscriptEvent,
+    result: NLUResult,
+    state: ConversationState,
+    client: ControlClient,
+    *,
+    operation: Operation,
+    arguments: dict[str, Any],
+    origin_intent: Intent,
+    response_type: ResponseType,
+    workflow_step: str | None = None,
+) -> AgentResponseEvent:
+    """Submit a banking operation to Section C and preserve pending request on L2 requirement."""
+    language = _preferred_language(
+        result.language,
+        event.detected_language,
+        state.current_language,
+    )
+    request = ControlRequest(
+        call_session_id=state.call_session_id,
+        turn_id=event.turn_id,
+        operation=operation,
+        arguments=dict(arguments),
+    )
+    try:
+        ctrl_resp = await client.submit_control(request)
+    except ControlClientError:
+        _complete_workflow(state)
+        return build_localized_response(
+            event,
+            state,
+            ResponseKey.CONTROL_UNAVAILABLE,
+            ResponseType.WORKFLOW_UNAVAILABLE,
+            nlu_language=result.language,
+        )
+
+    if (
+        ctrl_resp.status is ControlStatus.REQUIRES
+        and ctrl_resp.requires is Requirement.AUTH_LEVEL
+    ):
+        return handle_requires_auth_level(
+            event,
+            state,
+            operation=operation,
+            arguments=arguments,
+            origin_intent=origin_intent,
+            control_response=ctrl_resp,
+            language=language,
+            workflow_step=workflow_step,
+        )
+
+    localized = banking_formatter.format_control_response(operation, ctrl_resp, language)
+    final_type = (
+        response_type
+        if ctrl_resp.status is ControlStatus.SUCCESS
+        else ResponseType.WORKFLOW_UNAVAILABLE
+    )
+    _complete_workflow(state)
+    return build_text_response(
+        event,
+        state,
+        text=localized.text,
+        language=localized.language,
+        response_type=final_type,
     )
 
 
@@ -232,6 +420,25 @@ def _continue_workflow(
             state,
             ResponseKey.ASK_MOBILE_NUMBER,
             ResponseType.MISSING_INFORMATION,
+        )
+    if state.current_step == "awaiting_verification":
+        if (
+            contains_credential_keyword(event.transcript)
+            or is_ambiguous_four_digit_input(event.transcript)
+        ):
+            return _response(
+                event,
+                result,
+                state,
+                ResponseKey.SECURITY_WARNING,
+                ResponseType.MISSING_INFORMATION,
+            )
+        return _response(
+            event,
+            result,
+            state,
+            ResponseKey.ASK_KEYPAD_TPIN,
+            VERIFICATION_REQUIRED_RESPONSE_TYPE,
         )
     _merge_entities(state, result)
 
@@ -447,6 +654,9 @@ def _clear_local_workflow(state: ConversationState) -> None:
     state.entities = {}
     state.pending_auth_intent = None
     state.pending_control_request = None
+    state.verification_ready_for_retry = False
+    state.control_retry_in_progress = False
+    state.control_retry_uncertain = False
     state.pending_action = None
     state.pending_switch = None
     state.card_suffix_turn_ids = []
@@ -509,6 +719,9 @@ def _handle_workflow_switch_confirmation(
         state.entities = {}
         state.pending_auth_intent = None
         state.pending_control_request = None
+        state.verification_ready_for_retry = False
+        state.control_retry_in_progress = False
+        state.control_retry_uncertain = False
         state.pending_action = None
         state.card_suffix_turn_ids = []
         target_decision = decision.model_copy(
@@ -566,6 +779,14 @@ def _resume_previous_workflow(
             state,
             ResponseKey.ASK_MOBILE_NUMBER,
             ResponseType.MISSING_INFORMATION,
+        )
+    if state.current_step == "awaiting_verification":
+        return _response(
+            event,
+            result,
+            state,
+            ResponseKey.ASK_KEYPAD_TPIN,
+            VERIFICATION_REQUIRED_RESPONSE_TYPE,
         )
 
     if pending_switch.previous_intent in {Intent.BLOCK_CARD, Intent.CARD_CONTROL}:
@@ -663,12 +884,12 @@ def _workflow_description(intent: Intent | None) -> str:
 
 
 def _complete_workflow(state: ConversationState) -> None:
-    """Clear completed non-stateful workflow context but preserve history."""
+    """Clear completed workflow step while preserving history and pending auth requests."""
     state.current_intent = None
     state.current_step = "completed"
     state.entities = {}
-    state.pending_auth_intent = None
-    state.pending_control_request = None
+    if state.pending_control_request is None:
+        state.pending_auth_intent = None
     state.pending_action = None
     state.pending_switch = None
     state.card_suffix_turn_ids = []

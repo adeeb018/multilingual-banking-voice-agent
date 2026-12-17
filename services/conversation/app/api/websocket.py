@@ -4,20 +4,34 @@ import json
 import logging
 from contextlib import nullcontext
 from datetime import UTC, datetime
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
-from contracts import ErrorCode, ErrorEvent, EventType, UserTranscriptEvent
+from contracts import (
+    AgentResponseEvent,
+    ErrorCode,
+    ErrorEvent,
+    EventType,
+    UserTranscriptEvent,
+    VerificationResultEvent,
+)
 
 from app import control_client as control_client_module
 from app.control_client import ControlClientError
-from app.handlers.conversation import create_initial_greeting, process_turn
+from app.handlers.conversation import (
+    InvalidVerificationResultError,
+    create_initial_greeting,
+    handle_verification_result,
+    process_turn,
+    retry_pending_control_request,
+)
 from app.handlers.intent_handlers import apply_session_status
 from app.nlu.errors import NLUConfigurationError, NLUServiceError
 from app.sanitization import redact_mobile_numbers
 from app.state import state_manager
+from app.state.conversation_state import ConversationState
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -45,6 +59,33 @@ async def _send_error(
         retryable=retryable,
     )
     await websocket.send_json(error.model_dump(mode="json"))
+
+
+async def _deliver_and_cache_response(
+    websocket: WebSocket,
+    *,
+    call_session_id: str,
+    message_id: UUID,
+    event_type: str,
+    response: AgentResponseEvent,
+    rollback_state: ConversationState | None,
+    owner_token: str,
+) -> None:
+    """Send AgentResponseEvent, optionally roll back if safe, then cache for dedup."""
+    try:
+        await websocket.send_json(response.model_dump(mode="json"))
+    except Exception:
+        if rollback_state is not None:
+            state_manager.update_state(rollback_state, owner_token=owner_token)
+        raise
+
+    state_manager.cache_response(
+        call_session_id,
+        message_id,
+        response,
+        event_type=event_type,
+        owner_token=owner_token,
+    )
 
 
 @router.websocket("/ws/call/{call_session_id}")
@@ -124,14 +165,25 @@ async def call_websocket(websocket: WebSocket, call_session_id: str) -> None:
                     detail="The message must contain valid JSON.",
                 )
                 continue
+            event_name = payload.get("event") if isinstance(payload, dict) else None
             try:
-                event = UserTranscriptEvent.model_validate(payload)
+                if event_name == EventType.VERIFICATION_RESULT.value:
+                    event: UserTranscriptEvent | VerificationResultEvent = (
+                        VerificationResultEvent.model_validate(payload)
+                    )
+                else:
+                    event = UserTranscriptEvent.model_validate(payload)
             except ValidationError:
+                detail = (
+                    "The message is not a valid verification result event."
+                    if event_name == EventType.VERIFICATION_RESULT.value
+                    else "The message is not a valid user transcript event."
+                )
                 await _send_error(
                     websocket,
                     call_session_id=call_session_id,
                     code=ErrorCode.INVALID_MESSAGE,
-                    detail="The message is not a valid user transcript event.",
+                    detail=detail,
                 )
                 continue
 
@@ -150,6 +202,7 @@ async def call_websocket(websocket: WebSocket, call_session_id: str) -> None:
                 cached_response = state_manager.get_cached_response(
                     call_session_id,
                     event.message_id,
+                    event_type=event.event.value,
                     owner_token=owner_token,
                 )
                 if cached_response is not None:
@@ -183,6 +236,96 @@ async def call_websocket(websocket: WebSocket, call_session_id: str) -> None:
 
                 pre_turn_state = state.model_copy(deep=True)
                 working_state = state.model_copy(deep=True)
+
+                if isinstance(event, VerificationResultEvent):
+                    control_retry_attempted = False
+                    try:
+                        response = handle_verification_result(event, working_state)
+                        if (
+                            working_state.current_step == "awaiting_control_retry"
+                            and working_state.verification_ready_for_retry
+                            and working_state.pending_control_request is not None
+                            and not working_state.control_retry_in_progress
+                            and not working_state.control_retry_uncertain
+                        ):
+                            def _persist_before_submit(in_progress_state: ConversationState) -> None:
+                                nonlocal control_retry_attempted
+                                if not state_manager.update_state(
+                                    in_progress_state,
+                                    owner_token=owner_token,
+                                ):
+                                    raise RuntimeError(
+                                        "Failed to persist control retry guard state."
+                                    )
+                                control_retry_attempted = True
+
+                            response = await retry_pending_control_request(
+                                event,
+                                working_state,
+                                on_before_submit=_persist_before_submit,
+                            )
+                    except InvalidVerificationResultError as exc:
+                        await _send_error(
+                            websocket,
+                            call_session_id=call_session_id,
+                            turn_id=event.turn_id,
+                            code=ErrorCode.INVALID_MESSAGE,
+                            detail=str(exc),
+                        )
+                        continue
+                    except Exception:
+                        logger.exception(
+                            "Unexpected failure while processing a verification result."
+                        )
+                        if control_retry_attempted:
+                            working_state.control_retry_in_progress = False
+                            working_state.verification_ready_for_retry = False
+                            working_state.control_retry_uncertain = True
+                            working_state.current_step = "control_retry_uncertain"
+                            state_manager.update_state(
+                                working_state,
+                                owner_token=owner_token,
+                            )
+                        await _send_error(
+                            websocket,
+                            call_session_id=call_session_id,
+                            turn_id=event.turn_id,
+                            code=ErrorCode.INTERNAL_ERROR,
+                            detail=(
+                                "An internal error prevented this verification result from being processed."
+                            ),
+                        )
+                        continue
+
+                    try:
+                        updated = state_manager.update_state(
+                            working_state,
+                            owner_token=owner_token,
+                        )
+                    except Exception:
+                        logger.exception("Failed to persist verification state.")
+                        updated = False
+                    if not updated:
+                        await _send_error(
+                            websocket,
+                            call_session_id=call_session_id,
+                            turn_id=event.turn_id,
+                            code=ErrorCode.INTERNAL_ERROR,
+                            detail="Conversation state could not be updated for this call.",
+                            retryable=True,
+                        )
+                        continue
+
+                    await _deliver_and_cache_response(
+                        websocket,
+                        call_session_id=call_session_id,
+                        message_id=event.message_id,
+                        event_type=event.event.value,
+                        response=response,
+                        rollback_state=None if control_retry_attempted else pre_turn_state,
+                        owner_token=owner_token,
+                    )
+                    continue
 
                 try:
                     response = await process_turn(event, working_state)
@@ -231,16 +374,13 @@ async def call_websocket(websocket: WebSocket, call_session_id: str) -> None:
                     )
                     continue
 
-                try:
-                    await websocket.send_json(response.model_dump(mode="json"))
-                except Exception:
-                    state_manager.update_state(pre_turn_state, owner_token=owner_token)
-                    raise
-
-                state_manager.cache_response(
-                    call_session_id,
-                    event.message_id,
-                    response,
+                await _deliver_and_cache_response(
+                    websocket,
+                    call_session_id=call_session_id,
+                    message_id=event.message_id,
+                    event_type=event.event.value,
+                    response=response,
+                    rollback_state=pre_turn_state,
                     owner_token=owner_token,
                 )
     except WebSocketDisconnect:

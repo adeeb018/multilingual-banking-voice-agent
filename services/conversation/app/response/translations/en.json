@@ -72,5 +72,11 @@
   "kb_empty": "I could not find specific details about that in our banking information. Would you like me to connect you with a support agent?",
   "ask_fd_tenure": "For how long would you like the fixed deposit? Please share the tenure in months or days.",
   "ask_loan_type": "Which loan interest rate would you like to know, such as personal loan, housing loan, car loan, education loan, or gold loan?",
-  "human_transfer_unavailable": "I couldn't connect you to a human agent right now. Please try again in a moment."
+  "human_transfer_unavailable": "I couldn't connect you to a human agent right now. Please try again in a moment.",
+  "ask_keypad_tpin": "To continue, please enter your 4-digit T-PIN using your phone keypad. Do not say your PIN aloud.",
+  "verification_completed_pending_retry": "Thank you. Your keypad verification has been received, and I am ready to continue your request with the banking service.",
+  "tpin_retry_with_attempts": "The T-PIN entered was incorrect. Please re-enter your 4-digit T-PIN using your phone keypad. You have {attempts_left} attempts left. Do not say your PIN aloud.",
+  "tpin_retry_last_attempt": "The T-PIN entered was incorrect. Please re-enter your 4-digit T-PIN using your phone keypad. You have 1 attempt left. Do not say your PIN aloud.",
+  "verification_locked_lost_card_preserved": "T-PIN verification is locked for this call, but your lost or stolen card block request does not require a T-PIN and has been kept active.",
+  "verification_auth_not_confirmed": "The banking service still could not confirm your authorization for this request, so no changes were made. Please try again or ask to speak with a support agent."
 }

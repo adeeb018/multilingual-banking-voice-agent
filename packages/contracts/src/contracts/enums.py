@@ -12,6 +12,7 @@ class EventType(StrEnum):
 
     USER_TRANSCRIPT = "user_transcript"
     AGENT_RESPONSE = "agent_response"
+    VERIFICATION_RESULT = "verification_result"
     DTMF = "dtmf"
     ERROR = "error"
 
@@ -41,6 +42,7 @@ class ResponseType(StrEnum):
     CONFIRMATION_RECEIVED = "confirmation_received"
     CONFIRMATION_CLARIFICATION = "confirmation_clarification"
     MISSING_INFORMATION = "missing_information"
+    VERIFICATION_REQUIRED = "verification_required"
     WORKFLOW_UNAVAILABLE = "workflow_unavailable"
     KB_QUERY = "kb_query"
     PERSONAL_BANKING_QUERY = "personal_banking_query"

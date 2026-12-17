@@ -11,6 +11,8 @@ MIN_INTENT_CONFIDENCE = 0.65
 _INACTIVE_STEPS = {
     "awaiting_transcript",
     "awaiting_intent_routing",
+    "awaiting_control_retry",
+    "control_retry_uncertain",
     "confirmation_received_pending_section_c",
     "cancelled",
     "completed",
@@ -151,7 +153,7 @@ def _active_intent(state: ConversationState) -> Intent | None:
         intent = Intent(state.current_intent)
     except ValueError:
         return None
-    if state.current_step == "awaiting_mobile_number":
+    if state.current_step in {"awaiting_mobile_number", "awaiting_verification"}:
         return (
             intent
             if intent in {Intent.PERSONAL_BANKING_QUERY, Intent.BLOCK_CARD, Intent.CARD_CONTROL}

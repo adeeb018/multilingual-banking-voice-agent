@@ -33,6 +33,7 @@ from .events import (
     DtmfEvent,
     EventEnvelope,
     UserTranscriptEvent,
+    VerificationResultEvent,
 )
 
 __all__ = [
@@ -61,5 +62,6 @@ __all__ = [
 	"Requirement",
 	"ResponseType",
 	"UserTranscriptEvent",
+	"VerificationResultEvent",
 	"meets",
 ]

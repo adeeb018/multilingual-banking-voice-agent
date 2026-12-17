@@ -43,6 +43,7 @@ def make_pending_action(
         (ResponseType.CONFIRMATION_RECEIVED, Decision.CONFIRMATION_RECEIVED),
         (ResponseType.CONFIRMATION_CLARIFICATION, Decision.CLARIFY),
         (ResponseType.MISSING_INFORMATION, Decision.CLARIFY),
+        (ResponseType.VERIFICATION_REQUIRED, Decision.CLARIFY),
         (ResponseType.WORKFLOW_UNAVAILABLE, Decision.WORKFLOW_UNAVAILABLE),
         (ResponseType.KB_QUERY, Decision.KB_QUERY),
         (ResponseType.PERSONAL_BANKING_QUERY, Decision.PERSONAL_BANKING_QUERY),

@@ -71,7 +71,7 @@ class StateManager:
         self._states: dict[str, ConversationState] = {}
         self._owners: dict[str, object] = {}
         self._locks: dict[str, asyncio.Lock] = {}
-        self._dedup_responses: dict[str, OrderedDict[UUID, AgentResponseEvent]] = {}
+        self._dedup_responses: dict[str, OrderedDict[tuple[str | None, UUID], AgentResponseEvent]] = {}
 
     def create_state(
         self,
@@ -106,16 +106,18 @@ class StateManager:
         call_session_id: str,
         message_id: UUID,
         *,
+        event_type: str | None = None,
         owner_token: object | None = None,
     ) -> AgentResponseEvent | None:
         """Return a cached response for a repeated message ID within the session."""
         if not self._owns(call_session_id, owner_token):
             return None
         cache = self._dedup_responses.get(call_session_id)
-        if cache is None or message_id not in cache:
+        cache_key = (event_type, message_id)
+        if cache is None or cache_key not in cache:
             return None
-        cache.move_to_end(message_id)
-        return cache[message_id].model_copy(deep=True)
+        cache.move_to_end(cache_key)
+        return cache[cache_key].model_copy(deep=True)
 
     def cache_response(
         self,
@@ -123,14 +125,16 @@ class StateManager:
         message_id: UUID,
         response: AgentResponseEvent,
         *,
+        event_type: str | None = None,
         owner_token: object | None = None,
     ) -> bool:
         """Record a sent response in the bounded per-session deduplication cache."""
         if not self._owns(call_session_id, owner_token):
             return False
         cache = self._dedup_responses.setdefault(call_session_id, OrderedDict())
-        cache[message_id] = response.model_copy(deep=True)
-        cache.move_to_end(message_id)
+        cache_key = (event_type, message_id)
+        cache[cache_key] = response.model_copy(deep=True)
+        cache.move_to_end(cache_key)
         while len(cache) > MAX_DEDUP_MESSAGES:
             cache.popitem(last=False)
         return True

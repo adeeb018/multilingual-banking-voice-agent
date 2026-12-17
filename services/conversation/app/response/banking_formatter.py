@@ -5,7 +5,14 @@ from collections.abc import Mapping, Sequence
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any
 
-from contracts import CardChannel, ControlResponse, ControlStatus, HandoffQueue, Operation
+from contracts import (
+    CardChannel,
+    ControlResponse,
+    ControlStatus,
+    HandoffQueue,
+    Operation,
+    Requirement,
+)
 
 from app.response.response_service import (
     LocalizedResponse,
@@ -668,6 +675,8 @@ class BankingResponseFormatter:
             return self._render(ResponseKey.ACTION_UNKNOWN_OUTCOME, language)
 
         if response.status is ControlStatus.REQUIRES:
+            if response.requires is Requirement.AUTH_LEVEL:
+                return self._render(ResponseKey.ASK_KEYPAD_TPIN, language)
             if response.data and isinstance(response.data.get("read_back"), Mapping):
                 return self.format_confirmation_read_back(response, language)
             return self._render(ResponseKey.ACTION_REFUSED, language)
