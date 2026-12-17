@@ -209,6 +209,46 @@ using a path appropriate to their working directory.
 
 ---
 
+## Run it with Docker
+
+One command starts Postgres (with pgvector), the simulated bank, the control
+layer and the conversation service, wired together. You need Docker Desktop.
+
+1. Copy `.env.example` to `.env` at the repository root and fill in
+   `BANK_CONTROL_TOKEN` and `BANK_DEMO_TPIN`. For the conversation service,
+   copy `services/conversation/.env.example` to `services/conversation/.env`
+   and add your model key.
+2. Copy `Inbound_Voice_Agent_Dummy_Data.xlsx` from the organisers' Use Case 3
+   folder into `services/bank/data/`. It is not committed.
+3. Start everything, then load the demo customers:
+
+   ```
+   docker compose up -d --build
+   docker compose run --rm seed
+   ```
+
+| Service | Address | Notes |
+| --- | --- | --- |
+| Conversation (B) | `ws://127.0.0.1:8000` | Point the voice app's `VITE_CONVERSATION_WS_URL` here |
+| Control (C) | `http://127.0.0.1:8001` | Talks to the bank with `BANK_CONTROL_TOKEN` |
+| Simulated bank (C) | `http://127.0.0.1:8002` | |
+| Postgres | `127.0.0.1:5432`, database `au_bank_sim`, user and password `postgres` | Bank data, audit log and knowledge-base index. Set `POSTGRES_PORT` if 5432 is taken |
+
+The voice app (`services/voice`) runs outside Docker with `npm run dev`,
+because it needs the browser's microphone.
+
+Rerun the seed step to reset the demo customers; it clears card actions but
+keeps the audit log. `docker compose down` stops everything and keeps the
+data; `docker compose down -v` also deletes the database and the downloaded
+model. Ports are bound to `127.0.0.1`, and the password is for local use only.
+
+The first start of the control layer downloads the embedding model (about
+470 MB) into a volume. Until it has loaded, and until Section B's index is
+built, knowledge questions return `knowledge_unavailable`; everything else
+works.
+
+---
+
 ## How we work
 
 Branch per change, named for your section: `section-b/multi-card-selection`.

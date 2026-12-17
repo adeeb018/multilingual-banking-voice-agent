@@ -2,7 +2,7 @@ import os
 
 import pytest
 
-from app.knowledge import KnowledgeUnavailable, Passage
+from app.knowledge import E5QueryEmbedder, KnowledgeUnavailable, ModelLoading, Passage
 from app.service import ControlService
 from contracts import ControlStatus, Operation
 
@@ -147,6 +147,16 @@ def test_without_an_index_it_is_not_available(bank, audit, clock):
     assert ask(service, SEARCH, query="lockers").error_code == "not_available"
 
 
+def test_a_question_does_not_wait_for_the_model_to_load():
+    embedder = E5QueryEmbedder()
+    embedder._lock.acquire()
+    try:
+        with pytest.raises(ModelLoading):
+            embedder.query("FD rates")
+    finally:
+        embedder._lock.release()
+
+
 DATABASE_URL = os.environ.get("KB_TEST_DATABASE_URL")
 SCHEMA = """
 CREATE EXTENSION IF NOT EXISTS vector;
@@ -198,12 +208,22 @@ def test_postgres_search_and_rate_rows():
     with pytest.raises(KnowledgeUnavailable, match="not been built"):
         kb.search("locker rent", 3)
 
+    class LoadingEmbedder(AxisEmbedder):
+        def query(self, text):
+            raise ModelLoading("still loading")
+
+    loading = PostgresKnowledge(DATABASE_URL, LoadingEmbedder())
+    with pytest.raises(KnowledgeUnavailable, match="not been built"):
+        loading.search("locker rent", 3)
+
     with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
         conn.execute("INSERT INTO kb_index (model, dimensions, chunk_count) VALUES ('test/axes', 3, 2)")
 
     assert [p.source_id for p in kb.search("locker rent?", 3)] == ["locker", "nro"]
     assert [p.source_id for p in kb.search("locker rent?", 1)] == ["locker"]
     assert kb.search("tell me about the weather", 3) == []
+    with pytest.raises(KnowledgeUnavailable, match="ModelLoading"):
+        loading.search("locker rent", 3)
     assert [p.source_id for p in kb.search("O'Brien's NRO deposit & more", 3)][0] == "nro"
 
     rows = kb.rate_rows()
