@@ -16,6 +16,7 @@ from contracts import (
     UserTranscriptEvent,
 )
 
+from app.control_client import SessionStatus
 from app.nlu.schemas import ConfirmationSignal, Intent, NLUResult
 from app.response import ResponseKey, SupportedLanguage, response_service
 from app.router.intent_router import RouteDecision, RouteTarget
@@ -44,6 +45,51 @@ if _UNMAPPED_RESPONSE_TYPES:
     raise RuntimeError(
         "Every ResponseType must define a Decision mapping; missing: "
         f"{missing_response_types}"
+    )
+
+
+def apply_session_status(state: ConversationState, status: SessionStatus) -> None:
+    """Synchronize ConversationState auth fields exclusively from Section C."""
+    state.auth_status = status.auth_level.value
+    state.identified = status.identified
+    state.masked_mobile = status.masked_mobile
+    state.verification_locked = status.verification_locked
+    state.attempts_left = status.attempts_left
+
+
+def build_localized_response(
+    event: UserTranscriptEvent,
+    state: ConversationState,
+    response_key: ResponseKey,
+    response_type: ResponseType,
+    *,
+    nlu_language: object = None,
+    **kwargs: object,
+) -> AgentResponseEvent:
+    """Build a localized AgentResponseEvent using the unified response catalog."""
+    requested_language = _preferred_language(
+        nlu_language,
+        event.detected_language,
+        state.current_language,
+    )
+    localized = response_service.get_response(
+        response_key,
+        requested_language,
+        **kwargs,
+    )
+    state.current_language = localized.language
+    decision = _DECISION_BY_RESPONSE_TYPE[response_type]
+    return AgentResponseEvent(
+        event=EventType.AGENT_RESPONSE,
+        schema_version=1,
+        message_id=uuid4(),
+        call_session_id=event.call_session_id,
+        turn_id=event.turn_id,
+        occurred_at=datetime.now(UTC),
+        spoken_response=localized.text,
+        response_language=localized.language,
+        decision=decision,
+        response_type=response_type,
     )
 
 
@@ -140,6 +186,14 @@ def _continue_workflow(
     state: ConversationState,
 ) -> AgentResponseEvent:
     workflow_intent = decision.workflow_intent
+    if state.current_step == "awaiting_mobile_number":
+        return _response(
+            event,
+            result,
+            state,
+            ResponseKey.ASK_MOBILE_NUMBER,
+            ResponseType.MISSING_INFORMATION,
+        )
     _merge_entities(state, result)
 
     if workflow_intent == Intent.BLOCK_CARD:
@@ -319,6 +373,7 @@ def _clear_local_workflow(state: ConversationState) -> None:
     state.current_intent = None
     state.current_step = "awaiting_transcript"
     state.entities = {}
+    state.pending_auth_intent = None
     state.pending_action = None
     state.pending_switch = None
     state.card_suffix_turn_ids = []
@@ -332,37 +387,28 @@ def _response(
     response_type: ResponseType,
     **kwargs: object,
 ) -> AgentResponseEvent:
-    requested_language = _preferred_language(
-        result.language,
-        event.detected_language,
-    )
-    localized = response_service.get_response(
+    return build_localized_response(
+        event,
+        state,
         response_key,
-        requested_language,
+        response_type,
+        nlu_language=result.language,
         **kwargs,
     )
-    state.current_language = localized.language
-    decision = _DECISION_BY_RESPONSE_TYPE[response_type]
-    return AgentResponseEvent(
-        event=EventType.AGENT_RESPONSE,
-        schema_version=1,
-        message_id=uuid4(),
-        call_session_id=event.call_session_id,
-        turn_id=event.turn_id,
-        occurred_at=datetime.now(UTC),
-        spoken_response=localized.text,
-        response_language=localized.language,
-        decision=decision,
-        response_type=response_type,
-    )
 
 
-def _preferred_language(nlu_language: object, detected_language: str) -> str:
+def _preferred_language(
+    nlu_language: object,
+    detected_language: str,
+    fallback_language: str = "en",
+) -> str:
     supported = {language.value for language in SupportedLanguage}
     if isinstance(nlu_language, str) and nlu_language in supported:
         return nlu_language
     if detected_language in supported:
         return detected_language
+    if fallback_language in supported:
+        return fallback_language
     return "en"
 
 
@@ -388,6 +434,7 @@ def _handle_workflow_switch_confirmation(
     if result.confirmation_signal == ConfirmationSignal.YES:
         state.pending_switch = None
         state.entities = {}
+        state.pending_auth_intent = None
         state.pending_action = None
         state.card_suffix_turn_ids = []
         target_decision = decision.model_copy(
@@ -432,6 +479,15 @@ def _resume_previous_workflow(
         if pending_switch.previous_pending_action is not None
         else None
     )
+
+    if state.current_step == "awaiting_mobile_number":
+        return _response(
+            event,
+            result,
+            state,
+            ResponseKey.ASK_MOBILE_NUMBER,
+            ResponseType.MISSING_INFORMATION,
+        )
 
     if pending_switch.previous_intent == Intent.BLOCK_CARD:
         if state.current_step == "awaiting_confirmation" or state.pending_action is not None:
@@ -503,6 +559,7 @@ def _complete_workflow(state: ConversationState) -> None:
     state.current_intent = None
     state.current_step = "completed"
     state.entities = {}
+    state.pending_auth_intent = None
     state.pending_action = None
     state.pending_switch = None
     state.card_suffix_turn_ids = []

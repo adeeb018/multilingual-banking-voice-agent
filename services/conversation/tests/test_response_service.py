@@ -69,6 +69,14 @@ def test_all_supported_catalogs_have_the_initial_response_keys() -> None:
         "human_transfer",
         "unknown_intent",
         "security_warning",
+        "ask_mobile_number",
+        "invalid_mobile_number",
+        "mobile_not_recognized",
+        "identification_success",
+        "identity_conflict",
+        "verification_locked",
+        "session_not_found",
+        "control_unavailable",
     }
 
     for language in ("en", "ml", "hi", "hinglish"):

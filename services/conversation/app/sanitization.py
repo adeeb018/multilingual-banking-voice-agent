@@ -215,11 +215,56 @@ _NUMERIC_SEQUENCE_PATTERN = re.compile(
     rf"(?<!{_DIGIT_CHAR})(?:{_DIGIT_CHAR}[ -]?){{2,18}}{_DIGIT_CHAR}(?!{_DIGIT_CHAR})"
 )
 _AMBIGUOUS_FOUR_DIGIT_PATTERN = re.compile(rf"^\s*{_DIGIT_CHAR}{{4}}\s*$")
+_CREDENTIAL_KEYWORD_PATTERN = re.compile(
+    r"(?<!\w)(?:pin|tpin|mpin|otp|cvv|cvc|password|passcode|passphrase|secret|token"
+    r"|card\s*(?:number|no\.?)|account\s*(?:number|no\.?)"
+    r"|पिन|एमपिन|टीपिन|ओटीपी|सीवीवी|सीवीसी|पासवर्ड"
+    r"|പിൻ|എംപിൻ|ഒടിപി|ഓടിപി|സിവിവി|സിവിസി|പാസ്\u200cവേഡ്|പാസ്വേഡ്)(?!\w)",
+    flags=re.IGNORECASE,
+)
+_SPOKEN_MOBILE_SPAN_PATTERN = re.compile(
+    rf"(?<!{_DIGIT_CHAR})(?:\+?91[\s.\-]*|0[\s.\-]*)?(?:{_DIGIT_CHAR}[\s.\-]*){{9}}{_DIGIT_CHAR}(?![\s.\-]*{_DIGIT_CHAR})"
+)
 
 
 def is_ambiguous_four_digit_input(text: str) -> bool:
     """Return True when input is strictly a bare four-digit value (PIN vs card suffix)."""
     return bool(_AMBIGUOUS_FOUR_DIGIT_PATTERN.fullmatch(text))
+
+
+def contains_credential_keyword(text: str) -> bool:
+    """Return True when text explicitly mentions PIN, OTP, CVV, password, or secret keywords."""
+    return bool(_CREDENTIAL_KEYWORD_PATTERN.search(text))
+
+
+def extract_mobile_number(text: str) -> str | None:
+    """Deterministically extract a single 10-digit Indian mobile number outside LLM usage.
+
+    Rejects inputs with credential keywords, ambiguous bare 4-digit numbers,
+    arbitrary 11-digit sequences, or numbers not matching ``^[6-9][0-9]{9}$``
+    after optional ``+91``/``91`` or ``0`` trunk prefix.
+    """
+    if not text or not text.strip():
+        return None
+    if contains_credential_keyword(text) or is_ambiguous_four_digit_input(text):
+        return None
+    normalized_text = text.translate(_ASCII_TRANSLATION)
+    matches = list(_SPOKEN_MOBILE_SPAN_PATTERN.finditer(normalized_text))
+    if len(matches) != 1:
+        return None
+    digits = re.sub(r"\D", "", matches[0].group(0))
+    if len(digits) == 12 and digits.startswith("91"):
+        digits = digits[2:]
+    elif len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]
+    if not re.fullmatch(r"[6-9][0-9]{9}", digits):
+        return None
+    return digits
+
+
+def redact_mobile_numbers(text: str) -> str:
+    """Redact mobile-number-length digit spans (including space/dot-separated digits)."""
+    return _SPOKEN_MOBILE_SPAN_PATTERN.sub(_REDACTED, text)
 
 
 def contains_explicit_credential(text: str) -> bool:

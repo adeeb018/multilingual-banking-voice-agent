@@ -32,6 +32,11 @@ class ConversationState(BaseModel):
     current_step: str = "awaiting_transcript"
     entities: dict[str, Any] = Field(default_factory=dict)
     auth_status: str = "not_started"
+    identified: bool = False
+    masked_mobile: str | None = None
+    verification_locked: bool = False
+    attempts_left: int | None = None
+    pending_auth_intent: str | None = None
     pending_action: dict[str, Any] | None = None
     failed_turns: int = Field(default=0, ge=0)
     pending_switch: PendingWorkflowSwitch | None = None

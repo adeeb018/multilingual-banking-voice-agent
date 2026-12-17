@@ -18,5 +18,13 @@
   "workflow_unavailable": "That service isn't available right now. No changes have been made to your account.",
   "human_transfer": "Human support transfer is not connected yet.",
   "unknown_intent": "I'm not sure what you'd like help with. Could you explain it another way?",
-  "security_warning": "For your security, never share your PIN, one-time password, CVV, or full card number."
+  "security_warning": "For your security, never share your PIN, one-time password, CVV, or full card number.",
+  "ask_mobile_number": "To continue, please share your 10-digit registered mobile number. Do not share your PIN, OTP, or CVV.",
+  "invalid_mobile_number": "I couldn't recognize a valid 10-digit mobile number. Please share your 10-digit registered mobile number, or say cancel.",
+  "mobile_not_recognized": "That mobile number is not registered with us. Please share your registered 10-digit mobile number, or say cancel.",
+  "identification_success": "Thank you. I have identified your profile for mobile number {masked_mobile}. This request still requires banking authorization before execution.",
+  "identity_conflict": "This call is already linked to a different customer profile, so I cannot switch to another mobile number.",
+  "verification_locked": "Verification is locked for this call. I cannot proceed with personal banking actions here, and can connect you with a support representative.",
+  "session_not_found": "I couldn't find an active banking session for this call. No changes have been made to your account.",
+  "control_unavailable": "The banking verification service is temporarily unavailable. Please try again shortly."
 }

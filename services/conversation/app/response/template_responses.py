@@ -31,6 +31,14 @@ class ResponseKey(StrEnum):
     WORKFLOW_SWITCH_CLARIFICATION = "workflow_switch_clarification"
     WORKFLOW_SWITCH_ACCEPTED = "workflow_switch_accepted"
     WORKFLOW_SWITCH_REJECTED = "workflow_switch_rejected"
+    ASK_MOBILE_NUMBER = "ask_mobile_number"
+    INVALID_MOBILE_NUMBER = "invalid_mobile_number"
+    MOBILE_NOT_RECOGNIZED = "mobile_not_recognized"
+    IDENTIFICATION_SUCCESS = "identification_success"
+    IDENTITY_CONFLICT = "identity_conflict"
+    VERIFICATION_LOCKED = "verification_locked"
+    SESSION_NOT_FOUND = "session_not_found"
+    CONTROL_UNAVAILABLE = "control_unavailable"
 
 SUPPORTED_LANGUAGES = tuple(language.value for language in SupportedLanguage)
 EMERGENCY_RESPONSE = "I'm sorry, I can't provide that response right now."

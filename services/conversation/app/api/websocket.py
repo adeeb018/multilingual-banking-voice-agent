@@ -11,8 +11,12 @@ from pydantic import ValidationError
 
 from contracts import ErrorCode, ErrorEvent, EventType, UserTranscriptEvent
 
+from app import control_client as control_client_module
+from app.control_client import ControlClientError
 from app.handlers.conversation import create_initial_greeting, process_turn
+from app.handlers.intent_handlers import apply_session_status
 from app.nlu.errors import NLUConfigurationError, NLUServiceError
+from app.sanitization import redact_mobile_numbers
 from app.state import state_manager
 
 router = APIRouter()
@@ -78,7 +82,22 @@ async def call_websocket(websocket: WebSocket, call_session_id: str) -> None:
             await websocket.close(code=1008, reason="Duplicate active call session")
             return
 
-        # New call: send greeting immediately
+        # New call: sync authoritative Section C session status if configured, then greet
+        active_control_client = control_client_module.control_client
+        if active_control_client.is_configured:
+            try:
+                session_status = await active_control_client.get_session_status(
+                    call_session_id
+                )
+            except ControlClientError as exc:
+                logger.warning(
+                    "Initial Section C session status lookup failed (%s).",
+                    exc.code,
+                )
+            else:
+                apply_session_status(state, session_status)
+                state_manager.update_state(state, owner_token=owner_token)
+
         try:
             greeting = create_initial_greeting(call_session_id)
         except Exception:
@@ -188,11 +207,12 @@ async def call_websocket(websocket: WebSocket, call_session_id: str) -> None:
                     )
                     continue
 
+                history_transcript = redact_mobile_numbers(event.transcript)
                 try:
                     recorded = state_manager.record_exchange(
                         working_state,
                         turn_id=event.turn_id,
-                        customer_transcript=event.transcript,
+                        customer_transcript=history_transcript,
                         agent_response=response.spoken_response,
                         language=working_state.current_language,
                         owner_token=owner_token,

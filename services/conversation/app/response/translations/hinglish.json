@@ -18,5 +18,13 @@
   "workflow_unavailable": "Yeh service abhi available nahi hai. Aapke account mein koi change nahi kiya gaya hai.",
   "human_transfer": "Human support representative se connect karne ki service abhi available nahi hai.",
   "unknown_intent": "Mujhe clear nahi hua ki aapko kis cheez mein help chahiye. Kya aap thoda aur bata sakte hain?",
-  "security_warning": "Aapki security ke liye apna PIN, OTP, CVV ya poora card number kisi ke saath share na karein."
+  "security_warning": "Aapki security ke liye apna PIN, OTP, CVV ya poora card number kisi ke saath share na karein.",
+  "ask_mobile_number": "Aage badhne ke liye please apna 10-digit registered mobile number batayein. Apna PIN, OTP ya CVV share na karein.",
+  "invalid_mobile_number": "Mujhe valid 10-digit mobile number nahi mila. Please apna 10-digit registered mobile number batayein, ya cancel karne ke liye kahein.",
+  "mobile_not_recognized": "Yeh mobile number hamare paas registered nahi hai. Please apna registered 10-digit mobile number batayein, ya cancel kahein.",
+  "identification_success": "Dhanyavaad. Mobile number {masked_mobile} se aapki pehchan ho gayi hai. Aage ki action ke liye abhi bhi banking authorization zaroori hai.",
+  "identity_conflict": "Yeh call pehle se kisi aur customer profile se judi hai, isliye main dusre mobile number par switch nahi kar sakta.",
+  "verification_locked": "Is call ke liye verification lock ho gaya hai. Main yahan personal banking action aage nahi badha sakta, aur aapko support team se connect kar sakta hoon.",
+  "session_not_found": "Mujhe is call ke liye koi active banking session nahi mila. Aapke account mein koi change nahi kiya gaya hai.",
+  "control_unavailable": "Banking verification service abhi temporarily unavailable hai. Please thodi der baad try karein."
 }

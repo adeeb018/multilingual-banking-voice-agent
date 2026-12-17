@@ -16,7 +16,11 @@ from contracts import (
     ControlResponse,
 )
 
-from app.sanitization import contains_explicit_credential, sanitize_text
+from app.sanitization import (
+    contains_explicit_credential,
+    redact_mobile_numbers,
+    sanitize_text,
+)
 from app.settings import Settings, settings
 
 logger = logging.getLogger(__name__)
@@ -165,8 +169,10 @@ def _normalize_mobile_number(mobile_no: str) -> str:
     digits = re.sub(r"\D", "", mobile_no)
     if len(digits) == 12 and digits.startswith("91"):
         digits = digits[2:]
-    if not re.fullmatch(r"[0-9]{10}", digits):
-        raise ValueError("mobile_no must be a 10-digit mobile number.")
+    elif len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]
+    if not re.fullmatch(r"[6-9][0-9]{9}", digits):
+        raise ValueError("mobile_no must be a 10-digit Indian mobile number.")
     return digits
 
 
@@ -182,7 +188,7 @@ def _sanitize_audit_record(record: AuditRecord) -> AuditRecord:
             raise ValueError("Sensitive credential values are not permitted in audit records.")
 
     safe_transcript = sanitize_text(
-        validated.masked_transcript,
+        redact_mobile_numbers(validated.masked_transcript),
         preserve_amounts=True,
     )
     return validated.model_copy(update={"masked_transcript": safe_transcript})
@@ -228,6 +234,11 @@ class ControlClient:
         self._http_client = http_client
         self._owns_client = http_client is None
         self._transport = transport
+
+    @property
+    def is_configured(self) -> bool:
+        """Whether a Control API URL or injected HTTP client is configured."""
+        return self._http_client is not None or self.base_url is not None
 
     def _get_client(self) -> httpx.AsyncClient:
         if self._http_client is None:
@@ -401,3 +412,6 @@ class ControlClient:
             raise ControlInvalidResponseError(
                 "Control service returned an invalid audit write response."
             ) from exc
+
+
+control_client = ControlClient()

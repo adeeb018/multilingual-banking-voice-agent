@@ -394,3 +394,52 @@ def test_sensitive_values_are_never_logged_on_errors(
     logged = caplog.text
     assert secret_mobile not in logged
     assert secret_token not in logged
+
+
+def test_injected_http_client_is_not_closed_by_aclose() -> None:
+    injected = httpx.AsyncClient(
+        base_url="http://control.test",
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(
+                200,
+                json={
+                    "call_session_id": "CS-INJ",
+                    "auth_level": "L0",
+                    "identified": False,
+                    "masked_mobile": None,
+                    "verification_locked": False,
+                    "attempts_left": 3,
+                },
+            )
+        ),
+    )
+    client = ControlClient(http_client=injected)
+
+    async def run() -> None:
+        await client.get_session_status("CS-INJ")
+        await client.aclose()
+        assert injected.is_closed is False
+        await injected.aclose()
+
+    asyncio.run(run())
+
+
+def test_audit_sanitization_redacts_spaced_mobile_numbers() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(201, json={"status": "written"})
+
+    client, requests = _make_client(handler)
+    record = AuditRecord(
+        layer=AuditLayer.CONVERSATION,
+        call_session_id="CS-AUDIT",
+        turn_id="t1",
+        occurred_at=datetime.now(UTC),
+        channel=Channel.PHONE,
+        auth_level=AuthLevel.L0_ANONYMOUS,
+        masked_transcript="Call me at +91 71074  20369",
+        language="en",
+    )
+    asyncio.run(client.write_audit(record))
+    sent = json.loads(requests[0].content)
+    assert "71074" not in sent["masked_transcript"]
+    assert "20369" not in sent["masked_transcript"]

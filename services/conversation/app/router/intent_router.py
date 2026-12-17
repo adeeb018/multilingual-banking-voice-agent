@@ -149,6 +149,12 @@ def _active_intent(state: ConversationState) -> Intent | None:
         intent = Intent(state.current_intent)
     except ValueError:
         return None
+    if state.current_step == "awaiting_mobile_number":
+        return (
+            intent
+            if intent in {Intent.PERSONAL_BANKING_QUERY, Intent.BLOCK_CARD}
+            else None
+        )
     if intent in {
         Intent.GREETING,
         Intent.KB_QUERY,
