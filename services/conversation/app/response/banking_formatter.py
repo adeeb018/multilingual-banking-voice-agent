@@ -1,0 +1,1032 @@
+"""Deterministic localized formatter for Section C banking and control responses."""
+
+import re
+from collections.abc import Mapping
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from typing import TYPE_CHECKING, Any
+
+from contracts import CardChannel, ControlResponse, ControlStatus, HandoffQueue, Operation
+
+from app.response.response_service import (
+    LocalizedResponse,
+    ResponseService,
+    response_service as default_response_service,
+)
+from app.response.template_responses import ResponseKey, SUPPORTED_LANGUAGES
+from app.sanitization import (
+    _ASCII_TRANSLATION,
+    _LONG_DIGIT_SEQUENCE_PATTERN,
+    _SPOKEN_MOBILE_SPAN_PATTERN,
+)
+
+if TYPE_CHECKING:
+    from app.state.conversation_state import PendingAction
+
+MAX_TRANSACTIONS_DISPLAY = 5
+_FOUR_DIGITS_RE = re.compile(r"^\d{4}$")
+
+_ACCOUNT_TYPE_LABELS: dict[str, dict[str, str]] = {
+    "savings": {"en": "Savings", "hi": "सेविंग्स", "hinglish": "Savings", "ml": "സേവിംഗ്സ്"},
+    "current": {"en": "Current", "hi": "करंट", "hinglish": "Current", "ml": "കറന്റ്"},
+}
+
+_CARD_TYPE_LABELS: dict[str, dict[str, str]] = {
+    "debit": {"en": "debit card", "hi": "डेबिट कार्ड", "hinglish": "debit card", "ml": "ഡെബിറ്റ് കാർഡ്"},
+    "credit": {"en": "credit card", "hi": "क्रेडिट कार्ड", "hinglish": "credit card", "ml": "ക്രെഡിറ്റ് കാർഡ്"},
+    "prepaid": {"en": "prepaid card", "hi": "प्रीपेड कार्ड", "hinglish": "prepaid card", "ml": "പ്രീപെയ്ഡ് കാർഡ്"},
+}
+
+_GENERIC_CARD_LABELS: dict[str, str] = {
+    "en": "card",
+    "hi": "कार्ड",
+    "hinglish": "card",
+    "ml": "കാർഡ്",
+}
+
+_CARD_STATUS_LABELS: dict[str, dict[str, str]] = {
+    "active": {"en": "active", "hi": "सक्रिय", "hinglish": "active", "ml": "സജീവം"},
+    "blocked": {"en": "blocked", "hi": "ब्लॉक", "hinglish": "blocked", "ml": "ബ്ലോക്ക്"},
+    "inactive": {"en": "inactive", "hi": "निष्क्रिय", "hinglish": "inactive", "ml": "നിഷ്ക്രിയം"},
+}
+
+_TXN_TYPE_LABELS: dict[str, dict[str, str]] = {
+    "debit": {"en": "debit", "hi": "डेबिट", "hinglish": "debit", "ml": "ഡെബിറ്റ്"},
+    "credit": {"en": "credit", "hi": "क्रेडिट", "hinglish": "credit", "ml": "ക്രെഡിറ്റ്"},
+}
+
+_CHANNEL_LABELS: dict[str, dict[str, str]] = {
+    CardChannel.ECOM.value: {"en": "online (ECOM)", "hi": "ऑनलाइन (ECOM)", "hinglish": "online (ECOM)", "ml": "ഓൺലൈൻ (ECOM)"},
+    CardChannel.POS.value: {"en": "shop/POS", "hi": "शॉप/POS", "hinglish": "shop/POS", "ml": "ഷോപ്പ്/POS"},
+    CardChannel.ATM.value: {"en": "ATM", "hi": "ATM", "hinglish": "ATM", "ml": "ATM"},
+}
+
+_ACTION_VERBS: dict[bool, dict[str, str]] = {
+    True: {"en": "enable", "hi": "चालू", "hinglish": "enable", "ml": "ഓൺ"},
+    False: {"en": "disable", "hi": "बंद", "hinglish": "disable", "ml": "ഓഫ്"},
+}
+
+_REASON_LABELS: dict[str, dict[str, str]] = {
+    "lost": {"en": "lost", "hi": "खोया हुआ", "hinglish": "lost", "ml": "നഷ്ടപ്പെട്ടത്"},
+    "stolen": {"en": "stolen", "hi": "चोरी हुआ", "hinglish": "stolen", "ml": "മോഷ്ടിക്കപ്പെട്ടത്"},
+}
+
+_RATE_PRODUCT_LABELS: dict[str, dict[str, str]] = {
+    "fixed_deposit": {"en": "fixed deposit", "hi": "फिक्स्ड डिपॉजिट", "hinglish": "fixed deposit", "ml": "ഫിക്സഡ് ഡിപ്പോസിറ്റ്"},
+    "nre_fd": {"en": "NRE fixed deposit", "hi": "NRE फिक्स्ड डिपॉजिट", "hinglish": "NRE fixed deposit", "ml": "NRE ഫിക്സഡ് ഡിപ്പോസിറ്റ്"},
+    "nro_fd": {"en": "NRO fixed deposit", "hi": "NRO फिक्स्ड डिपॉजिट", "hinglish": "NRO fixed deposit", "ml": "NRO ഫിക്സഡ് ഡിപ്പോസിറ്റ്"},
+}
+
+_QUEUE_LABELS: dict[str, dict[str, str]] = {
+    HandoffQueue.FRAUD_AND_DISPUTES.value: {
+        "en": "our fraud and disputes team",
+        "hi": "हमारी फ्रॉड और डिस्प्यूट्स टीम",
+        "hinglish": "hamari fraud aur disputes team",
+        "ml": "ഞങ്ങളുടെ ഫ്രോഡ് ആൻഡ് ഡിസ്പ്യൂട്ട്സ് ടീം",
+    },
+    HandoffQueue.CARD_AND_ACCOUNT_OPERATIONS.value: {
+        "en": "our card and account operations team",
+        "hi": "हमारी कार्ड और खाता संचालन टीम",
+        "hinglish": "hamari card aur account operations team",
+        "ml": "ഞങ്ങളുടെ കാർഡ് ആൻഡ് അക്കൗണ്ട് ഓപ്പറേഷൻസ് ടീം",
+    },
+    HandoffQueue.GENERAL_RELATIONSHIP.value: {
+        "en": "a customer relationship representative",
+        "hi": "एक ग्राहक संबंध प्रतिनिधि",
+        "hinglish": "ek customer relationship representative",
+        "ml": "ഒരു കസ്റ്റമർ റിലേഷൻഷിപ്പ് പ്രതിനിധി",
+    },
+    HandoffQueue.SPECIALIST.value: {
+        "en": "a banking specialist",
+        "hi": "एक बैंकिंग विशेषज्ञ",
+        "hinglish": "ek banking specialist",
+        "ml": "ഒരു ബാങ്കിംഗ് സ്പെഷ്യലിസ്റ്റ്",
+    },
+}
+
+_BLOCK_ACTION_SUMMARY: dict[str, dict[str, str]] = {
+    Operation.REQUEST_CARD_BLOCK.value: {
+        "en": "card block request",
+        "hi": "कार्ड ब्लॉक करने का अनुरोध",
+        "hinglish": "card block request",
+        "ml": "കാർഡ് ബ്ലോക്ക് അഭ്യർത്ഥന",
+    },
+    Operation.REQUEST_CARD_CONTROL.value: {
+        "en": "card control update",
+        "hi": "कार्ड कंट्रोल अपडेट",
+        "hinglish": "card control update",
+        "ml": "കാർഡ് കൺട്രോൾ അപ്‌ഡേറ്റ്",
+    },
+}
+
+_GENERIC_ACTION_SUMMARY: dict[str, str] = {
+    "en": "banking request",
+    "hi": "बैंकिंग अनुरोध",
+    "hinglish": "banking request",
+    "ml": "ബാങ്കിംഗ് അഭ്യർത്ഥന",
+}
+
+_GENERIC_LOAN_LABELS: dict[str, str] = {
+    "en": "that loan",
+    "hi": "उस लोन",
+    "hinglish": "us loan",
+    "ml": "ആ ലോൺ",
+}
+
+_UNAVAILABLE_FALLBACK: dict[str, str] = {
+    "en": "not available",
+    "hi": "उपलब्ध नहीं",
+    "hinglish": "available nahi",
+    "ml": "ലഭ്യമല്ല",
+}
+
+
+def _to_decimal(value: Any) -> Decimal | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, Decimal):
+        return value if value.is_finite() else None
+    if isinstance(value, int):
+        return Decimal(value)
+    if isinstance(value, float):
+        text = str(value)
+    elif isinstance(value, str):
+        text = value.strip().replace(",", "")
+        if not text:
+            return None
+    else:
+        return None
+    try:
+        dec = Decimal(text)
+    except InvalidOperation:
+        return None
+    return dec if dec.is_finite() else None
+
+
+def _format_indian_digits(int_digits: str) -> str:
+    if len(int_digits) <= 3:
+        return int_digits
+    last_three = int_digits[-3:]
+    rest = int_digits[:-3]
+    groups: list[str] = []
+    while len(rest) > 2:
+        groups.append(rest[-2:])
+        rest = rest[:-2]
+    if rest:
+        groups.append(rest)
+    groups.reverse()
+    return f"{','.join(groups)},{last_three}"
+
+
+def _format_inr(value: Any) -> str | None:
+    dec = _to_decimal(value)
+    if dec is None:
+        return None
+    quantized = dec.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if quantized == 0:
+        return "₹0.00"
+    sign = "-" if quantized < 0 else ""
+    abs_text = f"{abs(quantized):.2f}"
+    int_part, frac_part = abs_text.split(".")
+    return f"{sign}₹{_format_indian_digits(int_part)}.{frac_part}"
+
+
+def _format_rate_pct(value: Any) -> str | None:
+    dec = _to_decimal(value)
+    if dec is None:
+        return None
+    normalized = format(dec.normalize(), "f")
+    if "." in normalized:
+        normalized = normalized.rstrip("0").rstrip(".")
+    return normalized
+
+
+def _safe_str(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    return cleaned if cleaned else None
+
+
+def _safe_int(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def _safe_last4(value: Any) -> str | None:
+    text = _safe_str(value)
+    if text is None:
+        return None
+    ascii_text = text.translate(_ASCII_TRANSLATION)
+    return ascii_text if _FOUR_DIGITS_RE.fullmatch(ascii_text) else None
+
+
+def _safe_masked_account(value: Any) -> str | None:
+    text = _safe_str(value)
+    if text is None:
+        return None
+    ascii_text = text.translate(_ASCII_TRANSLATION)
+    if _LONG_DIGIT_SEQUENCE_PATTERN.search(ascii_text) or _SPOKEN_MOBILE_SPAN_PATTERN.search(ascii_text):
+        digits = re.sub(r"\D", "", ascii_text)
+        return f"XXXXXX{digits[-4:]}" if len(digits) >= 4 else "XXXXXX"
+    return text
+
+
+def _safe_text_value(value: Any) -> str | None:
+    text = _safe_str(value)
+    if text is None:
+        return None
+    ascii_text = text.translate(_ASCII_TRANSLATION)
+    if _LONG_DIGIT_SEQUENCE_PATTERN.search(ascii_text) or _SPOKEN_MOBILE_SPAN_PATTERN.search(ascii_text):
+        return None
+    return text
+
+
+def _lookup_label(table: Mapping[str, Mapping[str, str]], key: Any, language: str, fallback: str) -> str:
+    raw = _safe_str(key)
+    if raw is None:
+        return fallback
+    entry = table.get(raw.lower()) or table.get(raw)
+    if entry is None:
+        return raw.replace("_", " ")
+    return entry.get(language, entry["en"])
+
+
+def _card_description(item: Mapping[str, Any], language: str, *, include_last4: bool = False) -> str:
+    card_type = _safe_str(item.get("card_type"))
+    variant = _safe_text_value(item.get("variant"))
+    base = (
+        _lookup_label(_CARD_TYPE_LABELS, card_type, language, _GENERIC_CARD_LABELS[language])
+        if card_type
+        else _GENERIC_CARD_LABELS[language]
+    )
+    desc = f"{variant} {base}".strip() if variant else base
+    if not include_last4:
+        return desc
+    last4 = _safe_last4(item.get("last4"))
+    if last4 is None:
+        return desc
+    if language == "hi":
+        return f"{last4} अंतिम अंक वाला {desc}"
+    if language == "hinglish":
+        return f"last digits {last4} wala {desc}"
+    if language == "ml":
+        return f"{last4} എന്ന നമ്പറിലുള്ള {desc}"
+    return f"{desc} ending in {last4}"
+
+
+def _format_slab_range(from_inr: Any, to_inr_exclusive: Any, language: str) -> str | None:
+    low = _format_inr(from_inr)
+    high = _format_inr(to_inr_exclusive)
+    if low is None:
+        return None
+    if high is None:
+        if language == "hi":
+            return f"{low} और उससे अधिक"
+        if language == "hinglish":
+            return f"{low} aur usse upar"
+        if language == "ml":
+            return f"{low} ഉം അതിന് മുകളിലും"
+        return f"{low} and above"
+    if language == "hi":
+        return f"{low} से {high} से कम तक"
+    if language == "hinglish":
+        return f"{low} se {high} se kam tak"
+    if language == "ml":
+        return f"{low} മുതൽ {high}-ൽ താഴെ വരെ"
+    return f"{low} to below {high}"
+
+
+def _localize_applies_to(text: str | None, language: str, *, fallback_key: str = "deposits below 3 crore") -> str:
+    if text is None:
+        text = fallback_key
+    lowered = text.lower()
+    if "1 crore" in lowered and "3 crore" in lowered:
+        return {
+            "en": text,
+            "hi": "1 करोड़ से 3 करोड़ से कम नॉन-कॉलेबल जमा पर",
+            "hinglish": "1 crore se 3 crore se kam non-callable deposits par",
+            "ml": "1 കോടി മുതൽ 3 കോടിക്ക് താഴെയുള്ള നോൺ-കോളബിൾ നിക്ഷേപങ്ങൾക്ക്",
+        }[language]
+    if "below 3 crore" in lowered:
+        return {
+            "en": text,
+            "hi": "3 करोड़ से कम जमा पर लागू",
+            "hinglish": "3 crore se kam deposits par laagu",
+            "ml": "3 കോടിക്ക് താഴെയുള്ള നിക്ഷേപങ്ങൾക്ക് ബാധകം",
+        }[language]
+    return text
+
+
+class BankingResponseFormatter:
+    """Stateless deterministic formatter for Section C responses and read-backs."""
+
+    def __init__(self, response_service: ResponseService | None = None) -> None:
+        self._response_service = (
+            response_service if response_service is not None else default_response_service
+        )
+
+    def _lang(self, language: str) -> str:
+        return language if language in SUPPORTED_LANGUAGES else "en"
+
+    def _render(self, key: ResponseKey, language: str, **kwargs: object) -> LocalizedResponse:
+        return self._response_service.get_response(key, self._lang(language), **kwargs)
+
+    @staticmethod
+    def _extract_mapping(data: Mapping[str, Any] | ControlResponse | None) -> Mapping[str, Any] | None:
+        if isinstance(data, ControlResponse):
+            return data.data if isinstance(data.data, Mapping) else None
+        if isinstance(data, Mapping):
+            return data
+        return None
+
+    def format_control_response(
+        self,
+        operation: Operation,
+        response: ControlResponse | None,
+        language: str,
+    ) -> LocalizedResponse:
+        """Dispatch a ControlResponse safely for its operation and status."""
+        if not isinstance(response, ControlResponse):
+            return self._render(ResponseKey.ACTION_UNKNOWN_OUTCOME, language)
+
+        if response.status is ControlStatus.REQUIRES:
+            if response.data and isinstance(response.data.get("read_back"), Mapping):
+                return self.format_confirmation_read_back(response, language)
+            return self._render(ResponseKey.ACTION_REFUSED, language)
+
+        if response.status is not ControlStatus.SUCCESS:
+            if operation is Operation.GET_RATE and response.error_code == "no_rate":
+                return self._render(ResponseKey.RATE_UNAVAILABLE, language)
+            if operation is Operation.SEARCH_KNOWLEDGE and response.status is ControlStatus.FAILED:
+                return self._render(ResponseKey.KB_UNAVAILABLE, language)
+            return self.format_action_outcome(response, language)
+
+        if operation is Operation.GET_ACCOUNTS_SUMMARY:
+            return self.format_account_summary(response, language)
+        if operation is Operation.GET_CARDS:
+            return self.format_cards(response, language)
+        if operation is Operation.GET_FDS:
+            return self.format_fds(response, language)
+        if operation is Operation.GET_LOANS:
+            return self.format_loans(response, language)
+        if operation is Operation.GET_TRANSACTIONS:
+            return self.format_transactions(response, language)
+        if operation is Operation.GET_RATE:
+            return self.format_rate(response, language)
+        if operation is Operation.TRANSFER_TO_AGENT:
+            return self.format_human_handoff(response, language)
+        return self.format_action_outcome(response, language)
+
+    def format_account_summary(
+        self,
+        data: Mapping[str, Any] | ControlResponse | None,
+        language: str,
+    ) -> LocalizedResponse:
+        if isinstance(data, ControlResponse) and data.status is not ControlStatus.SUCCESS:
+            return self._render(ResponseKey.PERSONAL_DATA_UNAVAILABLE, language)
+        payload = self._extract_mapping(data)
+        if payload is None:
+            return self._render(ResponseKey.PERSONAL_DATA_UNAVAILABLE, language)
+
+        raw_accounts = payload.get("accounts")
+        if not isinstance(raw_accounts, list):
+            return self._render(ResponseKey.PERSONAL_DATA_UNAVAILABLE, language)
+        if not raw_accounts:
+            return self._render(ResponseKey.ACCOUNT_SUMMARY_EMPTY, language)
+
+        rendered_items: list[str] = []
+        used_lang = self._lang(language)
+        for account in raw_accounts:
+            if not isinstance(account, Mapping):
+                continue
+            masked_no = _safe_masked_account(account.get("masked_account_no"))
+            balance = _format_inr(account.get("balance"))
+            if masked_no is None or balance is None:
+                continue
+            account_type = _lookup_label(
+                _ACCOUNT_TYPE_LABELS,
+                account.get("account_type"),
+                used_lang,
+                _ACCOUNT_TYPE_LABELS["savings"][used_lang],
+            )
+            item_resp = self._render(
+                ResponseKey.ACCOUNT_SUMMARY_ITEM,
+                used_lang,
+                account_type=account_type,
+                masked_account_no=masked_no,
+                balance=balance,
+            )
+            used_lang = item_resp.language
+            rendered_items.append(item_resp.text)
+
+        if not rendered_items:
+            return self._render(ResponseKey.ACCOUNT_SUMMARY_EMPTY, language)
+
+        items_text = " ".join(rendered_items)
+        total_balance = _format_inr(payload.get("total_balance"))
+        if total_balance is not None:
+            return self._render(
+                ResponseKey.ACCOUNT_SUMMARY_WITH_TOTAL,
+                used_lang,
+                items=items_text,
+                total_balance=total_balance,
+            )
+        return self._render(ResponseKey.ACCOUNT_SUMMARY_HEADER, used_lang, items=items_text)
+
+    def format_cards(
+        self,
+        data: Mapping[str, Any] | ControlResponse | None,
+        language: str,
+    ) -> LocalizedResponse:
+        if isinstance(data, ControlResponse) and data.status is not ControlStatus.SUCCESS:
+            return self._render(ResponseKey.PERSONAL_DATA_UNAVAILABLE, language)
+        payload = self._extract_mapping(data)
+        if payload is None:
+            return self._render(ResponseKey.PERSONAL_DATA_UNAVAILABLE, language)
+
+        raw_cards = payload.get("cards")
+        if not isinstance(raw_cards, list):
+            return self._render(ResponseKey.PERSONAL_DATA_UNAVAILABLE, language)
+        if not raw_cards:
+            return self._render(ResponseKey.CARDS_EMPTY, language)
+
+        rendered_items: list[str] = []
+        used_lang = self._lang(language)
+        for card in raw_cards:
+            if not isinstance(card, Mapping):
+                continue
+            card_type = _safe_str(card.get("card_type"))
+            last4 = _safe_last4(card.get("last4"))
+            if card_type is None and last4 is None:
+                continue
+            card_desc = _card_description(card, used_lang)
+            status = _lookup_label(
+                _CARD_STATUS_LABELS,
+                card.get("status"),
+                used_lang,
+                _UNAVAILABLE_FALLBACK[used_lang],
+            )
+            last4_display = last4 if last4 is not None else "****"
+
+            if card_type and card_type.lower() == "credit":
+                credit_limit = _format_inr(card.get("credit_limit"))
+                outstanding = _format_inr(card.get("outstanding"))
+                available_limit = _format_inr(card.get("available_limit"))
+                limits_detail = ""
+                if (
+                    credit_limit is not None
+                    and outstanding is not None
+                    and available_limit is not None
+                ):
+                    limits_resp = self._render(
+                        ResponseKey.CREDIT_CARD_LIMITS_DETAIL,
+                        used_lang,
+                        credit_limit=credit_limit,
+                        outstanding=outstanding,
+                        available_limit=available_limit,
+                    )
+                    limits_detail = limits_resp.text
+                item_resp = self._render(
+                    ResponseKey.CREDIT_CARD_ITEM,
+                    used_lang,
+                    card_description=card_desc,
+                    last4=last4_display,
+                    status=status,
+                    limits_detail=limits_detail,
+                )
+            else:
+                item_resp = self._render(
+                    ResponseKey.DEBIT_CARD_ITEM,
+                    used_lang,
+                    card_description=card_desc,
+                    last4=last4_display,
+                    status=status,
+                )
+            used_lang = item_resp.language
+            rendered_items.append(item_resp.text)
+
+        if not rendered_items:
+            return self._render(ResponseKey.CARDS_EMPTY, language)
+        return self._render(ResponseKey.CARDS_SUMMARY_HEADER, used_lang, items=" ".join(rendered_items))
+
+    def format_fds(
+        self,
+        data: Mapping[str, Any] | ControlResponse | None,
+        language: str,
+    ) -> LocalizedResponse:
+        if isinstance(data, ControlResponse) and data.status is not ControlStatus.SUCCESS:
+            return self._render(ResponseKey.PERSONAL_DATA_UNAVAILABLE, language)
+        payload = self._extract_mapping(data)
+        if payload is None:
+            return self._render(ResponseKey.PERSONAL_DATA_UNAVAILABLE, language)
+
+        raw_fds = payload.get("fds")
+        if not isinstance(raw_fds, list):
+            return self._render(ResponseKey.PERSONAL_DATA_UNAVAILABLE, language)
+        if not raw_fds:
+            return self._render(ResponseKey.FDS_EMPTY, language)
+
+        rendered_items: list[str] = []
+        used_lang = self._lang(language)
+        for fd in raw_fds:
+            if not isinstance(fd, Mapping):
+                continue
+            amount = _format_inr(fd.get("amount"))
+            interest_rate = _format_rate_pct(fd.get("interest_rate"))
+            maturity_date = _safe_text_value(fd.get("maturity_date"))
+            if amount is None or interest_rate is None or maturity_date is None:
+                continue
+            item_resp = self._render(
+                ResponseKey.FD_ITEM,
+                used_lang,
+                amount=amount,
+                interest_rate=interest_rate,
+                maturity_date=maturity_date,
+            )
+            used_lang = item_resp.language
+            rendered_items.append(item_resp.text)
+
+        if not rendered_items:
+            return self._render(ResponseKey.FDS_EMPTY, language)
+        return self._render(ResponseKey.FDS_SUMMARY_HEADER, used_lang, items=" ".join(rendered_items))
+
+    def format_loans(
+        self,
+        data: Mapping[str, Any] | ControlResponse | None,
+        language: str,
+    ) -> LocalizedResponse:
+        if isinstance(data, ControlResponse) and data.status is not ControlStatus.SUCCESS:
+            return self._render(ResponseKey.PERSONAL_DATA_UNAVAILABLE, language)
+        payload = self._extract_mapping(data)
+        if payload is None:
+            return self._render(ResponseKey.PERSONAL_DATA_UNAVAILABLE, language)
+
+        raw_loans = payload.get("loans")
+        if not isinstance(raw_loans, list):
+            return self._render(ResponseKey.PERSONAL_DATA_UNAVAILABLE, language)
+        if not raw_loans:
+            return self._render(ResponseKey.LOANS_EMPTY, language)
+
+        rendered_items: list[str] = []
+        used_lang = self._lang(language)
+        for loan in raw_loans:
+            if not isinstance(loan, Mapping):
+                continue
+            outstanding = _format_inr(loan.get("outstanding"))
+            emi_amount = _format_inr(loan.get("emi_amount"))
+            emis_paid = _safe_int(loan.get("emis_paid"))
+            emis_left = _safe_int(loan.get("emis_left"))
+            next_emi_date = _safe_text_value(loan.get("next_emi_date"))
+            if (
+                outstanding is None
+                or emi_amount is None
+                or emis_paid is None
+                or emis_left is None
+                or next_emi_date is None
+            ):
+                continue
+            item_resp = self._render(
+                ResponseKey.LOAN_ITEM,
+                used_lang,
+                outstanding=outstanding,
+                emi_amount=emi_amount,
+                emis_paid=emis_paid,
+                emis_left=emis_left,
+                next_emi_date=next_emi_date,
+            )
+            used_lang = item_resp.language
+            rendered_items.append(item_resp.text)
+
+        if not rendered_items:
+            return self._render(ResponseKey.LOANS_EMPTY, language)
+        return self._render(ResponseKey.LOANS_SUMMARY_HEADER, used_lang, items=" ".join(rendered_items))
+
+    def format_transactions(
+        self,
+        data: Mapping[str, Any] | ControlResponse | None,
+        language: str,
+    ) -> LocalizedResponse:
+        if isinstance(data, ControlResponse) and data.status is not ControlStatus.SUCCESS:
+            return self._render(ResponseKey.PERSONAL_DATA_UNAVAILABLE, language)
+        payload = self._extract_mapping(data)
+        if payload is None:
+            return self._render(ResponseKey.PERSONAL_DATA_UNAVAILABLE, language)
+
+        raw_txns = payload.get("transactions")
+        if not isinstance(raw_txns, list):
+            return self._render(ResponseKey.PERSONAL_DATA_UNAVAILABLE, language)
+
+        masked_account_no = _safe_masked_account(payload.get("masked_account_no"))
+        if not raw_txns:
+            if masked_account_no is not None:
+                return self._render(
+                    ResponseKey.TRANSACTIONS_EMPTY,
+                    language,
+                    masked_account_no=masked_account_no,
+                )
+            return self._render(ResponseKey.TRANSACTIONS_EMPTY_GENERIC, language)
+
+        rendered_items: list[str] = []
+        used_lang = self._lang(language)
+        for txn in raw_txns[:MAX_TRANSACTIONS_DISPLAY]:
+            if not isinstance(txn, Mapping):
+                continue
+            date_text = _safe_text_value(txn.get("date"))
+            description = _safe_text_value(txn.get("description"))
+            amount = _format_inr(txn.get("amount"))
+            if date_text is None or description is None or amount is None:
+                continue
+            txn_type = _lookup_label(
+                _TXN_TYPE_LABELS,
+                txn.get("type"),
+                used_lang,
+                _TXN_TYPE_LABELS["debit"][used_lang],
+            )
+            item_resp = self._render(
+                ResponseKey.TRANSACTION_ITEM,
+                used_lang,
+                date=date_text,
+                txn_type=txn_type,
+                amount=amount,
+                description=description,
+            )
+            used_lang = item_resp.language
+            rendered_items.append(item_resp.text)
+
+        if not rendered_items:
+            if masked_account_no is not None:
+                return self._render(
+                    ResponseKey.TRANSACTIONS_EMPTY,
+                    language,
+                    masked_account_no=masked_account_no,
+                )
+            return self._render(ResponseKey.TRANSACTIONS_EMPTY_GENERIC, language)
+
+        items_text = " ".join(rendered_items)
+        if masked_account_no is not None:
+            return self._render(
+                ResponseKey.TRANSACTIONS_HEADER,
+                used_lang,
+                masked_account_no=masked_account_no,
+                items=items_text,
+            )
+        return self._render(ResponseKey.TRANSACTIONS_HEADER_GENERIC, used_lang, items=items_text)
+
+    def format_rate(
+        self,
+        data: Mapping[str, Any] | ControlResponse | None,
+        language: str,
+    ) -> LocalizedResponse:
+        if isinstance(data, ControlResponse) and data.status is not ControlStatus.SUCCESS:
+            if data.error_code == "no_rate":
+                return self._render(ResponseKey.RATE_UNAVAILABLE, language)
+            return self._render(ResponseKey.KB_UNAVAILABLE, language)
+        payload = self._extract_mapping(data)
+        if payload is None:
+            return self._render(ResponseKey.RATE_UNAVAILABLE, language)
+
+        product = _safe_str(payload.get("product"))
+        if product in _RATE_PRODUCT_LABELS:
+            return self._format_fd_rate(payload, product, language)
+        if product == "savings":
+            return self._format_savings_rate(payload, language)
+        if product == "loan":
+            return self._format_loan_rate(payload, language)
+        return self._render(ResponseKey.RATE_UNAVAILABLE, language)
+
+    def _format_fd_rate(
+        self,
+        payload: Mapping[str, Any],
+        product: str,
+        language: str,
+    ) -> LocalizedResponse:
+        used_lang = self._lang(language)
+        tenure = _safe_text_value(payload.get("tenure"))
+        rate_pct = _format_rate_pct(payload.get("rate_pct"))
+        if tenure is None or rate_pct is None:
+            return self._render(ResponseKey.RATE_UNAVAILABLE, language)
+
+        applies_to = _localize_applies_to(_safe_text_value(payload.get("applies_to")), used_lang)
+        product_name = _lookup_label(_RATE_PRODUCT_LABELS, product, used_lang, product)
+        main = self._render(
+            ResponseKey.FD_RATE_RESPONSE,
+            used_lang,
+            product_name=product_name,
+            tenure=tenure,
+            rate_pct=rate_pct,
+            applies_to=applies_to,
+        )
+        parts = [main.text]
+        used_lang = main.language
+
+        senior_pct = _format_rate_pct(payload.get("senior_citizen_rate_pct"))
+        if senior_pct is not None:
+            parts.append(
+                self._render(
+                    ResponseKey.FD_RATE_SENIOR_DETAIL,
+                    used_lang,
+                    senior_citizen_rate_pct=senior_pct,
+                ).text
+            )
+
+        non_callable_pct = _format_rate_pct(payload.get("non_callable_rate_pct"))
+        if non_callable_pct is not None:
+            non_callable_applies = _localize_applies_to(
+                _safe_text_value(payload.get("non_callable_applies_to")),
+                used_lang,
+                fallback_key="non-callable deposits from 1 crore to below 3 crore",
+            )
+            parts.append(
+                self._render(
+                    ResponseKey.FD_RATE_NON_CALLABLE_DETAIL,
+                    used_lang,
+                    non_callable_rate_pct=non_callable_pct,
+                    non_callable_applies_to=non_callable_applies,
+                ).text
+            )
+
+        effective_date = _safe_text_value(payload.get("effective_date"))
+        if effective_date is not None:
+            parts.append(
+                self._render(
+                    ResponseKey.EFFECTIVE_DATE_DETAIL,
+                    used_lang,
+                    effective_date=effective_date,
+                ).text
+            )
+        return LocalizedResponse(" ".join(parts), used_lang)
+
+    def _format_savings_rate(
+        self,
+        payload: Mapping[str, Any],
+        language: str,
+    ) -> LocalizedResponse:
+        raw_slabs = payload.get("slabs")
+        if not isinstance(raw_slabs, list) or not raw_slabs:
+            return self._render(ResponseKey.RATE_UNAVAILABLE, language)
+
+        used_lang = self._lang(language)
+        slab_texts: list[str] = []
+        for slab in raw_slabs:
+            if not isinstance(slab, Mapping):
+                continue
+            rate_pct = _format_rate_pct(slab.get("rate_pct"))
+            slab_range = _format_slab_range(
+                slab.get("from_inr"),
+                slab.get("to_inr_exclusive"),
+                used_lang,
+            )
+            if rate_pct is None or slab_range is None:
+                continue
+            slab_resp = self._render(
+                ResponseKey.SAVINGS_RATE_SLAB,
+                used_lang,
+                slab_range=slab_range,
+                rate_pct=rate_pct,
+            )
+            used_lang = slab_resp.language
+            slab_texts.append(slab_resp.text)
+
+        if not slab_texts:
+            return self._render(ResponseKey.RATE_UNAVAILABLE, language)
+
+        header = self._render(
+            ResponseKey.SAVINGS_RATE_HEADER,
+            used_lang,
+            slabs="; ".join(slab_texts),
+        )
+        parts = [header.text]
+        used_lang = header.language
+
+        if payload.get("same_for_senior_citizens") is True:
+            parts.append(self._render(ResponseKey.SAVINGS_RATE_SENIOR_SAME, used_lang).text)
+
+        effective_date = _safe_text_value(payload.get("effective_date"))
+        if effective_date is not None:
+            parts.append(
+                self._render(
+                    ResponseKey.EFFECTIVE_DATE_DETAIL,
+                    used_lang,
+                    effective_date=effective_date,
+                ).text
+            )
+        return LocalizedResponse(" ".join(parts), used_lang)
+
+    def _format_loan_rate(
+        self,
+        payload: Mapping[str, Any],
+        language: str,
+    ) -> LocalizedResponse:
+        used_lang = self._lang(language)
+        loan_name = (
+            _safe_text_value(payload.get("name"))
+            or _safe_text_value(payload.get("loan"))
+            or _GENERIC_LOAN_LABELS[used_lang]
+        )
+        rate_printed = _safe_text_value(payload.get("rate_as_printed"))
+        max_rate_pct = _format_rate_pct(payload.get("max_rate_pct"))
+        if rate_printed is not None:
+            rate_info = rate_printed
+        elif max_rate_pct is not None:
+            rate_info = {
+                "en": f"up to {max_rate_pct}%",
+                "hi": f"अधिकतम {max_rate_pct}% तक",
+                "hinglish": f"{max_rate_pct}% tak",
+                "ml": f"പരമാവധി {max_rate_pct}% വരെ",
+            }[used_lang]
+        else:
+            return self._render(ResponseKey.RATE_UNAVAILABLE, language)
+
+        main = self._render(
+            ResponseKey.LOAN_RATE_RESPONSE,
+            used_lang,
+            loan_name=loan_name,
+            rate_info=rate_info,
+        )
+        parts = [main.text]
+        used_lang = main.language
+
+        fee = _safe_text_value(payload.get("processing_fee_as_printed"))
+        if fee is not None:
+            parts.append(
+                self._render(
+                    ResponseKey.LOAN_FEE_DETAIL,
+                    used_lang,
+                    processing_fee=fee,
+                ).text
+            )
+
+        effective_date = _safe_text_value(payload.get("effective_date"))
+        if effective_date is not None:
+            parts.append(
+                self._render(
+                    ResponseKey.EFFECTIVE_DATE_DETAIL,
+                    used_lang,
+                    effective_date=effective_date,
+                ).text
+            )
+        return LocalizedResponse(" ".join(parts), used_lang)
+
+    def format_confirmation_read_back(
+        self,
+        pending_action: "PendingAction | ControlResponse | Mapping[str, Any] | None",
+        language: str,
+        *,
+        expired: bool = False,
+    ) -> LocalizedResponse:
+        """Render confirmation prompt exclusively from Section C read_back payload."""
+        used_lang = self._lang(language)
+        read_back: Mapping[str, Any] | None = None
+        if isinstance(pending_action, ControlResponse):
+            if isinstance(pending_action.data, Mapping) and isinstance(
+                pending_action.data.get("read_back"), Mapping
+            ):
+                read_back = pending_action.data["read_back"]
+        elif isinstance(pending_action, Mapping):
+            nested = pending_action.get("read_back")
+            read_back = nested if isinstance(nested, Mapping) else pending_action
+        elif pending_action is not None:
+            nested_attr = getattr(pending_action, "read_back", None)
+            if isinstance(nested_attr, Mapping):
+                read_back = nested_attr
+
+        if read_back is None:
+            return self._render(ResponseKey.ASK_CONFIRMATION, used_lang)
+
+        op = _safe_str(read_back.get("operation"))
+        card_desc = _card_description(read_back, used_lang, include_last4=True)
+
+        if op == Operation.REQUEST_CARD_CONTROL.value:
+            channel = _safe_str(read_back.get("channel"))
+            enabled = read_back.get("enabled")
+            if channel is None or not isinstance(enabled, bool):
+                prompt = self._render(ResponseKey.ASK_CONFIRMATION, used_lang)
+            else:
+                channel_name = _lookup_label(_CHANNEL_LABELS, channel, used_lang, channel)
+                action_verb = _ACTION_VERBS[enabled][used_lang]
+                prompt = self._render(
+                    ResponseKey.CONFIRM_CARD_CONTROL,
+                    used_lang,
+                    action_verb=action_verb,
+                    channel_name=channel_name,
+                    card_description=card_desc,
+                )
+        elif op == Operation.REQUEST_CARD_BLOCK.value:
+            reason_raw = _safe_str(read_back.get("reason"))
+            if reason_raw and reason_raw.lower() in _REASON_LABELS:
+                reason = _REASON_LABELS[reason_raw.lower()][used_lang]
+                prompt = self._render(
+                    ResponseKey.CONFIRM_CARD_BLOCK_WITH_REASON,
+                    used_lang,
+                    card_description=card_desc,
+                    reason=reason,
+                )
+            else:
+                prompt = self._render(
+                    ResponseKey.CONFIRM_CARD_BLOCK,
+                    used_lang,
+                    card_description=card_desc,
+                )
+        else:
+            prompt = self._render(ResponseKey.ASK_CONFIRMATION, used_lang)
+
+        if expired:
+            return self._render(
+                ResponseKey.CONFIRMATION_EXPIRED,
+                prompt.language,
+                confirm_prompt=prompt.text,
+            )
+        return prompt
+
+    def format_action_outcome(
+        self,
+        response: ControlResponse | None,
+        language: str,
+    ) -> LocalizedResponse:
+        """Render authoritative Section C action outcome (SUCCESS/REFUSED/FAILED/UNKNOWN)."""
+        used_lang = self._lang(language)
+        if not isinstance(response, ControlResponse):
+            return self._render(ResponseKey.ACTION_UNKNOWN_OUTCOME, used_lang)
+
+        if response.status is ControlStatus.SUCCESS:
+            ref_id = _safe_str(response.reference_id)
+            if ref_id is None:
+                # Never claim an action succeeded without an authoritative reference ID.
+                return self._render(ResponseKey.ACTION_UNKNOWN_OUTCOME, used_lang)
+            data = response.data if isinstance(response.data, Mapping) else {}
+            op_value = _safe_str(data.get("operation"))
+            action_summary = (
+                _lookup_label(
+                    _BLOCK_ACTION_SUMMARY,
+                    op_value,
+                    used_lang,
+                    _GENERIC_ACTION_SUMMARY[used_lang],
+                )
+                if op_value
+                else _GENERIC_ACTION_SUMMARY[used_lang]
+            )
+            success = self._render(
+                ResponseKey.ACTION_SUCCESS_WITH_REF,
+                used_lang,
+                action_summary=action_summary,
+                reference_id=ref_id,
+            )
+            transfer_to = _safe_str(data.get("transfer_to"))
+            if transfer_to is not None:
+                queue_name = _lookup_label(_QUEUE_LABELS, transfer_to, success.language, transfer_to)
+                note = self._render(
+                    ResponseKey.ACTION_SUCCESS_ESCALATION_NOTE,
+                    success.language,
+                    queue_name=queue_name,
+                )
+                return LocalizedResponse(f"{success.text} {note.text}", success.language)
+            return success
+
+        if response.status is ControlStatus.REFUSED:
+            return self._render(ResponseKey.ACTION_REFUSED, used_lang)
+        if response.status is ControlStatus.FAILED:
+            return self._render(ResponseKey.ACTION_FAILURE, used_lang)
+        return self._render(ResponseKey.ACTION_UNKNOWN_OUTCOME, used_lang)
+
+    def format_human_handoff(
+        self,
+        response: ControlResponse | Mapping[str, Any] | None,
+        language: str,
+    ) -> LocalizedResponse:
+        """Render localized human transfer confirmation from Section C handoff response."""
+        used_lang = self._lang(language)
+        if isinstance(response, ControlResponse):
+            if response.status is not ControlStatus.SUCCESS:
+                return self.format_action_outcome(response, language)
+            data = response.data if isinstance(response.data, Mapping) else {}
+            handoff = data.get("handoff") if isinstance(data.get("handoff"), Mapping) else {}
+            queue = _safe_str(data.get("transfer_to")) or _safe_str(handoff.get("queue"))
+            handoff_id = _safe_str(response.result_id) or _safe_str(handoff.get("handoff_id"))
+        elif isinstance(response, Mapping):
+            handoff = response.get("handoff") if isinstance(response.get("handoff"), Mapping) else {}
+            queue = _safe_str(response.get("transfer_to")) or _safe_str(response.get("queue")) or _safe_str(handoff.get("queue"))
+            handoff_id = _safe_str(response.get("handoff_id")) or _safe_str(handoff.get("handoff_id"))
+        else:
+            return self._render(ResponseKey.ACTION_FAILURE, used_lang)
+
+        queue_name = (
+            _lookup_label(_QUEUE_LABELS, queue, used_lang, _QUEUE_LABELS[HandoffQueue.SPECIALIST.value][used_lang])
+            if queue
+            else _QUEUE_LABELS[HandoffQueue.SPECIALIST.value][used_lang]
+        )
+        if handoff_id is not None:
+            return self._render(
+                ResponseKey.HUMAN_HANDOFF_CONFIRMED_WITH_REF,
+                used_lang,
+                queue_name=queue_name,
+                handoff_id=handoff_id,
+            )
+        return self._render(
+            ResponseKey.HUMAN_HANDOFF_CONFIRMED,
+            used_lang,
+            queue_name=queue_name,
+        )
+
+
+banking_formatter = BankingResponseFormatter()
