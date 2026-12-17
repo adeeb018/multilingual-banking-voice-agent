@@ -77,8 +77,13 @@ services:
     env_file:
       - path: services/conversation/.env
         required: false
+    environment:
+      CONTROL_API_URL: http://control:8001
     ports:
       - "127.0.0.1:8000:8000"
+    depends_on:
+      control:
+        condition: service_started
 
 volumes:
   pgdata:
