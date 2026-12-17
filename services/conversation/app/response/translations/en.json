@@ -78,5 +78,10 @@
   "tpin_retry_with_attempts": "The T-PIN entered was incorrect. Please re-enter your 4-digit T-PIN using your phone keypad. You have {attempts_left} attempts left. Do not say your PIN aloud.",
   "tpin_retry_last_attempt": "The T-PIN entered was incorrect. Please re-enter your 4-digit T-PIN using your phone keypad. You have 1 attempt left. Do not say your PIN aloud.",
   "verification_locked_lost_card_preserved": "T-PIN verification is locked for this call, but your lost or stolen card block request does not require a T-PIN and has been kept active.",
-  "verification_auth_not_confirmed": "The banking service still could not confirm your authorization for this request, so no changes were made. Please try again or ask to speak with a support agent."
+  "verification_auth_not_confirmed": "The banking service still could not confirm your authorization for this request, so no changes were made. Please try again or ask to speak with a support agent.",
+  "ask_card_channel": "Which card setting would you like to change: online (ECOM) payments, shop (POS) payments, or ATM withdrawals?",
+  "ask_card_control_action": "Would you like to enable or disable {channel_name} usage on your card?",
+  "action_cancelled_confirmed": "Your pending request has been cancelled. No changes have been made.",
+  "action_already_closed": "That request is no longer active or was already cancelled. No new changes were made.",
+  "action_cancellation_uncertain": "I could not confirm whether your cancellation was processed by the banking service. Please let me connect you with a support specialist to verify."
 }

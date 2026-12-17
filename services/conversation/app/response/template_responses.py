@@ -91,6 +91,11 @@ class ResponseKey(StrEnum):
     TPIN_RETRY_LAST_ATTEMPT = "tpin_retry_last_attempt"
     VERIFICATION_LOCKED_LOST_CARD_PRESERVED = "verification_locked_lost_card_preserved"
     VERIFICATION_AUTH_NOT_CONFIRMED = "verification_auth_not_confirmed"
+    ASK_CARD_CHANNEL = "ask_card_channel"
+    ASK_CARD_CONTROL_ACTION = "ask_card_control_action"
+    ACTION_CANCELLED_CONFIRMED = "action_cancelled_confirmed"
+    ACTION_ALREADY_CLOSED = "action_already_closed"
+    ACTION_CANCELLATION_UNCERTAIN = "action_cancellation_uncertain"
 
 SUPPORTED_LANGUAGES = tuple(language.value for language in SupportedLanguage)
 EMERGENCY_RESPONSE = "I'm sorry, I can't provide that response right now."

@@ -14,6 +14,7 @@ _INACTIVE_STEPS = {
     "awaiting_control_retry",
     "control_retry_uncertain",
     "confirmation_received_pending_section_c",
+    "confirmation_outcome_uncertain",
     "cancelled",
     "completed",
 }
@@ -85,8 +86,11 @@ def route_intent(
 
     workflow_intent = _active_intent(state)
     confirmation_pending = (
-        state.pending_action is not None
-        or state.current_step == "awaiting_confirmation"
+        not state.action_confirmation_uncertain
+        and (
+            state.pending_action is not None
+            or state.current_step == "awaiting_confirmation"
+        )
     )
     if workflow_intent is not None and confirmation_pending:
         return RouteDecision(

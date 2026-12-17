@@ -327,8 +327,32 @@ async def call_websocket(websocket: WebSocket, call_session_id: str) -> None:
                     )
                     continue
 
+                action_api_attempted = False
+
+                def _persist_before_action_submit(in_progress_state: ConversationState) -> None:
+                    nonlocal action_api_attempted
+                    if not state_manager.update_state(
+                        in_progress_state,
+                        owner_token=owner_token,
+                    ):
+                        raise RuntimeError("Failed to persist confirmation guard state.")
+                    action_api_attempted = True
+
                 try:
-                    response = await process_turn(event, working_state)
+                    if active_control_client.is_configured and (
+                        working_state.current_step == "awaiting_confirmation"
+                        or (
+                            working_state.pending_action is not None
+                            and not working_state.action_confirmation_uncertain
+                        )
+                    ):
+                        response = await process_turn(
+                            event,
+                            working_state,
+                            on_before_action_submit=_persist_before_action_submit,
+                        )
+                    else:
+                        response = await process_turn(event, working_state)
                 except NLUServiceError as exc:
                     await _send_error(
                         websocket,
@@ -341,6 +365,14 @@ async def call_websocket(websocket: WebSocket, call_session_id: str) -> None:
                     continue
                 except Exception:
                     logger.exception("Unexpected failure while processing a conversation turn.")
+                    if action_api_attempted:
+                        working_state.action_confirmation_in_progress = False
+                        working_state.action_confirmation_uncertain = True
+                        working_state.current_step = "confirmation_outcome_uncertain"
+                        state_manager.update_state(
+                            working_state,
+                            owner_token=owner_token,
+                        )
                     await _send_error(
                         websocket,
                         call_session_id=call_session_id,
@@ -380,7 +412,7 @@ async def call_websocket(websocket: WebSocket, call_session_id: str) -> None:
                     message_id=event.message_id,
                     event_type=event.event.value,
                     response=response,
-                    rollback_state=pre_turn_state,
+                    rollback_state=None if action_api_attempted else pre_turn_state,
                     owner_token=owner_token,
                 )
     except WebSocketDisconnect:

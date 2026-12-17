@@ -78,5 +78,10 @@
   "tpin_retry_with_attempts": "Enter kiya gaya T-PIN galat tha. Kripya apne phone keypad se apna 4-digit T-PIN dubara enter karein. Aapke paas {attempts_left} attempts bache hain. Apna PIN bolkar mat batayein.",
   "tpin_retry_last_attempt": "Enter kiya gaya T-PIN galat tha. Kripya apne phone keypad se apna 4-digit T-PIN dubara enter karein. Aapke paas sirf 1 attempt bacha hai. Apna PIN bolkar mat batayein.",
   "verification_locked_lost_card_preserved": "Is call ke liye T-PIN verification lock ho gaya hai, lekin aapka lost ya stolen card block request bina T-PIN ke bhi process ho sakta hai aur use active rakha gaya hai.",
-  "verification_auth_not_confirmed": "Banking service abhi bhi is request ke liye aapki authorization confirm nahi kar paayi, isliye koi change nahi kiya gaya hai. Please dubara try karein ya support agent se baat karein."
+  "verification_auth_not_confirmed": "Banking service abhi bhi is request ke liye aapki authorization confirm nahi kar paayi, isliye koi change nahi kiya gaya hai. Please dubara try karein ya support agent se baat karein.",
+  "ask_card_channel": "Aap card ki kaun-si setting change karna chahte hain: online (ECOM) payments, shop (POS) payments, ya ATM withdrawals?",
+  "ask_card_control_action": "Kya aap apne card par {channel_name} usage enable karna chahte hain ya disable?",
+  "action_cancelled_confirmed": "Aapka pending request cancel kar diya gaya hai. Koi change nahi kiya gaya hai.",
+  "action_already_closed": "Yeh request ab active nahi hai ya pehle hi cancel ho chuka hai. Koi naya change nahi kiya gaya hai.",
+  "action_cancellation_uncertain": "Main yeh confirm nahi kar paaya ki aapka cancellation banking service par process hua ya nahi. Kripya check karne ke liye support specialist se baat karein."
 }

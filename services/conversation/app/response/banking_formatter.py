@@ -664,6 +664,10 @@ class BankingResponseFormatter:
             return data
         return None
 
+    def format_channel_label(self, channel: str, language: str) -> str:
+        """Return localized card channel label without duplicating channel tables."""
+        return _lookup_label(_CHANNEL_LABELS, channel, self._lang(language), channel)
+
     def format_control_response(
         self,
         operation: Operation,

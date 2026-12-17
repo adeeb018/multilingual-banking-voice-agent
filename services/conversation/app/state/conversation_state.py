@@ -195,7 +195,7 @@ class PendingAction(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     action_id: str = Field(min_length=1)
-    confirmation_token: str = Field(min_length=1)
+    confirmation_token: str = Field(min_length=1, repr=False)
     operation: Operation
     arguments: dict[str, Any] = Field(default_factory=dict)
     read_back: dict[str, Any] = Field(default_factory=dict)
@@ -241,6 +241,8 @@ class ConversationState(BaseModel):
     verification_ready_for_retry: bool = False
     control_retry_in_progress: bool = False
     control_retry_uncertain: bool = False
+    action_confirmation_in_progress: bool = False
+    action_confirmation_uncertain: bool = False
     pending_auth_intent: str | None = None
     pending_control_request: PendingControlRequest | None = None
     pending_action: PendingAction | None = None
