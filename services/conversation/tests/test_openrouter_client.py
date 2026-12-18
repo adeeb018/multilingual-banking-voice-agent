@@ -67,6 +67,7 @@ def test_openrouter_requests_structured_json_and_returns_content() -> None:
     assert completions.kwargs is not None
     request = completions.kwargs
     assert request["model"] == "test/openrouter-model"
+    assert request["max_tokens"] == 1024
     assert request["timeout"] == 6.5
     assert request["messages"][0]["role"] == "system"
     response_format = request["response_format"]
@@ -110,6 +111,18 @@ class RateLimitError(Exception):
     status_code = 429
 
 
+class PaymentRequiredError(Exception):
+    status_code = 402
+
+
+class InFlightBudgetError(Exception):
+    status_code = 402
+
+    def __init__(self, message: str, *, body: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.body = body
+
+
 class APIConnectionError(Exception):
     pass
 
@@ -119,17 +132,51 @@ class AuthenticationError(Exception):
 
 
 @pytest.mark.parametrize(
-    ("error", "expected"),
+    ("error", "expected", "expected_status"),
     [
-        (APITimeoutError("timeout"), NLUTimeoutError),
-        (RateLimitError("rate limit"), NLURateLimitError),
-        (APIConnectionError("offline"), NLUNetworkError),
-        (AuthenticationError("invalid key test-secret-key"), NLUConfigurationError),
+        (APITimeoutError("timeout secret-key"), NLUTimeoutError, None),
+        (RateLimitError("rate limit secret-key"), NLURateLimitError, 429),
+        (
+            InFlightBudgetError(
+                "This request would exceed your available credits given your current in-flight requests. Retry after in-flight requests settle, or add credits. test-secret-key",
+                body={
+                    "error": {
+                        "code": 402,
+                        "message": "This request would exceed your available credits given your current in-flight requests. Retry after in-flight requests settle, or add credits.",
+                        "metadata": {"reason": "in_flight_budget_exhausted"},
+                    }
+                },
+            ),
+            NLURateLimitError,
+            402,
+        ),
+        (
+            PaymentRequiredError("Insufficient credits. Please add credits. test-secret-key"),
+            NLUConfigurationError,
+            402,
+        ),
+        (
+            InFlightBudgetError(
+                "Quota exceeded for account test-secret-key",
+                body={
+                    "error": {
+                        "code": 402,
+                        "message": "Insufficient credits. This account never purchased credits.",
+                        "metadata": {"reason": "insufficient_credits"},
+                    }
+                },
+            ),
+            NLUConfigurationError,
+            402,
+        ),
+        (APIConnectionError("offline"), NLUNetworkError, None),
+        (AuthenticationError("invalid key test-secret-key"), NLUConfigurationError, 401),
     ],
 )
 def test_openrouter_maps_api_errors_without_leaking_keys(
     error: Exception,
     expected: type[Exception],
+    expected_status: int | None,
 ) -> None:
     client = OpenRouterClient(
         api_key="test-secret-key",
@@ -140,6 +187,39 @@ def test_openrouter_maps_api_errors_without_leaking_keys(
         asyncio.run(client.generate_json(make_input()))
 
     assert "test-secret-key" not in str(caught.value)
+    assert getattr(caught.value, "provider", None) == "openrouter"
+    assert getattr(caught.value, "http_status", None) == expected_status
+
+
+def test_openrouter_custom_max_tokens_override() -> None:
+    completions = FakeCompletions(make_response('{"intent":"UNKNOWN"}'))
+    client = OpenRouterClient(
+        api_key="test-key",
+        max_tokens=512,
+        sdk_client=make_sdk(completions),
+    )
+
+    asyncio.run(
+        client.generate_structured(
+            system_instruction="sys",
+            user_content="{}",
+            response_model=NLUResult,
+            schema_name="NLUResult",
+        )
+    )
+    assert completions.kwargs is not None
+    assert completions.kwargs["max_tokens"] == 512
+
+    asyncio.run(
+        client.generate_structured(
+            system_instruction="sys",
+            user_content="{}",
+            response_model=NLUResult,
+            schema_name="NLUResult",
+            max_tokens=768,
+        )
+    )
+    assert completions.kwargs["max_tokens"] == 768
 
 
 def test_openrouter_settings_and_sdk_client_overrides(monkeypatch: pytest.MonkeyPatch) -> None:

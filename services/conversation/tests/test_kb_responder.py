@@ -39,6 +39,7 @@ from app.response import (
     SupportedLanguage,
     kb_responder,
 )
+from app.response.kb_responder import KB_GENERATION_INSTRUCTIONS
 from app.state.conversation_state import ConversationState
 
 
@@ -974,3 +975,315 @@ def test_round2_valid_non_conflicting_products_and_eight_digit_inr_limits_preser
     )
     assert dec_res.used_fallback is False
     assert "0.5%" in dec_res.text
+
+
+def test_generic_savings_benefits_instructions_attribute_variants_without_generalizing() -> None:
+    ctrl = _kb_success_response(
+        {
+            "source_id": "docx_women",
+            "text": "AU Women Savings Account > Key Benefits: Dedicated account for women with up to 6.75% p.a. interest and special lifestyle discounts.",
+            "source_document": "CASA+TD KB.docx",
+            "section": "Key Benefits",
+        },
+        {
+            "source_id": "docx_value",
+            "text": "AU Value Savings Account > Key Benefits: 24x7 digital banking access and up to 6.75% p.a. interest.",
+            "source_document": "CASA+TD KB.docx",
+            "section": "Key Benefits",
+        },
+        {
+            "source_id": "docx_kids",
+            "text": "AU Kids Savings Account > Key Benefits: Designed for children under 18 years with a VISA debit card.",
+            "source_document": "CASA+TD KB.docx",
+            "section": "Key Benefits",
+        },
+    )
+
+    provider = _StubProvider(
+        KBGroundedAnswer(
+            answer=(
+                "Savings account benefits vary by product variant, such as AU Women Savings Account "
+                "for women or AU Kids Savings Account for children under 18; which savings account "
+                "variant would you like to know about?"
+            ),
+            grounded=True,
+            insufficient_evidence=False,
+            contradictory=False,
+            used_source_ids=["docx_women", "docx_kids"],
+        ).model_dump_json()
+    )
+
+    res = asyncio.run(
+        KBResponseGenerator(provider_client=provider).generate_answer(
+            question="What are the benefits of a savings account?",
+            control_response=ctrl,
+            language="en",
+        )
+    )
+
+    assert len(provider.calls) == 1
+    sys_prompt = provider.calls[0]["system_instruction"]
+    assert "benefits vary by specific savings-account" in sys_prompt
+    assert "NEVER present a single variant's benefits as universal" in sys_prompt
+    assert res.used_fallback is False
+    assert res.insufficient_evidence is False
+    assert "vary by product variant" in res.text
+    assert "AU Women Savings Account" in res.text
+    assert "AU Kids Savings Account" in res.text
+    assert res.source_ids == ["docx_women", "docx_kids"]
+
+
+def test_voice_style_instructions_cover_all_conversational_and_grounding_rules() -> None:
+    assert "20-40 words" in KB_GENERATION_INSTRUCTIONS
+    assert "1-2 short, natural spoken sentences" in KB_GENERATION_INSTRUCTIONS
+    assert "Answer ONLY what `question` actually asks" in KB_GENERATION_INSTRUCTIONS
+    assert "headings, bullet points" in KB_GENERATION_INSTRUCTIONS
+    assert "Ask at most ONE concise clarification question" in KB_GENERATION_INSTRUCTIONS
+    assert "NEVER omit a qualification" in KB_GENERATION_INSTRUCTIONS
+    assert "NEVER read out or mention `source_document` filenames" in KB_GENERATION_INSTRUCTIONS
+    assert "do NOT generate a speculative answer" in KB_GENERATION_INSTRUCTIONS
+
+
+def test_voice_style_specific_savings_account_benefits() -> None:
+    ctrl = _kb_success_response(
+        {
+            "source_id": "docx_swadesh",
+            "text": (
+                "AU Swadesh Savings Account > Key Benefits: Zero minimum balance in rural and "
+                "semi-urban branches, up to 6.75% p.a. interest, and RuPay debit card with "
+                "cashback offers on eligible spends."
+            ),
+            "source_document": "CASA+TD KB.docx",
+            "section": "Key Benefits",
+        }
+    )
+    spoken_answer = (
+        "AU Swadesh Savings Account offers zero minimum balance in rural and semi-urban "
+        "branches, up to 6.75% p.a. interest, and a RuPay debit card with cashback."
+    )
+    provider = _StubProvider(
+        KBGroundedAnswer(
+            answer=spoken_answer,
+            grounded=True,
+            insufficient_evidence=False,
+            contradictory=False,
+            used_source_ids=["docx_swadesh"],
+        ).model_dump_json()
+    )
+
+    res = asyncio.run(
+        KBResponseGenerator(provider_client=provider).generate_answer(
+            question="What are the benefits of AU Swadesh Savings Account?",
+            control_response=ctrl,
+            language="en",
+        )
+    )
+
+    assert res.used_fallback is False
+    assert res.insufficient_evidence is False
+    assert "6.75%" in res.text
+    assert "rural and semi-urban" in res.text
+    assert "CASA+TD KB.docx" not in spoken_answer
+    assert "\n-" not in res.text and "\n*" not in res.text
+    assert res.source_ids == ["docx_swadesh"]
+    assert res.source_references == ["CASA+TD KB.docx - Key Benefits"]
+
+
+def test_voice_style_generic_savings_benefits_asks_one_concise_question() -> None:
+    ctrl = _kb_success_response(
+        {
+            "source_id": "docx_women",
+            "text": "AU Women Savings Account > Key Benefits: Special lifestyle discounts and up to 6.75% p.a. interest.",
+            "source_document": "CASA+TD KB.docx",
+            "section": "Key Benefits",
+        },
+        {
+            "source_id": "docx_kids",
+            "text": "AU Kids Savings Account > Key Benefits: Designed for minors with a VISA debit card.",
+            "source_document": "CASA+TD KB.docx",
+            "section": "Key Benefits",
+        },
+    )
+    spoken_answer = (
+        "Savings account benefits vary by variant, such as AU Women or AU Kids Savings "
+        "Account. Which savings account variant would you like details on?"
+    )
+    provider = _StubProvider(
+        KBGroundedAnswer(
+            answer=spoken_answer,
+            grounded=True,
+            insufficient_evidence=False,
+            contradictory=False,
+            used_source_ids=["docx_women", "docx_kids"],
+        ).model_dump_json()
+    )
+
+    res = asyncio.run(
+        KBResponseGenerator(provider_client=provider).generate_answer(
+            question="What are the benefits of a savings account?",
+            control_response=ctrl,
+            language="en",
+        )
+    )
+
+    assert res.used_fallback is False
+    assert spoken_answer.count("?") == 1
+    assert 15 <= len(spoken_answer.split()) <= 40
+    assert "vary by variant" in res.text
+    assert res.source_ids == ["docx_women", "docx_kids"]
+
+
+def test_voice_style_fd_interest_rate_preserves_qualifications() -> None:
+    ctrl = _kb_success_response(
+        {
+            "source_id": "fd_rate_doc",
+            "text": (
+                "Domestic Retail Fixed Deposit 18 Months 1 Day to 24 Months: 7.0% p.a. for "
+                "callable deposits below 3 crore, 7.5% p.a. for senior citizens, and 7.1% p.a. "
+                "for non-callable deposits from 1 crore to below 3 crore."
+            ),
+            "source_document": "term_deposit_rates.json",
+            "section": "Term Deposits",
+        }
+    )
+    spoken_answer = (
+        "For 18 months 1 day to 24 months, the fixed deposit rate is 7.0% p.a. for "
+        "callable deposits below 3 crore, or 7.5% p.a. for senior citizens."
+    )
+    provider = _StubProvider(
+        KBGroundedAnswer(
+            answer=spoken_answer,
+            grounded=True,
+            insufficient_evidence=False,
+            contradictory=False,
+            used_source_ids=["fd_rate_doc"],
+        ).model_dump_json()
+    )
+
+    res = asyncio.run(
+        KBResponseGenerator(provider_client=provider).generate_answer(
+            question="What is the 2-year FD interest rate?",
+            control_response=ctrl,
+            language="en",
+        )
+    )
+
+    assert res.used_fallback is False
+    assert "7.0%" in res.text
+    assert "below 3 crore" in res.text
+    assert "7.5%" in res.text
+    assert "term_deposit_rates.json" not in spoken_answer
+    assert res.source_ids == ["fd_rate_doc"]
+
+
+def test_voice_style_clarification_unrelated_passages_and_missing_evidence() -> None:
+    # 1. Question requiring concise clarification
+    clarify_ctrl = _kb_success_response(
+        {
+            "source_id": "hl_1",
+            "text": "AU Home Loan offers Home Purchase Loan and Home Top-Up Loan with flexible repayment options.",
+            "source_document": "Assets_KB.docx",
+            "section": "Products",
+        }
+    )
+    clarify_answer = (
+        "AU Bank offers options like Home Purchase Loan and Home Top-Up Loan. "
+        "Which home loan type are you asking about?"
+    )
+    res_clarify = asyncio.run(
+        KBResponseGenerator(
+            provider_client=_StubProvider(
+                KBGroundedAnswer(
+                    answer=clarify_answer,
+                    grounded=True,
+                    insufficient_evidence=False,
+                    contradictory=False,
+                    used_source_ids=["hl_1"],
+                ).model_dump_json()
+            )
+        ).generate_answer(
+            question="Tell me about AU Home Loan options.",
+            control_response=clarify_ctrl,
+            language="en",
+        )
+    )
+    assert res_clarify.used_fallback is False
+    assert clarify_answer.count("?") == 1
+
+    # 2. Passage contains unrelated facts alongside asked fact; only asked fact is returned
+    mixed_ctrl = _kb_success_response(
+        {
+            "source_id": "hl_fee",
+            "text": (
+                "AU Home Loan processing fee is up to 1% of loan amount. "
+                "Personal loan tenure ranges from 12 to 60 months. "
+                "Locker rent varies by branch category."
+            ),
+            "source_document": "Assets_KB.docx",
+            "section": "Fees",
+        }
+    )
+    focused_answer = "The AU Home Loan processing fee is up to 1% of the loan amount."
+    res_focused = asyncio.run(
+        KBResponseGenerator(
+            provider_client=_StubProvider(
+                KBGroundedAnswer(
+                    answer=focused_answer,
+                    grounded=True,
+                    insufficient_evidence=False,
+                    contradictory=False,
+                    used_source_ids=["hl_fee"],
+                ).model_dump_json()
+            )
+        ).generate_answer(
+            question="What is the AU Home Loan processing fee?",
+            control_response=mixed_ctrl,
+            language="en",
+        )
+    )
+    assert res_focused.used_fallback is False
+    assert "1%" in res_focused.text
+    assert "Locker rent" not in res_focused.text
+    assert "Personal loan" not in res_focused.text
+
+    # 3. Missing or insufficient retrieval evidence returns brief safe unavailability
+    res_empty = asyncio.run(
+        KBResponseGenerator(
+            provider_client=_StubProvider(
+                KBGroundedAnswer(
+                    answer="Should not be called",
+                    grounded=True,
+                    insufficient_evidence=False,
+                    used_source_ids=[],
+                ).model_dump_json()
+            )
+        ).generate_answer(
+            question="What is the crypto trading fee?",
+            control_response=_kb_success_response(),
+            language="en",
+        )
+    )
+    assert res_empty.used_fallback is True
+    assert res_empty.insufficient_evidence is True
+    assert "support agent" in res_empty.text.lower()
+
+    res_insufficient = asyncio.run(
+        KBResponseGenerator(
+            provider_client=_StubProvider(
+                KBGroundedAnswer(
+                    answer="",
+                    grounded=False,
+                    insufficient_evidence=True,
+                    contradictory=False,
+                    used_source_ids=[],
+                ).model_dump_json()
+            )
+        ).generate_answer(
+            question="Does AU Bank offer international wire cashback?",
+            control_response=mixed_ctrl,
+            language="en",
+        )
+    )
+    assert res_insufficient.used_fallback is True
+    assert res_insufficient.insufficient_evidence is True
+    assert "support agent" in res_insufficient.text.lower()

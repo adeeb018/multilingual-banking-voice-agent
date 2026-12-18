@@ -52,6 +52,12 @@ def test_prompt_v2_rules_cover_all_identified_baseline_weaknesses() -> None:
     assert 'loan_type="personal_loan"' in SYSTEM_INSTRUCTIONS
     assert 'loan_type="gold_loan"' in SYSTEM_INSTRUCTIONS
 
+    # F. Non-rate savings/FD/loan questions keep rate_product=null
+    assert "Keep `rate_product=null`" in SYSTEM_INSTRUCTIONS or "keep `rate_product=null`" in SYSTEM_INSTRUCTIONS
+    assert "What are the benefits of AU Swadesh Savings Account?" in SYSTEM_INSTRUCTIONS
+    assert "What are the benefits of a savings account?" in SYSTEM_INSTRUCTIONS
+    assert "What are the benefits of AU Home Loan?" in SYSTEM_INSTRUCTIONS
+
 
 @pytest.mark.parametrize(
     ("transcript", "language", "expected_intent", "entities_kwargs", "expected_target"),

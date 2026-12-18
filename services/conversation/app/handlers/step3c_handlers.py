@@ -39,6 +39,32 @@ _RATE_ENTITY_KEYS = ("rate_product", "tenure_months", "tenure_days", "senior_cit
 _VALID_HANDOFF_INTENT = re.compile(r"^[A-Z][A-Z_]{2,40}$")
 _VALID_LOAN_KEY = re.compile(r"^[a-z0-9_]*[a-z][a-z0-9_]*$")
 _REDACTED_ONLY_CHECK = re.compile(r"\[REDACTED\]|\W+")
+_RATE_INTENT_CUE_RE = re.compile(
+    r"(?:\b(?:interest|rate|rates|roi|apr|slab|slabs|yield|yields|byaj|byaaj|vyaj)\b"
+    r"|p\.?\s*a\.?\b|\bpercent(?:age)?\b|%"
+    r"|ब्याज|सूद|रेट|प्रतिशत|स्लैब|(?:^|\s)दर(?=\s|[?.,।!]|$)"
+    r"|പലിശ|നിരക്ക്|നിരക്കുകൾ|റേറ്റ്|ശതമാനം|സ്ലാബ്)",
+    flags=re.IGNORECASE,
+)
+_NON_RATE_INTENT_CUE_RE = re.compile(
+    r"(?:\b(?:benefit|benefits|feature|features|eligib(?:le|ility)|minimum\s+balance|min\s+balance"
+    r"|amb|aqb|cashback|debit\s+card|credit\s+card|document|documents|kyc|open(?:ing)?|apply"
+    r"|procedure|process|comparison|compare|limit|limits|withdrawal|fee|fees|charge|charges"
+    r"|penalty|penalties|locker|lounge|nominee|insurance|fayda|fayde|faayda|faayde"
+    r"|labh|laabh|suvidha|suvidhaen|shart|shartein|patrata|yogyata)\b"
+    r"|फायद|लाभ|सुविधा|विशेषता|पात्रता|योग्यता|न्यूनतम\s*बैलेंस|कैशबैक|दस्तावेज|कागजात|खोलने|आवेदन|तुलना|सीमा|लिमिट|शुल्क|चार्ज"
+    r"|ആനുകൂല്യ|ഗുണങ്ങൾ|ഗുണങ്ങള|സവിശേഷത|യോഗ്യത|മിനിമം\s*ബാലൻസ്|ക്യാഷ്ബാക്ക്|രേഖകൾ|തുറക്കാൻ|അപേക്ഷ|താരതമ്യം|പരിധി|ഫീസ്|ചാർജ്)",
+    flags=re.IGNORECASE,
+)
+
+
+def _should_route_to_rate_lookup(query_text: str, *, continuing: bool) -> bool:
+    """Confirm rate intent before routing a KB_QUERY to GET_RATE."""
+    has_rate_cue = bool(_RATE_INTENT_CUE_RE.search(query_text))
+    has_non_rate_cue = bool(_NON_RATE_INTENT_CUE_RE.search(query_text))
+    if continuing:
+        return not (has_non_rate_cue and not has_rate_cue)
+    return has_rate_cue and not has_non_rate_cue
 
 
 def _sanitize_kb_query(transcript: str) -> str | None:
@@ -405,7 +431,12 @@ async def _handle_kb_or_rate_turn(
         state.entities = merged
 
     rate_product = state.entities.get("rate_product")
-    if isinstance(rate_product, str) and rate_product.strip():
+    effective_query = query_override if query_override is not None else event.transcript
+    if (
+        isinstance(rate_product, str)
+        and rate_product.strip()
+        and _should_route_to_rate_lookup(effective_query, continuing=continuing)
+    ):
         return await _execute_rate_lookup(
             event,
             result,
@@ -413,6 +444,8 @@ async def _handle_kb_or_rate_turn(
             client,
             product=rate_product.strip(),
         )
+    for key in _RATE_ENTITY_KEYS:
+        state.entities.pop(key, None)
     return await _execute_kb_search(
         event,
         result,

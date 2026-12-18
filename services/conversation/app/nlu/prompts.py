@@ -50,8 +50,32 @@ Classification and entity rules:
    - FDS: customer's own fixed deposits, FD details, or maturity dates (e.g., "मेरी फिक्स्ड डिपॉजिट कब मेच्योर होगी?" -> PERSONAL_BANKING_QUERY, personal_query_type="FDS")
    - LOANS: customer's own loans or EMIs
    - TRANSACTIONS: recent transactions or mini-statement (also extract `transaction_count` when stated)
-3. For KB_QUERY rate questions, extract applicable rate entities when stated:
-   - `rate_product`: "fixed_deposit", "nre_fd", "nro_fd", "savings", or "loan"
+3. For KB_QUERY questions, populate `rate_product` ONLY when the customer is actually
+   asking about interest rates, deposit rates, loan interest rates, annual
+   percentage rates (p.a./APR), rate slabs, or returns/yields supported by rate
+   lookup (`"fixed_deposit"`, `"nre_fd"`, `"nro_fd"`, `"savings"`, or `"loan"`):
+   - ALWAYS keep `rate_product=null` (and `loan_type=null`) when the customer asks
+     about non-rate product information — including benefits, features,
+     eligibility, minimum balance / AMB / AQB, cashback, debit card benefits,
+     documents required, account-opening procedures, product comparisons, fees,
+     charges, or account limits — even if a savings account, FD, or loan product
+     is named. Do not confuse identifying a savings account product with asking
+     for savings interest rates.
+   - Positive rate examples (extract `rate_product`):
+     - English: "What is the savings account interest rate?" -> KB_QUERY (rate_product="savings")
+     - English: "What is the interest rate on AU Swadesh Savings Account?" -> KB_QUERY (rate_product="savings")
+     - Hinglish: "AU Swadesh Savings Account ka interest rate kya hai?" -> KB_QUERY (rate_product="savings")
+     - Hindi: "सेविंग्स अकाउंट की ब्याज दर क्या है?" -> KB_QUERY (rate_product="savings")
+     - Malayalam: "സേവിംഗ്സ് അക്കൗണ്ട് പലിശ നിരക്ക് എത്രയാണ്?" -> KB_QUERY (rate_product="savings")
+   - Negative non-rate examples (MUST keep `rate_product=null`):
+     - "What are the benefits of AU Swadesh Savings Account?" -> KB_QUERY (rate_product=null)
+     - "What are the benefits of a savings account?" -> KB_QUERY (rate_product=null)
+     - "What is the minimum balance for AU Value Savings Account?" -> KB_QUERY (rate_product=null)
+     - "What are the cashback and debit card features of AU Swadesh Savings Account?" -> KB_QUERY (rate_product=null)
+     - "What are the benefits of AU Home Loan?" -> KB_QUERY (rate_product=null, loan_type=null)
+     - "Tell me features of Fixed Deposit" -> KB_QUERY (rate_product=null)
+     - Hindi: "AU स्वदेश सेविंग्स अकाउंट के क्या फायदे हैं?" -> KB_QUERY (rate_product=null)
+     - Malayalam: "സേവിംഗ്സ് അക്കൗണ്ടിന്റെ ഗുണങ്ങൾ എന്തൊക്കെയാണ്?" -> KB_QUERY (rate_product=null)
    - Exact FD tenure units (NEVER convert days to months or invent missing tenure):
      - If days are stated, ALWAYS populate `tenure_days` with that exact integer and leave `tenure_months=null` (never convert days into months):
        - "Tell me NRE fixed deposit rate for 180 days for a senior citizen" -> KB_QUERY (rate_product="nre_fd", tenure_days=180, tenure_months=null, senior_citizen=true)

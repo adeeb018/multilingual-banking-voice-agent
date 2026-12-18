@@ -1029,3 +1029,271 @@ def test_workflow_switch_acceptance_to_general_kb_searches_original_sanitized_qu
     assert "branch timings" in sent_query
     assert "Yes" not in sent_query
     assert "9876543210" not in sent_query
+
+
+@pytest.mark.parametrize(
+    ("transcript", "language", "spurious_entities"),
+    [
+        (
+            "What are the benefits of AU Swadesh Savings Account?",
+            "en",
+            NLUEntities(rate_product=RateProduct.SAVINGS),
+        ),
+        (
+            "What are the benefits of a savings account?",
+            "en",
+            NLUEntities(rate_product=RateProduct.SAVINGS),
+        ),
+        (
+            "What are the benefits of AU Home Loan?",
+            "en",
+            NLUEntities(rate_product=RateProduct.LOAN, loan_type="housing_lap"),
+        ),
+        (
+            "Tell me features of Fixed Deposit",
+            "en",
+            NLUEntities(rate_product=RateProduct.FIXED_DEPOSIT),
+        ),
+        (
+            "AU स्वदेश सेविंग्स अकाउंट के क्या फायदे हैं?",
+            "hi",
+            NLUEntities(rate_product=RateProduct.SAVINGS),
+        ),
+        (
+            "സേവിംഗ്സ് അക്കൗണ്ടിന്റെ ഗുണങ്ങൾ എന്തൊക്കെയാണ്?",
+            "ml",
+            NLUEntities(rate_product=RateProduct.SAVINGS),
+        ),
+    ],
+)
+def test_non_rate_kb_questions_never_route_to_get_rate_even_with_spurious_rate_product(
+    monkeypatch: pytest.MonkeyPatch,
+    transcript: str,
+    language: str,
+    spurious_entities: NLUEntities,
+) -> None:
+    async def fake_analyze(*args: Any, **kwargs: Any) -> NLUResult:
+        return _make_result(
+            Intent.KB_QUERY,
+            entities=spurious_entities,
+            language=language,
+        )
+
+    monkeypatch.setattr(nlu_service, "analyze", fake_analyze)
+
+    class _MockNonRateProvider:
+        async def generate_structured(self, **kwargs: Any) -> str:
+            return KBGroundedAnswer(
+                answer="AU Swadesh Savings Account offers 5% cashback.",
+                grounded=True,
+                insufficient_evidence=False,
+                used_source_ids=["docx_swadesh"],
+            ).model_dump_json()
+
+    monkeypatch.setattr(kb_responder, "_provider_client", _MockNonRateProvider())
+
+    client, reqs = _mock_control(
+        lambda req, body: httpx.Response(
+            200,
+            json=ControlResponse(
+                status=ControlStatus.SUCCESS,
+                data={
+                    "passages": [
+                        {
+                            "source_id": "docx_swadesh",
+                            "text": "AU Swadesh Savings Account offers 5% cashback.",
+                            "source_document": "CASA+TD KB.docx",
+                            "section": "Key Benefits",
+                        }
+                    ]
+                },
+            ).model_dump(mode="json"),
+        )
+    )
+    state = ConversationState(call_session_id="CS-NON-RATE-GUARD")
+    resp = asyncio.run(
+        process_turn(
+            _make_event(transcript, call_session_id="CS-NON-RATE-GUARD", language=language),
+            state,
+            control_client=client,
+        )
+    )
+
+    assert resp.response_type == "kb_query"
+    assert len(reqs) == 1
+    assert reqs[0]["body"]["operation"] == Operation.SEARCH_KNOWLEDGE.value
+    assert "rate_product" not in state.entities
+    assert "loan_type" not in state.entities
+
+
+@pytest.mark.parametrize(
+    ("transcript", "language", "entities", "expected_product"),
+    [
+        (
+            "What is the savings account interest rate?",
+            "en",
+            NLUEntities(rate_product=RateProduct.SAVINGS),
+            "savings",
+        ),
+        (
+            "What is the 1 year FD interest rate?",
+            "en",
+            NLUEntities(rate_product=RateProduct.FIXED_DEPOSIT, tenure_months=12),
+            "fixed_deposit",
+        ),
+        (
+            "सेविंग्स अकाउंट की ब्याज दर क्या है?",
+            "hi",
+            NLUEntities(rate_product=RateProduct.SAVINGS),
+            "savings",
+        ),
+        (
+            "സേവിംഗ്സ് അക്കൗണ്ട് പലിശ നിരക്ക് എത്രയാണ്?",
+            "ml",
+            NLUEntities(rate_product=RateProduct.SAVINGS),
+            "savings",
+        ),
+    ],
+)
+def test_genuine_multilingual_rate_questions_still_route_to_get_rate(
+    monkeypatch: pytest.MonkeyPatch,
+    transcript: str,
+    language: str,
+    entities: NLUEntities,
+    expected_product: str,
+) -> None:
+    async def fake_analyze(*args: Any, **kwargs: Any) -> NLUResult:
+        return _make_result(Intent.KB_QUERY, entities=entities, language=language)
+
+    monkeypatch.setattr(nlu_service, "analyze", fake_analyze)
+
+    def rate_handler(req: httpx.Request, body: dict[str, Any]) -> httpx.Response:
+        if body["arguments"]["product"] == "savings":
+            data = {
+                "product": "savings",
+                "slabs": [{"from_inr": 0, "to_inr_exclusive": 100000, "rate_pct": 2.5}],
+                "effective_date": "2026-04-23",
+            }
+        else:
+            data = {
+                "product": "fixed_deposit",
+                "tenure": "12 Months",
+                "rate_pct": 7.25,
+                "applies_to": "deposits below 3 crore",
+                "effective_date": "2026-04-23",
+            }
+        return httpx.Response(
+            200,
+            json=ControlResponse(status=ControlStatus.SUCCESS, data=data).model_dump(mode="json"),
+        )
+
+    client, reqs = _mock_control(rate_handler)
+    state = ConversationState(call_session_id="CS-RATE-OK")
+    resp = asyncio.run(
+        process_turn(
+            _make_event(transcript, call_session_id="CS-RATE-OK", language=language),
+            state,
+            control_client=client,
+        )
+    )
+
+    assert resp.response_type == "kb_query"
+    assert len(reqs) == 1
+    assert reqs[0]["body"]["operation"] == Operation.GET_RATE.value
+    assert reqs[0]["body"]["arguments"]["product"] == expected_product
+
+
+def test_collecting_rate_parameters_followup_preserved_and_non_rate_interrupt_handled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    results = iter(
+        [
+            _make_result(
+                Intent.KB_QUERY,
+                entities=NLUEntities(rate_product=RateProduct.FIXED_DEPOSIT),
+            ),
+            _make_result(
+                Intent.KB_QUERY,
+                entities=NLUEntities(tenure_months=12),
+            ),
+            _make_result(
+                Intent.KB_QUERY,
+                entities=NLUEntities(rate_product=RateProduct.SAVINGS),
+            ),
+        ]
+    )
+
+    async def fake_analyze(*args: Any, **kwargs: Any) -> NLUResult:
+        return next(results)
+
+    monkeypatch.setattr(nlu_service, "analyze", fake_analyze)
+
+    class _MockKBProvider:
+        async def generate_structured(self, **kwargs: Any) -> str:
+            return KBGroundedAnswer(
+                answer="AU Swadesh Savings Account gives 5% cashback.",
+                grounded=True,
+                insufficient_evidence=False,
+                used_source_ids=["docx_swadesh"],
+            ).model_dump_json()
+
+    monkeypatch.setattr(kb_responder, "_provider_client", _MockKBProvider())
+
+    def handler(req: httpx.Request, body: dict[str, Any]) -> httpx.Response:
+        if body["operation"] == Operation.GET_RATE.value:
+            return httpx.Response(
+                200,
+                json=ControlResponse(
+                    status=ControlStatus.SUCCESS,
+                    data={
+                        "product": "fixed_deposit",
+                        "tenure": "12 Months",
+                        "rate_pct": 7.25,
+                        "applies_to": "deposits below 3 crore",
+                        "effective_date": "2026-04-23",
+                    },
+                ).model_dump(mode="json"),
+            )
+        return httpx.Response(
+            200,
+            json=ControlResponse(
+                status=ControlStatus.SUCCESS,
+                data={
+                    "passages": [
+                        {
+                            "source_id": "docx_swadesh",
+                            "text": "AU Swadesh Savings Account gives 5% cashback.",
+                            "source_document": "CASA+TD KB.docx",
+                            "section": "Key Benefits",
+                        }
+                    ]
+                },
+            ).model_dump(mode="json"),
+        )
+
+    client, reqs = _mock_control(handler)
+    state = ConversationState(call_session_id="CS-COLLECT-PRESERVE")
+
+    ask = asyncio.run(
+        process_turn(_make_event("What is FD interest rate?", call_session_id="CS-COLLECT-PRESERVE"), state, control_client=client)
+    )
+    assert ask.response_type == "missing_information"
+    assert state.current_step == "collecting_rate_parameters"
+
+    # Follow-up "12 months" (no 'rate' word) must continue active GET_RATE flow
+    fd_ok = asyncio.run(
+        process_turn(_make_event("12 months", call_session_id="CS-COLLECT-PRESERVE", turn_id="t2"), state, control_client=client)
+    )
+    assert "7.25%" in fd_ok.spoken_response
+    assert reqs[0]["body"]["operation"] == Operation.GET_RATE.value
+
+    # Subsequent non-rate benefits question with spurious rate_product routes to SEARCH_KNOWLEDGE
+    kb_ok = asyncio.run(
+        process_turn(
+            _make_event("What are the benefits of AU Swadesh Savings Account?", call_session_id="CS-COLLECT-PRESERVE", turn_id="t3"),
+            state,
+            control_client=client,
+        )
+    )
+    assert "5% cashback" in kb_ok.spoken_response
+    assert reqs[1]["body"]["operation"] == Operation.SEARCH_KNOWLEDGE.value

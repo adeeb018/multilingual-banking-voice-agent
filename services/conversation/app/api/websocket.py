@@ -28,13 +28,54 @@ from app.handlers.conversation import (
     retry_pending_control_request,
 )
 from app.handlers.intent_handlers import apply_session_status
+from app.nlu import nlu_service
 from app.nlu.errors import NLUConfigurationError, NLUServiceError
 from app.sanitization import redact_mobile_numbers
+from app.settings import settings
 from app.state import state_manager
 from app.state.conversation_state import ConversationState
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+
+def _extract_safe_http_status(error: BaseException | None) -> int | None:
+    """Extract an HTTP status code from an NLU error or its cause without logging payloads."""
+    current: BaseException | None = error
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        for candidate in (
+            getattr(current, "http_status", None),
+            getattr(current, "status_code", None),
+            getattr(getattr(current, "response", None), "status_code", None),
+            getattr(current, "code", None),
+        ):
+            if (
+                isinstance(candidate, int)
+                and not isinstance(candidate, bool)
+                and 100 <= candidate <= 599
+            ):
+                return candidate
+        current = current.__cause__
+    return None
+
+
+def _resolve_nlu_error_log_fields(exc: NLUServiceError) -> tuple[str, str, int | None]:
+    """Return safe, non-secret NLU diagnostic metadata for server logging."""
+    error_class = type(exc).__name__
+    raw_provider = getattr(exc, "provider", None)
+    if isinstance(raw_provider, str) and raw_provider.strip():
+        provider_name = raw_provider.strip().lower()
+    else:
+        client_name = type(getattr(nlu_service, "_provider_client", None)).__name__.lower()
+        if "openrouter" in client_name:
+            provider_name = "openrouter"
+        elif "gemini" in client_name:
+            provider_name = "gemini"
+        else:
+            provider_name = settings.nlu_provider
+    return error_class, provider_name, _extract_safe_http_status(exc)
 
 
 async def _send_error(
@@ -354,6 +395,15 @@ async def call_websocket(websocket: WebSocket, call_session_id: str) -> None:
                     else:
                         response = await process_turn(event, working_state)
                 except NLUServiceError as exc:
+                    error_class, provider_name, http_status = _resolve_nlu_error_log_fields(exc)
+                    logger.warning(
+                        "NLU processing failed (error_class=%s, provider=%s, http_status=%s, call_session_id=%s, turn_id=%s).",
+                        error_class,
+                        provider_name,
+                        http_status if http_status is not None else "none",
+                        call_session_id,
+                        event.turn_id,
+                    )
                     await _send_error(
                         websocket,
                         call_session_id=call_session_id,
