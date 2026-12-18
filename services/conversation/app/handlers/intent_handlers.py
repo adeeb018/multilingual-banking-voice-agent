@@ -31,6 +31,7 @@ from app.nlu.schemas import ConfirmationSignal, Intent, NLUResult
 from app.response import ResponseKey, SupportedLanguage, banking_formatter, response_service
 from app.router.intent_router import RouteDecision, RouteTarget
 from app.sanitization import (
+    _ASCII_TRANSLATION,
     contains_credential_keyword,
     contains_explicit_credential,
     extract_card_suffix,
@@ -654,6 +655,7 @@ def collect_card_operation_inputs(
     initial_entities: dict[str, Any] | None = None,
 ) -> AgentResponseEvent | None:
     """Validate and prompt for missing card-block or card-control parameters before calling Section C."""
+    prior_step = state.current_step
     merged = dict(state.entities)
     if initial_entities:
         for key, value in initial_entities.items():
@@ -665,23 +667,33 @@ def collect_card_operation_inputs(
     state.entities = merged
     state.current_intent = origin_intent.value
 
-    if not _has_entity(state, "card_last4") and (
-        contains_credential_keyword(event.transcript)
-        or is_ambiguous_four_digit_input(event.transcript)
-    ):
-        state.current_step = "selecting_card"
-        return _response(
-            event,
-            result,
-            state,
-            ResponseKey.SECURITY_WARNING,
-            ResponseType.MISSING_INFORMATION,
+    if not _has_entity(state, "card_last4") and prior_step != "resuming_after_identification":
+        bare_four_digits = (
+            prior_step == "selecting_card"
+            and origin_intent in {Intent.BLOCK_CARD, Intent.CARD_CONTROL}
+            and is_ambiguous_four_digit_input(event.transcript)
         )
-
-    if not _has_entity(state, "card_last4"):
-        extracted_suffix = extract_card_suffix(event.transcript)
-        if extracted_suffix is not None:
-            state.entities["card_last4"] = extracted_suffix
+        has_credential_issue = contains_credential_keyword(event.transcript) or (
+            contains_explicit_credential(event.transcript)
+            and extract_card_suffix(event.transcript) is None
+        )
+        if has_credential_issue or (
+            is_ambiguous_four_digit_input(event.transcript) and not bare_four_digits
+        ):
+            state.current_step = "selecting_card"
+            return _response(
+                event,
+                result,
+                state,
+                ResponseKey.SECURITY_WARNING,
+                ResponseType.MISSING_INFORMATION,
+            )
+        if bare_four_digits:
+            state.entities["card_last4"] = event.transcript.strip().translate(_ASCII_TRANSLATION)
+        else:
+            extracted_suffix = extract_card_suffix(event.transcript)
+            if extracted_suffix is not None:
+                state.entities["card_last4"] = extracted_suffix
 
     card_type = state.entities.get("card_type")
     if card_type == "PREPAID":

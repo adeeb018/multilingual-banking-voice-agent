@@ -53,7 +53,7 @@ from app.handlers.intent_handlers import (
 )
 from app.handlers.step3c_handlers import handle_step3c_turn
 from app.nlu import nlu_service
-from app.nlu.schemas import ConfirmationSignal, Intent, NLUResult
+from app.nlu.schemas import ConfirmationSignal, Intent, NLUEntities, NLUResult, Sentiment
 from app.response import ResponseKey, banking_formatter, response_service
 from app.router.intent_router import RouteDecision, RouteTarget, route_intent
 from app.sanitization import (
@@ -596,6 +596,34 @@ async def _handle_mobile_identification_step(
             )
 
         origin_intent = state.pending_auth_intent
+        if (
+            origin_intent in {Intent.BLOCK_CARD.value, Intent.CARD_CONTROL.value}
+            and state.pending_control_request is None
+        ):
+            resumed_intent = Intent(origin_intent)
+            state.current_intent = origin_intent
+            state.current_step = "resuming_after_identification"
+            resumed_language = _preferred_language(
+                state.current_language,
+                event.detected_language,
+                "en",
+            )
+            resumed_result = NLUResult(
+                intent=resumed_intent,
+                entities=NLUEntities(),
+                language=resumed_language,
+                sentiment=Sentiment.NEUTRAL,
+                confidence=1.0,
+                confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
+            )
+            return await _handle_card_operation_turn(
+                event,
+                resumed_result,
+                state,
+                client,
+                origin_intent=resumed_intent,
+            )
+
         _complete_workflow(state)
         if (
             verified_status.verification_locked

@@ -670,3 +670,340 @@ def test_12_money_transfer_remains_unsupported_with_zero_control_execution(
         assert reply.response_type is ResponseType.OTHER_BANKING_ACTION
 
     assert not any(rec.operation_requested is not None for rec in audit_sink.records)
+
+
+def test_13_l0_mobile_identification_resumes_block_card_with_missing_details(
+    real_bc_stack: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    call_id = "CALL-STAGE5-L0-MISSING"
+    section_a = real_bc_stack["section_a"]
+    assert section_a.post(
+        "/sessions",
+        json={"call_session_id": call_id, "channel": "phone"},
+    ).status_code == 200
+
+    _stub_nlu(
+        monkeypatch,
+        [
+            _make_nlu(
+                Intent.BLOCK_CARD,
+                entities=NLUEntities(card_type=CardType.DEBIT),
+            ),
+        ],
+    )
+
+    with real_bc_stack["ws_client"].websocket_connect(f"/ws/call/{call_id}") as ws:
+        ws.receive_json()
+
+        # Turn 1 (L0): ask to block debit card without last4 -> Section B asks for mobile
+        ws.send_json(_transcript("Block my debit card", call_session_id=call_id, turn_id="t1"))
+        ask_mobile = AgentResponseEvent.model_validate(ws.receive_json())
+        assert ask_mobile.response_type is ResponseType.MISSING_INFORMATION
+        assert "10-digit registered mobile number" in ask_mobile.spoken_response
+
+        # Turn 2: unregistered mobile rejected while keeping pending_auth_intent & entities
+        ws.send_json(_transcript("9999999999", call_session_id=call_id, turn_id="t2"))
+        unreg = AgentResponseEvent.model_validate(ws.receive_json())
+        assert unreg.response_type is ResponseType.MISSING_INFORMATION
+        assert "not registered" in unreg.spoken_response.lower()
+
+        # Turn 3: registered mobile -> L1 achieved -> immediately asks missing card last4
+        ws.send_json(_transcript("7107420369", call_session_id=call_id, turn_id="t3"))
+        ask_last4 = AgentResponseEvent.model_validate(ws.receive_json())
+        assert ask_last4.response_type is ResponseType.MISSING_INFORMATION
+        assert "last four digits" in ask_last4.spoken_response.lower()
+
+        st = state_manager.get_state(call_id)
+        assert st is not None
+        assert st.identified is True
+        assert st.auth_status == "L1"
+        assert st.current_intent == Intent.BLOCK_CARD.value
+        assert st.pending_auth_intent == Intent.BLOCK_CARD.value
+        assert st.current_step == "selecting_card"
+        assert st.entities == {"card_type": "DEBIT"}
+
+
+def test_14_l0_mobile_identification_resumes_block_card_to_verification_required_and_blocks_yes_bypass(
+    real_bc_stack: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    call_id = "CALL-STAGE5-L0-VERIFY"
+    section_a = real_bc_stack["section_a"]
+    audit_sink = real_bc_stack["audit_sink"]
+    assert section_a.post(
+        "/sessions",
+        json={"call_session_id": call_id, "channel": "phone"},
+    ).status_code == 200
+
+    _stub_nlu(
+        monkeypatch,
+        [
+            _make_nlu(
+                Intent.BLOCK_CARD,
+                entities=NLUEntities(card_type=CardType.DEBIT, card_last4="3257"),
+            ),
+            # Turn 3: customer replies "yes" instead of using keypad T-PIN
+            _make_nlu(
+                Intent.CONFIRMATION,
+                confirmation_signal=ConfirmationSignal.YES,
+            ),
+        ],
+    )
+
+    with real_bc_stack["ws_client"].websocket_connect(f"/ws/call/{call_id}") as ws:
+        ws.receive_json()
+
+        # Turn 1 (L0): sufficient card details -> asks for mobile
+        ws.send_json(_transcript("Block my debit card ending in 3257", call_session_id=call_id, turn_id="t1"))
+        ask_mobile = AgentResponseEvent.model_validate(ws.receive_json())
+        assert ask_mobile.response_type is ResponseType.MISSING_INFORMATION
+        assert "mobile number" in ask_mobile.spoken_response.lower()
+
+        # Turn 2: registered mobile -> Section C GET_CARDS returns REQUIRES(AUTH_LEVEL) -> VERIFICATION_REQUIRED
+        ws.send_json(_transcript("7107420369", call_session_id=call_id, turn_id="t2"))
+        verify_prompt = AgentResponseEvent.model_validate(ws.receive_json())
+        assert verify_prompt.response_type is ResponseType.VERIFICATION_REQUIRED
+        assert "keypad" in verify_prompt.spoken_response.lower()
+        assert "t-pin" in verify_prompt.spoken_response.lower()
+
+        st = state_manager.get_state(call_id)
+        assert st is not None
+        assert st.identified is True
+        assert st.auth_status == "L1"
+        assert st.current_intent == Intent.BLOCK_CARD.value
+        assert st.pending_auth_intent == Intent.BLOCK_CARD.value
+        assert st.current_step == "awaiting_verification"
+        assert st.entities == {"card_type": "DEBIT", "card_last4": "3257"}
+        assert st.pending_control_request is not None
+        assert st.pending_control_request.operation is Operation.REQUEST_CARD_BLOCK
+        assert st.pending_control_request.origin_turn_id == "t2"
+
+        # Turn 3: spoken "yes" cannot bypass Section C keypad authorization
+        ws.send_json(_transcript("yes", call_session_id=call_id, turn_id="t3"))
+        still_verify = AgentResponseEvent.model_validate(ws.receive_json())
+        assert still_verify.response_type is ResponseType.VERIFICATION_REQUIRED
+        assert "keypad" in still_verify.spoken_response.lower()
+
+        st_after_yes = state_manager.get_state(call_id)
+        assert st_after_yes is not None
+        assert st_after_yes.current_step == "awaiting_verification"
+        assert st_after_yes.pending_control_request == st.pending_control_request
+        assert st_after_yes.pending_action is None
+
+    assert not any(
+        rec.operation_requested is Operation.REQUEST_CARD_BLOCK
+        for rec in audit_sink.records
+    )
+
+
+def test_15_l0_mobile_identification_resumes_lost_stolen_block_to_confirmation_required(
+    real_bc_stack: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    call_id = "CALL-STAGE5-L0-STOLEN"
+    section_a = real_bc_stack["section_a"]
+    audit_sink = real_bc_stack["audit_sink"]
+    assert section_a.post(
+        "/sessions",
+        json={"call_session_id": call_id, "channel": "phone"},
+    ).status_code == 200
+
+    _stub_nlu(
+        monkeypatch,
+        [
+            _make_nlu(
+                Intent.BLOCK_CARD,
+                entities=NLUEntities(card_type=CardType.DEBIT, card_reason=CardBlockReason.STOLEN),
+            ),
+        ],
+    )
+
+    with real_bc_stack["ws_client"].websocket_connect(f"/ws/call/{call_id}") as ws:
+        ws.receive_json()
+
+        # Turn 1 (L0): stolen debit card -> asks for mobile
+        ws.send_json(_transcript("My debit card is stolen, block it", call_session_id=call_id, turn_id="t1"))
+        ask_mobile = AgentResponseEvent.model_validate(ws.receive_json())
+        assert ask_mobile.response_type is ResponseType.MISSING_INFORMATION
+        assert "mobile number" in ask_mobile.spoken_response.lower()
+
+        # Turn 2: registered mobile -> L1 allowed for stolen card -> Section C stages REQUIRES(CONFIRMATION)
+        ws.send_json(_transcript("7107420369", call_session_id=call_id, turn_id="t2"))
+        confirm_prompt = AgentResponseEvent.model_validate(ws.receive_json())
+        assert confirm_prompt.response_type is ResponseType.MISSING_INFORMATION
+        assert "stolen" in confirm_prompt.spoken_response.lower()
+        assert "confirm" in confirm_prompt.spoken_response.lower()
+        assert "done." not in confirm_prompt.spoken_response.lower()
+
+        st = state_manager.get_state(call_id)
+        assert st is not None
+        assert st.identified is True
+        assert st.auth_status == "L1"
+        assert st.current_intent == Intent.BLOCK_CARD.value
+        assert st.current_step == "awaiting_confirmation"
+        assert st.pending_action is not None
+        assert st.pending_action.operation is Operation.REQUEST_CARD_BLOCK
+        assert st.pending_action.read_back["reason"] == "stolen"
+        assert st.pending_action.transfer_to == "fraud_and_disputes"
+
+    assert any(
+        rec.operation_requested is Operation.REQUEST_CARD_BLOCK
+        and rec.confirmation_status == "pending"
+        and rec.bank_result is None
+        for rec in audit_sink.records
+    )
+    assert not any(
+        rec.operation_requested is Operation.REQUEST_CARD_BLOCK
+        and rec.bank_result == "success"
+        for rec in audit_sink.records
+    )
+
+
+def test_16_bare_four_digits_accepted_during_selecting_card_without_llm_or_history_leak(
+    real_bc_stack: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    call_id = "CALL-STAGE5-BARE-LAST4"
+    section_a = real_bc_stack["section_a"]
+    assert section_a.post(
+        "/sessions",
+        json={"call_session_id": call_id, "channel": "phone", "caller_id": "7107420369"},
+    ).status_code == 200
+
+    nlu_seen = _stub_nlu(
+        monkeypatch,
+        [
+            _make_nlu(
+                Intent.BLOCK_CARD,
+                entities=NLUEntities(card_type=CardType.DEBIT),
+            ),
+        ],
+    )
+
+    with real_bc_stack["ws_client"].websocket_connect(f"/ws/call/{call_id}") as ws:
+        ws.receive_json()
+
+        # Turn 1: missing last4 -> Section B enters selecting_card and asks for last 4 digits
+        ws.send_json(_transcript("Block my debit card", call_session_id=call_id, turn_id="t1"))
+        ask_last4 = AgentResponseEvent.model_validate(ws.receive_json())
+        assert ask_last4.response_type is ResponseType.MISSING_INFORMATION
+        assert "last four digits" in ask_last4.spoken_response.lower()
+
+        # Turn 2: bare "3257" accepted into state.entities["card_last4"], never sent to LLM,
+        # never stored raw in conversation_history, and advances to Section C -> VERIFICATION_REQUIRED
+        ws.send_json(_transcript("3257", call_session_id=call_id, turn_id="t2"))
+        verify_prompt = AgentResponseEvent.model_validate(ws.receive_json())
+        assert verify_prompt.response_type is ResponseType.VERIFICATION_REQUIRED
+        assert "keypad" in verify_prompt.spoken_response.lower()
+
+        st = state_manager.get_state(call_id)
+        assert st is not None
+        assert st.entities["card_last4"] == "3257"
+        assert st.current_step == "awaiting_verification"
+        assert st.pending_control_request is not None
+        assert st.pending_control_request.entities["card_last4"] == "3257"
+        assert st.conversation_history[-1]["customer_transcript"] == "[REDACTED]"
+        assert "3257" not in st.conversation_history[-1]["customer_transcript"]
+
+        # Turn 3: bare "3257" during awaiting_verification is STILL rejected with SECURITY_WARNING
+        ws.send_json(_transcript("3257", call_session_id=call_id, turn_id="t3"))
+        warn = AgentResponseEvent.model_validate(ws.receive_json())
+        assert warn.response_type is ResponseType.MISSING_INFORMATION
+        assert "never share your pin" in warn.spoken_response.lower()
+
+    assert len(nlu_seen) == 1
+    assert "3257" not in nlu_seen[0].transcript
+
+
+@pytest.mark.parametrize(
+    "bad_input",
+    [
+        "PIN 3257",
+        "OTP 3257",
+        "CVV 3257",
+        "4111222233334444",
+    ],
+)
+def test_17_credential_labeled_and_full_card_inputs_still_rejected_during_selecting_card(
+    real_bc_stack: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    bad_input: str,
+) -> None:
+    call_id = f"CALL-STAGE5-BAD-{uuid4().hex[:6]}"
+    section_a = real_bc_stack["section_a"]
+    assert section_a.post(
+        "/sessions",
+        json={"call_session_id": call_id, "channel": "phone", "caller_id": "7107420369"},
+    ).status_code == 200
+
+    _stub_nlu(
+        monkeypatch,
+        [
+            _make_nlu(Intent.BLOCK_CARD, entities=NLUEntities(card_type=CardType.DEBIT)),
+            _make_nlu(Intent.UNKNOWN),
+        ],
+    )
+
+    with real_bc_stack["ws_client"].websocket_connect(f"/ws/call/{call_id}") as ws:
+        ws.receive_json()
+        ws.send_json(_transcript("Block my debit card", call_session_id=call_id, turn_id="t1"))
+        AgentResponseEvent.model_validate(ws.receive_json())
+
+        ws.send_json(_transcript(bad_input, call_session_id=call_id, turn_id="t2"))
+        warn = AgentResponseEvent.model_validate(ws.receive_json())
+        assert warn.response_type is ResponseType.MISSING_INFORMATION
+        assert "never share your pin" in warn.spoken_response.lower()
+
+        st = state_manager.get_state(call_id)
+        assert st is not None
+        assert "card_last4" not in st.entities
+        assert st.current_step == "selecting_card"
+        assert "3257" not in st.conversation_history[-1]["customer_transcript"]
+        assert "4111222233334444" not in st.conversation_history[-1]["customer_transcript"]
+
+
+def test_18_bare_four_digits_accepted_during_card_control_selecting_card(
+    real_bc_stack: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    call_id = "CALL-STAGE5-CTRL-BARE"
+    section_a = real_bc_stack["section_a"]
+    assert section_a.post(
+        "/sessions",
+        json={"call_session_id": call_id, "channel": "phone", "caller_id": "7107420369"},
+    ).status_code == 200
+    assert section_a.post("/dtmf", json=_dtmf(call_id, "t0", "4821")).json()["verified"] is True
+
+    nlu_seen = _stub_nlu(
+        monkeypatch,
+        [
+            _make_nlu(
+                Intent.CARD_CONTROL,
+                entities=NLUEntities(card_channel=CardChannel.ECOM, channel_enabled=True),
+            ),
+        ],
+    )
+
+    with real_bc_stack["ws_client"].websocket_connect(f"/ws/call/{call_id}") as ws:
+        ws.receive_json()
+        ws.send_json(_transcript("Enable online payments on my card", call_session_id=call_id, turn_id="t1"))
+        ask_last4 = AgentResponseEvent.model_validate(ws.receive_json())
+        assert ask_last4.response_type is ResponseType.MISSING_INFORMATION
+        assert "last four digits" in ask_last4.spoken_response.lower()
+
+        ws.send_json(_transcript("3257", call_session_id=call_id, turn_id="t2"))
+        confirm = AgentResponseEvent.model_validate(ws.receive_json())
+        assert confirm.response_type is ResponseType.MISSING_INFORMATION
+        assert "confirm" in confirm.spoken_response.lower()
+        assert "3257" in confirm.spoken_response
+
+        st = state_manager.get_state(call_id)
+        assert st is not None
+        assert st.current_step == "awaiting_confirmation"
+        assert st.pending_action is not None
+        assert st.pending_action.operation is Operation.REQUEST_CARD_CONTROL
+        assert st.pending_action.read_back["last4"] == "3257"
+        assert st.conversation_history[-1]["customer_transcript"] == "[REDACTED]"
+
+    assert len(nlu_seen) == 1
