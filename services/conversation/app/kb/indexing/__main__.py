@@ -23,7 +23,7 @@ PDF_DOCUMENT = "rates-at-a-glance_23rdApr'2026.pdf"
 PDF_SOURCE_FILES = ("charges.json", "deposit_savings_accounts.json", "loan_rates.json", "term_deposit_rates.json")
 
 
-def collect(data_dir: Path, max_tokens: int = 500) -> list[IndexedChunk]:
+def collect(data_dir: Path, max_tokens: int = 420) -> list[IndexedChunk]:
     pipeline = KBIngestionPipeline(max_tokens=max_tokens)
     documents = sorted((data_dir / "source").glob("*.docx"))
     reviewed = data_dir / "kb_review_inputs" / "chunks.jsonl"

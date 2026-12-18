@@ -17,7 +17,7 @@ DocumentType = Literal["docx", "pdf_chunks"]
 class KBIngestionPipeline:
     """Unified ingestion pipeline for DOCX documents and reviewed PDF chunks."""
 
-    def __init__(self, max_tokens: int = 500):
+    def __init__(self, max_tokens: int = 420):
         if max_tokens <= 0:
             raise ValueError("max_tokens must be greater than zero")
 
