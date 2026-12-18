@@ -740,3 +740,148 @@ def test_round2_contradiction_precision_and_numeric_edge_cases() -> None:
     assert sanitize_kb_passage_text("Ref 1234 5678.") is None
     assert sanitize_kb_passage_text("Maximum FD limit is ₹10000000.") == "Maximum FD limit is ₹10000000."
     assert sanitize_kb_passage_text("Rates effective 2026-01-01.") == "Rates effective 2026-01-01."
+
+
+def test_product_aware_conflict_detection_distinguishes_products_and_conditions() -> None:
+    # 1. Different credit cards with different annual fees (both KB-row and prose formats)
+    assert (
+        detect_conflicting_passages(
+            [
+                "AU Small Finance Bank - Charges > Fee Based Services - Credit Cards (effective 2026-04-23) "
+                "Corporate credit card: annual fee ₹0.",
+                "AU Small Finance Bank - Charges > Fee Based Services - Credit Cards (effective 2026-04-23) "
+                "AU Traverse Credit Card: annual fee ₹4,999 plus applicable taxes. Foreign currency markup: 0.99%.",
+                "AU Small Finance Bank - Charges > Fee Based Services - Credit Cards (effective 2026-04-23) "
+                "ABC Pro credit card: annual fee ₹999. Foreign currency markup: 1.99%.",
+            ]
+        )
+        is False
+    )
+    assert (
+        detect_conflicting_passages(
+            [
+                "AU Traverse annual fee is ₹4,999.",
+                "ABC Pro annual fee is ₹999.",
+            ]
+        )
+        is False
+    )
+
+    # 2. Different savings accounts with different minimum balances (actual PDF & prose formats)
+    assert (
+        detect_conflicting_passages(
+            [
+                "AU Small Finance Bank - Deposit Accounts - Savings Bank A/c (effective 2026-04-23) "
+                "Domestic savings account type(s): Kids Savings Account, Student Savings Account, Digital Savings Account, Basic Savings Bank Deposit Account. "
+                "Minimum balance: Nil (Urban and Core). Interest rates (p.a., same for normal and senior citizens): balances below ₹1,00,000: 2.50% p.a.",
+                "AU Small Finance Bank - Deposit Accounts - Savings Bank A/c (effective 2026-04-23) "
+                "Domestic savings account type(s): Women Savings Account, Senior Citizen Savings Account, Value Savings Account. "
+                "Minimum balance - Urban: ₹10,000 AMB; Core: ₹5,000 AMB. Interest rates (p.a., same for normal and senior citizens): balances below ₹1,00,000: 2.50% p.a.",
+                "AU Small Finance Bank - Deposit Accounts - Savings Bank A/c (effective 2026-04-23) "
+                "Domestic savings account type(s): Swadesh Savings Account. "
+                "Minimum balance - Urban: ₹5,000 AMB; Core: ₹5,000 AMB. Interest rates (p.a., same for normal and senior citizens): balances below ₹1,00,000: 2.50% p.a.",
+                "AU Small Finance Bank - Deposit Accounts - Savings Bank A/c (effective 2026-04-23) "
+                "Domestic savings account type(s): Platinum Savings Account. "
+                "Minimum balance - Urban: ₹25,000 AMB; Core: ₹25,000 AMB. Interest rates (p.a., same for normal and senior citizens): balances below ₹1,00,000: 2.50% p.a.",
+            ]
+        )
+        is False
+    )
+    assert (
+        detect_conflicting_passages(
+            [
+                "AU Swadesh Savings Account minimum balance is ₹5,000.",
+                "AU Platinum Savings Account minimum balance is ₹25,000.",
+            ]
+        )
+        is False
+    )
+
+    # 3. AU Aarambh vs AU Value with different product conditions (DOCX & prose)
+    assert (
+        detect_conflicting_passages(
+            [
+                "AU Aarambh Savings Account > Overview "
+                "The AU Aarambh Savings Account offers a zero minimum balance requirement.",
+                "AU Value Savings Account > Overview "
+                "The AU Value Savings Account has a ₹10,000 minimum balance requirement in urban branches.",
+            ]
+        )
+        is False
+    )
+    assert (
+        detect_conflicting_passages(
+            [
+                "AU Aarambh Savings Account minimum balance is ₹0.",
+                "AU Value Savings Account minimum balance is ₹10,000.",
+            ]
+        )
+        is False
+    )
+
+    # 4. Same credit card with incompatible annual fees under identical conditions -> conflict
+    assert (
+        detect_conflicting_passages(
+            [
+                "AU Traverse Credit Card: annual fee ₹4,999.",
+                "AU Traverse Credit Card: annual fee ₹2,999.",
+            ]
+        )
+        is True
+    )
+    assert (
+        detect_conflicting_passages(
+            [
+                "ABC Pro annual fee is ₹999.",
+                "ABC Pro annual fee is ₹1,499.",
+            ]
+        )
+        is True
+    )
+
+    # 5. Same savings account with incompatible minimum balances under identical conditions -> conflict
+    assert (
+        detect_conflicting_passages(
+            [
+                "AU Swadesh Savings Account minimum balance is ₹5,000.",
+                "AU Swadesh Savings Account minimum balance is ₹10,000.",
+            ]
+        )
+        is True
+    )
+    # Conservative fallback when one or both passages lack a confident product identity
+    assert (
+        detect_conflicting_passages(
+            [
+                "AU Swadesh Savings Account minimum balance is ₹5,000.",
+                "Savings account minimum balance is ₹10,000.",
+            ]
+        )
+        is True
+    )
+
+    # 6. Same product with different customer categories, deposit slabs, callable/non-callable, or tenures -> no conflict
+    same_product_distinct_conditions = [
+        [
+            "AU Term Deposit 1 year rate for regular customers is 6.50% p.a.",
+            "AU Term Deposit 1 year rate for senior citizens is 7.00% p.a.",
+        ],
+        [
+            "Domestic FD 1 year callable rate is 6.50% p.a.",
+            "Domestic FD 1 year non-callable rate is 6.75% p.a.",
+        ],
+        [
+            "AU Swadesh Savings Account interest rate for balances below ₹1,00,000 is 2.50% p.a.",
+            "AU Swadesh Savings Account interest rate for balances from ₹5,00,000 to below ₹10,00,000 is 3.50% p.a.",
+        ],
+        [
+            "AU Swadesh Savings Account minimum balance in Urban branches is ₹5,000.",
+            "AU Swadesh Savings Account minimum balance in Core branches is ₹2,500.",
+        ],
+        [
+            "AU Swadesh Savings Account 1 year term deposit rate is 6.50% p.a.",
+            "AU Swadesh Savings Account 2 year term deposit rate is 7.10% p.a.",
+        ],
+    ]
+    for pair in same_product_distinct_conditions:
+        assert detect_conflicting_passages(pair) is False

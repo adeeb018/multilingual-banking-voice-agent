@@ -160,8 +160,11 @@ _KB_QUALIFIERS = frozenset(
         "rural",
         "metro",
         "semi",
+        "core",
         "senior",
         "regular",
+        "normal",
+        "resident",
         "branch",
         "digital",
         "callable",
@@ -302,6 +305,333 @@ def sanitize_kb_passage_text(text: Any) -> str | None:
     return " ".join(kept_sentences)
 
 
+_KB_INR_SLAB_PREFIX_RE = re.compile(
+    r"\b(?:below|above|under|over|from|to|upto|up\s+to|between|less\s+than|more\s+than|slab|tier)\s+"
+    r"(?:₹|rs\.?|inr)\s*(\d[\d,]*(?:\.\d+)?)"
+)
+_KB_INR_SLAB_SUFFIX_RE = re.compile(
+    r"(?:₹|rs\.?|inr)\s*(\d[\d,]*(?:\.\d+)?)\s+(?:and\s+above|and\s+below|or\s+more|or\s+less)"
+)
+_KB_PDF_HEADER_RE = re.compile(
+    r"^au\s+small\s+finance\s+bank\s*-\s*[^()\n]+?\(effective\s+\d{4}-\d{2}-\d{2}\)\s*",
+    re.IGNORECASE,
+)
+_KB_SAVINGS_TYPE_LIST_RE = re.compile(
+    r"(?:domestic|non\s*resident[^:\n]*)\s+savings\s+account\s+type\(s\):\s*([^.\n]+)",
+    re.IGNORECASE,
+)
+_KB_DOCX_HEADING_PRODUCT_RE = re.compile(
+    r"^([A-Za-z0-9][A-Za-z0-9 +\-/().&]{2,60}?)\s*>\s*"
+)
+_KB_COLON_PRODUCT_RE = re.compile(
+    r"^([A-Za-z0-9][A-Za-z0-9 +\-/().&]{1,65}?)\s*:\s*\S"
+)
+_KB_NAMED_SAVINGS_RE = re.compile(
+    r"\b(?:AU\s+)?([A-Za-z0-9+&-]{2,24}(?:\s+[A-Za-z0-9+&-]{1,24}){0,3})\s+savings\s+account(?:s)?\b",
+    re.IGNORECASE,
+)
+_KB_NAMED_CARD_RE = re.compile(
+    r"\b(?:AU\s+)?([A-Za-z0-9+&-]{2,24}(?:\s+[A-Za-z0-9+&-]{1,24}){0,2})\s+(?:credit|debit|prepaid)\s+card\b"
+    r"|\b((?:AU\s+)?[A-Z][A-Za-z0-9+&-]{1,24}(?:\s+[A-Z][A-Za-z0-9+&-]{1,24}){0,2})\s+card\b",
+    re.IGNORECASE,
+)
+_KB_NAMED_CARD_FEE_RE = re.compile(
+    r"\b((?:AU\s+)?[A-Z][A-Za-z0-9+&-]{1,24}(?:\s+[A-Z][A-Za-z0-9+&-]{1,24}){0,2})\s+"
+    r"(?:annual|joining|renewal|monthly)\s+(?:fee|fees|charge|charges)\b"
+)
+_KB_AU_VARIANT_RE = re.compile(
+    r"\bAU\s+([A-Z][A-Za-z0-9+&-]{2,24}(?:\s+[A-Z][A-Za-z0-9+&-]{1,24})?)\b"
+)
+
+_GENERIC_PRODUCT_TOKENS = frozenset(
+    {
+        "au",
+        "small",
+        "finance",
+        "bank",
+        "savings",
+        "current",
+        "salary",
+        "deposit",
+        "deposits",
+        "term",
+        "fixed",
+        "recurring",
+        "account",
+        "accounts",
+        "ac",
+        "a",
+        "c",
+        "credit",
+        "debit",
+        "prepaid",
+        "card",
+        "cards",
+        "loan",
+        "loans",
+        "program",
+        "plan",
+        "scheme",
+        "product",
+        "products",
+        "type",
+        "types",
+        "variant",
+        "variants",
+        "domestic",
+        "regular",
+        "normal",
+        "standard",
+        "general",
+        "urban",
+        "rural",
+        "metro",
+        "core",
+        "semi",
+        "minimum",
+        "min",
+        "maximum",
+        "max",
+        "average",
+        "amb",
+        "aqb",
+        "mab",
+        "balance",
+        "balances",
+        "interest",
+        "rate",
+        "rates",
+        "annual",
+        "monthly",
+        "quarterly",
+        "daily",
+        "weekly",
+        "joining",
+        "renewal",
+        "fee",
+        "fees",
+        "charge",
+        "charges",
+        "penalty",
+        "penalties",
+        "limit",
+        "limits",
+        "withdrawal",
+        "cashback",
+        "markup",
+        "foreign",
+        "currency",
+        "effective",
+        "date",
+        "note",
+        "overview",
+        "key",
+        "benefits",
+        "features",
+        "eligibility",
+        "faqs",
+        "important",
+        "services",
+        "additional",
+        "comparison",
+        "quick",
+        "how",
+        "apply",
+        "open",
+        "customer",
+        "profile",
+        "ideal",
+        "suited",
+        "best",
+        "parameter",
+        "particular",
+        "feature",
+        "purpose",
+        "details",
+        "coverage",
+        "option",
+        "processing",
+        "fd",
+        "rd",
+        "ppf",
+        "nre",
+        "nro",
+        "fcnr",
+        "for",
+        "and",
+        "or",
+        "of",
+        "the",
+        "in",
+        "on",
+        "with",
+        "to",
+        "from",
+        "by",
+        "as",
+        "is",
+        "are",
+        "has",
+        "have",
+        "per",
+        "annum",
+        "p",
+        "your",
+        "this",
+        "that",
+        "each",
+        "any",
+        "all",
+        "new",
+        "old",
+        "free",
+        "same",
+        "every",
+        "one",
+        "two",
+        "blocked",
+        "lost",
+        "stolen",
+    }
+)
+_GENERIC_CARD_MODIFIERS = frozenset(
+    {
+        "credit",
+        "debit",
+        "prepaid",
+        "card",
+        "cards",
+        "rupay",
+        "visa",
+        "mastercard",
+    }
+)
+
+
+def _infer_product_domain(text: str, default: str = "product") -> str:
+    lower = text.lower()
+    if "credit card" in lower or re.search(r"\b(?:annual|joining|renewal)\s+(?:fee|fees|charge|charges)\b", lower):
+        if "debit card" in lower:
+            return "debit_card"
+        return "card"
+    if "debit card" in lower:
+        return "debit_card"
+    if "card" in lower:
+        return "card"
+    if "savings" in lower or "minimum balance" in lower or "amb" in lower or "aqb" in lower:
+        return "savings"
+    if "loan" in lower:
+        return "loan"
+    if "deposit" in lower or "fd" in lower or "rd" in lower:
+        return "deposit"
+    return default
+
+
+def _normalize_product_identity(candidate: str, *, domain: str = "product") -> str | None:
+    cleaned = candidate.replace("+", " plus ")
+    cleaned = re.sub(r"[^a-zA-Z0-9\s]", " ", cleaned).lower()
+    cleaned = _KB_WHITESPACE_RE.sub(" ", cleaned).strip()
+    if not cleaned:
+        return None
+    cleaned = re.sub(r"^(?:au\s+small\s+finance\s+bank|au\s+bank|au)\s+", "", cleaned)
+    cleaned = re.sub(r"^(?:the|a|an|our|your|this|that)\s+", "", cleaned).strip()
+    tokens = cleaned.split()
+    if not tokens:
+        return None
+    meaningful = [t for t in tokens if t not in _GENERIC_PRODUCT_TOKENS]
+    if not meaningful:
+        return None
+    if domain in {"card", "debit_card"}:
+        trimmed = [t for t in tokens if t not in _GENERIC_CARD_MODIFIERS and t != "au"]
+        slug = " ".join(trimmed) if trimmed else " ".join(tokens)
+    elif domain == "savings":
+        trimmed = [t for t in tokens if t not in {"savings", "account", "accounts", "au"}]
+        slug = " ".join(trimmed) if trimmed else " ".join(tokens)
+    else:
+        slug = " ".join(tokens)
+    if not slug:
+        return None
+    return f"{domain}:{slug}"
+
+
+def _extract_product_identities(raw: str) -> frozenset[str]:
+    """Extract normalized specific product/variant identifiers without relying on _KB_QUALIFIERS."""
+    ascii_text = strip_zero_width_chars(raw).translate(_ASCII_TRANSLATION).strip()
+    if not ascii_text:
+        return frozenset()
+
+    products: set[str] = set()
+    body = _KB_PDF_HEADER_RE.sub("", ascii_text).strip()
+    has_pdf_header = body != ascii_text
+
+    # 1. PDF savings-account type list(s): "Domestic savings account type(s): Women Savings Account, ..."
+    for match in _KB_SAVINGS_TYPE_LIST_RE.finditer(body):
+        for part in match.group(1).split(","):
+            ident = _normalize_product_identity(part, domain="savings")
+            if ident is not None:
+                products.add(ident)
+
+    # 2. DOCX hierarchy header: "<Product> > <Section>..."
+    if not has_pdf_header:
+        heading_match = _KB_DOCX_HEADING_PRODUCT_RE.match(body)
+        if heading_match:
+            head = heading_match.group(1).strip()
+            domain = _infer_product_domain(head)
+            ident = _normalize_product_identity(head, domain=domain)
+            if ident is not None:
+                products.add(ident)
+
+    # 3. Structured "<Product Name>: <metric/fee/rate>" lines (PDF cards, loans, etc.)
+    if not _KB_SAVINGS_TYPE_LIST_RE.search(body):
+        for line in body.splitlines():
+            stripped_line = line.strip()
+            if not stripped_line:
+                continue
+            colon_match = _KB_COLON_PRODUCT_RE.match(stripped_line)
+            if colon_match:
+                prefix = colon_match.group(1).strip()
+                domain = _infer_product_domain(
+                    prefix if any(w in prefix.lower() for w in ("card", "loan", "savings", "deposit")) else stripped_line
+                )
+                ident = _normalize_product_identity(prefix, domain=domain)
+                if ident is not None:
+                    products.add(ident)
+
+    if products:
+        return frozenset(products)
+
+    # 4. Natural-language prose patterns when structured headers/rows are absent
+    for match in _KB_NAMED_SAVINGS_RE.finditer(body):
+        ident = _normalize_product_identity(match.group(1), domain="savings")
+        if ident is not None:
+            products.add(ident)
+
+    for match in _KB_NAMED_CARD_RE.finditer(body):
+        raw_name = match.group(1) or match.group(2)
+        if raw_name:
+            # Skip uncapitalized generic "<word> card" unless explicitly debit/credit/prepaid card
+            if match.group(2) is None or match.group(2)[0].isupper():
+                domain = "debit_card" if "debit" in match.group(0).lower() else "card"
+                ident = _normalize_product_identity(raw_name, domain=domain)
+                if ident is not None:
+                    products.add(ident)
+
+    for match in _KB_NAMED_CARD_FEE_RE.finditer(body):
+        ident = _normalize_product_identity(match.group(1), domain="card")
+        if ident is not None:
+            products.add(ident)
+
+    if not products:
+        inferred_domain = _infer_product_domain(body)
+        if inferred_domain in {"savings", "card", "debit_card", "loan"}:
+            for match in _KB_AU_VARIANT_RE.finditer(body):
+                ident = _normalize_product_identity(match.group(1), domain=inferred_domain)
+                if ident is not None:
+                    products.add(ident)
+
+    return frozenset(products)
+
+
 def _extract_tier_specifiers(ascii_lower: str) -> set[tuple[str, str]]:
     specs: set[tuple[str, str]] = set()
     for num_str, raw_unit in _KB_TIER_UNIT_RE.findall(ascii_lower):
@@ -311,12 +641,19 @@ def _extract_tier_specifiers(ascii_lower: str) -> set[tuple[str, str]]:
             norm_num = num_str
         norm_unit = _KB_TIER_UNIT_NORMALIZATION.get(raw_unit, raw_unit)
         specs.add((norm_num, norm_unit))
+    for pattern in (_KB_INR_SLAB_PREFIX_RE, _KB_INR_SLAB_SUFFIX_RE):
+        for raw_num in pattern.findall(ascii_lower):
+            try:
+                norm_num = str(Decimal(raw_num.replace(",", "")).normalize())
+            except InvalidOperation:
+                norm_num = raw_num.replace(",", "")
+            specs.add((norm_num, "inr_slab"))
     return specs
 
 
 def detect_conflicting_passages(texts: Sequence[str]) -> bool:
-    """Conservatively detect conflicting numeric claims on the same metric and conditions."""
-    profiles: list[tuple[set[Decimal], set[str], set[str], set[tuple[str, str]]]] = []
+    """Conservatively detect conflicting numeric claims on the same product, metric, and conditions."""
+    profiles: list[tuple[frozenset[str], set[Decimal], set[str], set[str], set[tuple[str, str]]]] = []
     for raw in texts:
         ascii_text = strip_zero_width_chars(raw).translate(_ASCII_TRANSLATION)
         nums = extract_numeric_tokens(ascii_text)
@@ -326,15 +663,20 @@ def detect_conflicting_passages(texts: Sequence[str]) -> bool:
         words = {w for w in _KB_WORD_TOKEN_RE.findall(lower) if w not in _KB_STOPWORDS}
         if len(words) < 2:
             continue
+        products = _extract_product_identities(raw)
         qualifiers = words & _KB_QUALIFIERS
         tiers = _extract_tier_specifiers(lower)
-        profiles.append((nums, words, qualifiers, tiers))
+        profiles.append((products, nums, words, qualifiers, tiers))
 
     for i in range(len(profiles)):
-        nums_a, words_a, qual_a, tiers_a = profiles[i]
+        prod_a, nums_a, words_a, qual_a, tiers_a = profiles[i]
         for j in range(i + 1, len(profiles)):
-            nums_b, words_b, qual_b, tiers_b = profiles[j]
+            prod_b, nums_b, words_b, qual_b, tiers_b = profiles[j]
             if nums_a == nums_b:
+                continue
+            # Only treat passages as non-conflicting by product when BOTH have
+            # confident, disjoint named product identities.
+            if prod_a and prod_b and prod_a.isdisjoint(prod_b):
                 continue
             if qual_a != qual_b:
                 continue

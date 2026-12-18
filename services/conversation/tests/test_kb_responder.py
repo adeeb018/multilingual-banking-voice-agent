@@ -121,9 +121,10 @@ def test_grounded_kb_answer_all_four_languages_with_source_preservation(
     assert result.used_fallback is False
     assert result.insufficient_evidence is False
     assert result.language == language
-    assert answer_text in result.text
-    assert expected_source_marker in result.text
-    assert "savings_guide.md - Minimum Balance" in result.text
+    assert result.text == answer_text
+    assert expected_source_marker not in result.text
+    assert "savings_guide.md" not in result.text
+    assert "Minimum Balance" not in result.text
     assert result.source_ids == ["kb-1"]
     assert result.source_references == ["savings_guide.md - Minimum Balance"]
 
@@ -531,7 +532,7 @@ def test_get_rate_remains_strictly_deterministic_and_bypasses_kb_llm(
     assert "7.25%" in rate_resp.spoken_response
     assert "2026-01-01" in rate_resp.spoken_response
 
-    # 2. General KB_QUERY calls KB LLM once and preserves source attribution
+    # 2. General KB_QUERY calls KB LLM once and returns caller-facing speech without source attribution
     kb_resp = asyncio.run(
         process_turn(
             UserTranscriptEvent(
@@ -552,7 +553,8 @@ def test_get_rate_remains_strictly_deterministic_and_bypasses_kb_llm(
     )
     assert kb_llm_calls == 1
     assert "INR 5000" in kb_resp.spoken_response
-    assert "savings.md - MAB" in kb_resp.spoken_response
+    assert "savings.md" not in kb_resp.spoken_response
+    assert "Source:" not in kb_resp.spoken_response
 
 
 def test_fallback_strips_credentials_mobiles_accounts_and_injections_on_timeout() -> None:
@@ -1287,3 +1289,70 @@ def test_voice_style_clarification_unrelated_passages_and_missing_evidence() -> 
     assert res_insufficient.used_fallback is True
     assert res_insufficient.insufficient_evidence is True
     assert "support agent" in res_insufficient.text.lower()
+
+
+def test_caller_facing_prompt_forbids_meta_phrases_and_source_citations() -> None:
+    normalized = " ".join(KB_GENERATION_INSTRUCTIONS.split())
+    assert "helpful bank representative" in normalized
+    assert "According to the document" in normalized
+    assert "Based on the retrieved information" in normalized
+    assert "The knowledge base says" in normalized
+    assert "As mentioned in the source" in normalized
+    assert "According to AU Bank's product document" in normalized
+    assert "NEVER append any source or reference section" in normalized
+    assert "NEVER quote a rate or condition that does not" in normalized
+    assert "Never expose internal retrieval failures" in normalized
+
+
+def test_multi_source_caller_facing_answer_omits_source_suffix_but_keeps_internal_metadata() -> None:
+    ctrl = _kb_success_response(
+        {
+            "source_id": "casa_1",
+            "text": "AU Swadesh Savings Account requires zero minimum balance in rural and semi-urban branches.",
+            "source_document": "CASA+TD KB",
+            "section": "Minimum Balance",
+        },
+        {
+            "source_id": "rates_1",
+            "text": "AU Swadesh Savings Account earns up to 6.75% p.a. on eligible balance slabs.",
+            "source_document": "rates-at-a-glance PDF",
+            "section": "Savings Interest Rates",
+        },
+    )
+    spoken_answer = (
+        "AU Swadesh Savings Account has zero minimum balance in rural and semi-urban "
+        "branches and offers up to 6.75% p.a. interest on eligible slabs."
+    )
+    provider = _StubProvider(
+        KBGroundedAnswer(
+            answer=spoken_answer,
+            grounded=True,
+            insufficient_evidence=False,
+            contradictory=False,
+            used_source_ids=["casa_1", "rates_1"],
+        ).model_dump_json()
+    )
+
+    res = asyncio.run(
+        KBResponseGenerator(provider_client=provider).generate_answer(
+            question="Tell me about AU Swadesh Savings Account balance and interest.",
+            control_response=ctrl,
+            language="en",
+        )
+    )
+
+    assert res.used_fallback is False
+    assert res.insufficient_evidence is False
+    assert res.text == spoken_answer
+    assert "Source:" not in res.text
+    assert "Reference:" not in res.text
+    assert "CASA+TD KB" not in res.text
+    assert "rates-at-a-glance" not in res.text
+    assert "casa_1" not in res.text and "rates_1" not in res.text
+    assert "rural and semi-urban" in res.text
+    assert "6.75%" in res.text
+    assert res.source_ids == ["casa_1", "rates_1"]
+    assert res.source_references == [
+        "CASA+TD KB - Minimum Balance",
+        "rates-at-a-glance PDF - Savings Interest Rates",
+    ]
