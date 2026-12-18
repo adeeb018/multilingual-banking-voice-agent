@@ -27,6 +27,11 @@ class Settings(BaseSettings):
     openrouter_timeout_seconds: float = Field(default=20.0, gt=0)
     control_api_url: str | None = None
     control_timeout_seconds: float = Field(default=10.0, gt=0)
+    escalation_understanding_threshold: int = Field(default=3, ge=1)
+    escalation_nlu_failure_threshold: int = Field(default=2, ge=1)
+    escalation_kb_failure_threshold: int = Field(default=2, ge=1)
+    escalation_backend_failure_threshold: int = Field(default=2, ge=1)
+    escalation_offer_cooldown_turns: int = Field(default=2, ge=0)
 
 
 settings = Settings()

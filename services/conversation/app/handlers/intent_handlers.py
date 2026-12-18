@@ -27,9 +27,17 @@ from contracts import (
 from pydantic import ValidationError
 
 from app.control_client import ControlClient, ControlClientError, SessionStatus
+from app.handlers.escalation import (
+    can_offer_proactive_escalation,
+    clear_pending_escalation,
+    derive_handoff_reason,
+    offer_escalation,
+    reset_failure_counters,
+)
 from app.nlu.schemas import ConfirmationSignal, Intent, NLUResult
 from app.response import ResponseKey, SupportedLanguage, banking_formatter, response_service
 from app.router.intent_router import RouteDecision, RouteTarget
+from app.settings import settings
 from app.sanitization import (
     _ASCII_TRANSLATION,
     contains_credential_keyword,
@@ -564,6 +572,15 @@ def apply_non_auth_control_response(
         _complete_workflow(state)
         if ctrl_resp.error_code == "verification_locked":
             state.verification_locked = True
+            if can_offer_proactive_escalation(state, force=True):
+                offer_escalation(
+                    state,
+                    reason=(
+                        "card_issue"
+                        if origin_intent in {Intent.BLOCK_CARD, Intent.CARD_CONTROL}
+                        else "account_issue"
+                    ),
+                )
             locked = response_service.get_response(ResponseKey.VERIFICATION_LOCKED, language)
             return build_text_response(
                 event,
@@ -603,6 +620,19 @@ def apply_non_auth_control_response(
     if ctrl_resp.status is ControlStatus.FAILED:
         clear_pending_control_state(state)
         _complete_workflow(state)
+        state.backend_failures += 1
+        state.failed_turns += 1
+        if (
+            state.backend_failures >= settings.escalation_backend_failure_threshold
+            and can_offer_proactive_escalation(state)
+        ):
+            offer_escalation(state, reason=derive_handoff_reason(state))
+            return build_localized_event_response(
+                event,
+                state,
+                ResponseKey.ESCALATION_OFFER_BACKEND,
+                ResponseType.WORKFLOW_UNAVAILABLE,
+            )
         localized = banking_formatter.format_control_response(operation, ctrl_resp, language)
         return build_text_response(
             event,
@@ -635,6 +665,7 @@ def apply_non_auth_control_response(
         )
 
     localized = banking_formatter.format_control_response(operation, ctrl_resp, language)
+    reset_failure_counters(state)
     clear_pending_control_state(state)
     _complete_workflow(state)
     return build_text_response(
@@ -817,6 +848,20 @@ async def submit_control_for_operation(
         ctrl_resp = await client.submit_control(request)
     except ControlClientError:
         _complete_workflow(state)
+        state.backend_failures += 1
+        state.failed_turns += 1
+        if (
+            state.backend_failures >= settings.escalation_backend_failure_threshold
+            and can_offer_proactive_escalation(state)
+        ):
+            offer_escalation(state, reason=derive_handoff_reason(state))
+            return build_localized_response(
+                event,
+                state,
+                ResponseKey.ESCALATION_OFFER_BACKEND,
+                ResponseType.WORKFLOW_UNAVAILABLE,
+                nlu_language=result.language,
+            )
         return build_localized_response(
             event,
             state,
@@ -865,6 +910,8 @@ def handle_route(
     if decision.target == RouteTarget.HUMAN_TRANSFER:
         if state.pending_switch is not None:
             _restore_previous_workflow(state)
+        clear_pending_escalation(state)
+        state.handoff_status = "unavailable"
         return _response(
             event,
             result,
@@ -885,12 +932,11 @@ def handle_route(
 
     if decision.target == RouteTarget.LOW_CONFIDENCE:
         state.current_step = "awaiting_intent_routing"
-        return _response(
+        return build_understanding_failure_response(
             event,
-            result,
             state,
-            ResponseKey.CLARIFICATION,
-            ResponseType.CLARIFICATION,
+            nlu_language=result.language,
+            initial_key=ResponseKey.CLARIFICATION,
         )
 
     if decision.target == RouteTarget.SWITCH_WORKFLOW_CONFIRMATION:
@@ -1097,7 +1143,12 @@ def _handle_new_intent(
         if decision.target == RouteTarget.CLARIFICATION
         else ResponseKey.CLARIFICATION
     )
-    response = _response(event, result, state, response_key, ResponseType.CLARIFICATION)
+    response = build_understanding_failure_response(
+        event,
+        state,
+        nlu_language=result.language,
+        initial_key=response_key,
+    )
     _complete_workflow(state)
     return response
 
@@ -1212,6 +1263,45 @@ def _clear_local_workflow(state: ConversationState) -> None:
     state.pending_action = None
     state.pending_switch = None
     state.card_suffix_turn_ids = []
+
+
+def build_understanding_failure_response(
+    event: UserTranscriptEvent,
+    state: ConversationState,
+    *,
+    nlu_language: object = None,
+    initial_key: ResponseKey = ResponseKey.CLARIFICATION,
+) -> AgentResponseEvent:
+    """Apply progressive clarification before proactively offering human support."""
+    state.understanding_failures += 1
+    state.failed_turns += 1
+    if (
+        state.understanding_failures >= settings.escalation_understanding_threshold
+        and can_offer_proactive_escalation(state)
+    ):
+        offer_escalation(state, reason="not_understood")
+        return build_localized_response(
+            event,
+            state,
+            ResponseKey.ESCALATION_OFFER_UNDERSTANDING,
+            ResponseType.CLARIFICATION,
+            nlu_language=nlu_language,
+        )
+    if state.understanding_failures == 2:
+        return build_localized_response(
+            event,
+            state,
+            ResponseKey.CLARIFICATION_RETRY_2,
+            ResponseType.CLARIFICATION,
+            nlu_language=nlu_language,
+        )
+    return build_localized_response(
+        event,
+        state,
+        initial_key,
+        ResponseType.CLARIFICATION,
+        nlu_language=nlu_language,
+    )
 
 
 def _response(

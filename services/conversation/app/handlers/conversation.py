@@ -33,6 +33,16 @@ from app.control_client import (
     ControlSessionNotFoundError,
     ControlTimeoutError,
 )
+from app.handlers.escalation import (
+    can_offer_proactive_escalation,
+    clear_pending_escalation,
+    derive_handoff_reason,
+    detect_explicit_human_request,
+    detect_frustration_signal,
+    detect_handoff_reason_from_text,
+    offer_escalation,
+    tick_escalation_cooldown,
+)
 from app.handlers.intent_handlers import (
     VERIFICATION_REQUIRED_RESPONSE_TYPE,
     _complete_workflow,
@@ -43,6 +53,7 @@ from app.handlers.intent_handlers import (
     build_localized_response,
     build_personal_banking_request,
     build_text_response,
+    build_understanding_failure_response,
     classify_confirmation_utterance,
     clear_pending_control_state,
     collect_card_operation_inputs,
@@ -51,7 +62,7 @@ from app.handlers.intent_handlers import (
     match_card_ref_from_cards,
     submit_control_for_operation,
 )
-from app.handlers.step3c_handlers import handle_step3c_turn
+from app.handlers.step3c_handlers import handle_human_handoff, handle_step3c_turn
 from app.nlu import nlu_service
 from app.nlu.schemas import ConfirmationSignal, Intent, NLUEntities, NLUResult, Sentiment
 from app.response import ResponseKey, banking_formatter, response_service
@@ -62,6 +73,7 @@ from app.sanitization import (
     extract_mobile_number,
     is_ambiguous_four_digit_input,
 )
+from app.settings import settings
 from app.state.conversation_state import (
     ConversationState,
     PendingAction,
@@ -178,6 +190,15 @@ def handle_verification_result(
         state.pending_control_request = None
         state.pending_auth_intent = None
         _complete_workflow(state)
+        if can_offer_proactive_escalation(state, force=True):
+            offer_escalation(
+                state,
+                reason=(
+                    "card_issue"
+                    if pending.operation in {Operation.REQUEST_CARD_BLOCK, Operation.REQUEST_CARD_CONTROL}
+                    else "account_issue"
+                ),
+            )
         return build_localized_event_response(
             event,
             state,
@@ -531,6 +552,19 @@ def _control_error_response(
             ResponseKey.IDENTITY_CONFLICT,
             ResponseType.WORKFLOW_UNAVAILABLE,
         )
+    state.backend_failures += 1
+    state.failed_turns += 1
+    if (
+        state.backend_failures >= settings.escalation_backend_failure_threshold
+        and can_offer_proactive_escalation(state)
+    ):
+        offer_escalation(state, reason=derive_handoff_reason(state))
+        return build_localized_response(
+            event,
+            state,
+            ResponseKey.ESCALATION_OFFER_BACKEND,
+            ResponseType.WORKFLOW_UNAVAILABLE,
+        )
     return build_localized_response(
         event,
         state,
@@ -629,6 +663,8 @@ async def _handle_mobile_identification_step(
             verified_status.verification_locked
             and origin_intent == Intent.PERSONAL_BANKING_QUERY.value
         ):
+            if can_offer_proactive_escalation(state, force=True):
+                offer_escalation(state, reason="account_issue")
             return build_localized_response(
                 event,
                 state,
@@ -1071,7 +1107,89 @@ async def process_turn(
     control_client: ControlClient | None = None,
     on_before_action_submit: Callable[[ConversationState], None] | None = None,
 ) -> AgentResponseEvent:
-    """Classify a turn, check Section C session/identification when needed, and route."""
+    """Classify a turn, handle deterministic escalation, check Section C auth, and route."""
+    cooldown_before = state.escalation_declined_cooldown
+    response = await _process_turn_inner(
+        event,
+        state,
+        control_client=control_client,
+        on_before_action_submit=on_before_action_submit,
+    )
+    if cooldown_before > 0 and state.escalation_declined_cooldown == cooldown_before:
+        tick_escalation_cooldown(state)
+    return response
+
+
+async def _process_turn_inner(
+    event: UserTranscriptEvent,
+    state: ConversationState,
+    *,
+    control_client: ControlClient | None = None,
+    on_before_action_submit: Callable[[ConversationState], None] | None = None,
+) -> AgentResponseEvent:
+    """Core turn pipeline with deterministic escalation preceding confirmations and NLU."""
+    active_control_client = (
+        control_client
+        if control_client is not None
+        else control_client_module.control_client
+    )
+
+    # 1. Explicit human-support requests take top priority across all states
+    # (including pending confirmations, verification, and NLU outages).
+    if event.transcript.strip() and detect_explicit_human_request(event.transcript):
+        clear_pending_escalation(state)
+        if active_control_client.is_configured:
+            return await handle_human_handoff(
+                event,
+                None,
+                state,
+                active_control_client,
+                explicit_reason=detect_handoff_reason_from_text(event.transcript),
+            )
+        state.handoff_status = "unavailable"
+        return build_localized_response(
+            event,
+            state,
+            ResponseKey.HUMAN_TRANSFER,
+            ResponseType.HUMAN_TRANSFER,
+        )
+
+    action_confirmation_active = (
+        state.pending_action is not None and not state.action_confirmation_uncertain
+    )
+
+    # 2. Explicit escalation consent (never steals YES/NO from an active banking action confirmation).
+    if state.pending_escalation and not action_confirmation_active:
+        escalation_signal = classify_confirmation_utterance(event.transcript)
+        if escalation_signal == ConfirmationSignal.YES:
+            offered_reason = state.escalation_reason
+            clear_pending_escalation(state)
+            if active_control_client.is_configured:
+                return await handle_human_handoff(
+                    event,
+                    None,
+                    state,
+                    active_control_client,
+                    explicit_reason=offered_reason,
+                )
+            state.handoff_status = "unavailable"
+            return build_localized_response(
+                event,
+                state,
+                ResponseKey.HUMAN_TRANSFER,
+                ResponseType.HUMAN_TRANSFER,
+            )
+        if escalation_signal == ConfirmationSignal.NO:
+            clear_pending_escalation(state, declined=True)
+            return build_localized_response(
+                event,
+                state,
+                ResponseKey.ESCALATION_DECLINED_RESUME,
+                ResponseType.CLARIFICATION,
+            )
+        # Caller moved on to another topic or question; never trap them in a yes/no loop.
+        clear_pending_escalation(state, declined=False)
+
     confirmation_pending = (
         not state.action_confirmation_uncertain
         and (
@@ -1095,11 +1213,10 @@ async def process_turn(
                 response_key=ResponseKey.CONFIRMATION_CLARIFICATION,
                 response_type=ResponseType.CONFIRMATION_CLARIFICATION,
             )
-        return _clarify_low_stt(
+        return build_understanding_failure_response(
             event,
             state,
-            response_key=ResponseKey.CLARIFICATION,
-            response_type=ResponseType.CLARIFICATION,
+            initial_key=ResponseKey.CLARIFICATION,
         )
 
     if confirmation_pending and event.stt_confidence < MIN_CONFIRMATION_STT_CONFIDENCE:
@@ -1114,12 +1231,6 @@ async def process_turn(
             response_key=response_key,
             response_type=ResponseType.CONFIRMATION_CLARIFICATION,
         )
-
-    active_control_client = (
-        control_client
-        if control_client is not None
-        else control_client_module.control_client
-    )
 
     if state.current_step == "awaiting_mobile_number":
         handled = await _handle_mobile_identification_step(
@@ -1176,6 +1287,36 @@ async def process_turn(
         detected_language=event.detected_language,
         state=state,
     )
+    state.nlu_failures = 0
+
+    # Proactively offer human support on clear frustration/dissatisfaction,
+    # without interrupting urgent card-block/control or explicit cancellation flows.
+    if (
+        result.intent not in {Intent.HUMAN_TRANSFER, Intent.BLOCK_CARD, Intent.CARD_CONTROL, Intent.CANCELLATION}
+        and can_offer_proactive_escalation(state)
+    ):
+        has_explicit_frustration = detect_frustration_signal(event.transcript)
+        has_sentiment_frustration = (
+            result.sentiment == Sentiment.NEGATIVE
+            and result.intent in {Intent.UNKNOWN, Intent.OTHER_BANKING_ACTION}
+            and (
+                state.understanding_failures >= 1
+                or state.kb_failures >= 1
+                or state.backend_failures >= 1
+                or state.failed_turns >= 1
+            )
+        )
+        if has_explicit_frustration or has_sentiment_frustration:
+            reason = detect_handoff_reason_from_text(event.transcript) or "complaint"
+            offer_escalation(state, reason=reason)
+            return build_localized_response(
+                event,
+                state,
+                ResponseKey.ESCALATION_OFFER_FRUSTRATION,
+                ResponseType.CLARIFICATION,
+                nlu_language=result.language,
+            )
+
     decision = route_intent(result, state)
 
     auth_intent = _needs_session_auth_check(decision, result, state)
@@ -1193,6 +1334,11 @@ async def process_turn(
             and auth_intent in {Intent.PERSONAL_BANKING_QUERY, Intent.CARD_CONTROL}
         ):
             _complete_workflow(state)
+            if can_offer_proactive_escalation(state, force=True):
+                offer_escalation(
+                    state,
+                    reason="card_issue" if auth_intent is Intent.CARD_CONTROL else "account_issue",
+                )
             return build_localized_response(
                 event,
                 state,

@@ -96,6 +96,14 @@ class ResponseKey(StrEnum):
     ACTION_CANCELLED_CONFIRMED = "action_cancelled_confirmed"
     ACTION_ALREADY_CLOSED = "action_already_closed"
     ACTION_CANCELLATION_UNCERTAIN = "action_cancellation_uncertain"
+    CLARIFICATION_RETRY_2 = "clarification_retry_2"
+    ESCALATION_OFFER_UNDERSTANDING = "escalation_offer_understanding"
+    ESCALATION_OFFER_TECHNICAL = "escalation_offer_technical"
+    ESCALATION_OFFER_KB = "escalation_offer_kb"
+    ESCALATION_OFFER_BACKEND = "escalation_offer_backend"
+    ESCALATION_OFFER_FRUSTRATION = "escalation_offer_frustration"
+    ESCALATION_DECLINED_RESUME = "escalation_declined_resume"
+    HUMAN_TRANSFER_UNCERTAIN = "human_transfer_uncertain"
 
 SUPPORTED_LANGUAGES = tuple(language.value for language in SupportedLanguage)
 EMERGENCY_RESPONSE = "I'm sorry, I can't provide that response right now."

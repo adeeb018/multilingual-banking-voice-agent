@@ -77,6 +77,24 @@ _FOUR_DIGITS_PATTERN = re.compile(r"^\d{4}$")
 
 _DEFAULT_SUFFIX_KEYS = frozenset({"last4"})
 _ENTITY_SUFFIX_KEYS = frozenset({"last4", "card_last4"})
+_ALLOWED_HANDOFF_REASONS = frozenset(
+    {
+        "fraud",
+        "lost_or_stolen",
+        "unauthorised_transaction",
+        "dispute",
+        "card_issue",
+        "account_issue",
+        "loan",
+        "investment",
+        "insurance",
+        "customer_request",
+        "complaint",
+        "unsupported_request",
+        "not_understood",
+    }
+)
+_ALLOWED_HANDOFF_STATUSES = frozenset({"queued", "failed", "uncertain", "unavailable"})
 
 
 def _validate_non_sensitive_value(
@@ -247,9 +265,36 @@ class ConversationState(BaseModel):
     pending_control_request: PendingControlRequest | None = None
     pending_action: PendingAction | None = None
     failed_turns: int = Field(default=0, ge=0)
+    understanding_failures: int = Field(default=0, ge=0)
+    nlu_failures: int = Field(default=0, ge=0)
+    kb_failures: int = Field(default=0, ge=0)
+    backend_failures: int = Field(default=0, ge=0)
+    pending_escalation: bool = False
+    escalation_reason: str | None = None
+    escalation_declined_cooldown: int = Field(default=0, ge=0)
     pending_switch: PendingWorkflowSwitch | None = None
     card_suffix_turn_ids: list[str] = Field(default_factory=list)
     handoff_completed: bool = False
     handoff_id: str | None = None
     handoff_queue: str | None = None
     handoff_context_key: str | None = None
+    handoff_status: str | None = None
+    handoff_reason: str | None = None
+
+    @field_validator("escalation_reason", "handoff_reason")
+    @classmethod
+    def validate_handoff_reason(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if value not in _ALLOWED_HANDOFF_REASONS:
+            raise ValueError(f"Unsupported handoff reason: {value!r}")
+        return value
+
+    @field_validator("handoff_status")
+    @classmethod
+    def validate_handoff_status(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if value not in _ALLOWED_HANDOFF_STATUSES:
+            raise ValueError(f"Unsupported handoff status: {value!r}")
+        return value

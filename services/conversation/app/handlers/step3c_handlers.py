@@ -16,6 +16,13 @@ from contracts import (
 )
 
 from app.control_client import ControlClient, ControlClientError
+from app.handlers.escalation import (
+    can_offer_proactive_escalation,
+    clear_pending_escalation,
+    derive_handoff_reason,
+    offer_escalation,
+    reset_failure_counters,
+)
 from app.handlers.intent_handlers import (
     _complete_workflow,
     _merge_entities,
@@ -28,6 +35,7 @@ from app.nlu.schemas import ConfirmationSignal, Intent, NLUResult
 from app.response import ResponseKey, banking_formatter, kb_responder
 from app.router.intent_router import RouteDecision, RouteTarget
 from app.sanitization import redact_mobile_numbers, sanitize_text
+from app.settings import settings
 from app.state.conversation_state import ConversationState
 
 _MAX_KB_QUERY_LENGTH = 500
@@ -82,27 +90,26 @@ def _sanitize_kb_query(transcript: str) -> str | None:
     return bounded
 
 
-def _derive_handoff_reason(state: ConversationState) -> str:
-    card_reason = state.entities.get("card_reason")
-    if isinstance(card_reason, str) and card_reason.upper() in {"LOST", "STOLEN"}:
-        return "lost_or_stolen"
-
-    context_intent = state.current_intent or state.pending_auth_intent
-    if context_intent in {Intent.BLOCK_CARD.value, Intent.CARD_CONTROL.value}:
-        return "card_issue"
-    if (
-        state.entities.get("rate_product") == "loan"
-        or state.entities.get("personal_query_type") == "LOANS"
-    ):
-        return "loan"
-    if context_intent == Intent.PERSONAL_BANKING_QUERY.value:
-        return "account_issue"
-    if context_intent == Intent.OTHER_BANKING_ACTION.value:
-        return "unsupported_request"
-    return "customer_request"
+def _derive_handoff_reason(
+    state: ConversationState,
+    *,
+    transcript: str | None = None,
+    explicit_reason: str | None = None,
+) -> str:
+    return derive_handoff_reason(
+        state,
+        transcript=transcript,
+        explicit_reason=explicit_reason,
+    )
 
 
-def _build_handoff_arguments(state: ConversationState, language: str) -> dict[str, Any]:
+def _build_handoff_arguments(
+    state: ConversationState,
+    language: str,
+    *,
+    transcript: str | None = None,
+    explicit_reason: str | None = None,
+) -> dict[str, Any]:
     context_intent = state.current_intent or state.pending_auth_intent or Intent.HUMAN_TRANSFER.value
     intent_arg = (
         context_intent
@@ -110,28 +117,42 @@ def _build_handoff_arguments(state: ConversationState, language: str) -> dict[st
         else Intent.HUMAN_TRANSFER.value
     )
     return {
-        "reason": _derive_handoff_reason(state),
+        "reason": _derive_handoff_reason(
+            state,
+            transcript=transcript,
+            explicit_reason=explicit_reason,
+        ),
         "intent": intent_arg,
         "language": language,
     }
 
 
-async def _handle_human_handoff(
+async def handle_human_handoff(
     event: UserTranscriptEvent,
-    result: NLUResult,
+    result: NLUResult | None,
     state: ConversationState,
     client: ControlClient,
+    *,
+    explicit_reason: str | None = None,
 ) -> AgentResponseEvent:
+    """Submit a sanitized TRANSFER_TO_AGENT request to Section C and report actual outcome."""
+    nlu_lang = result.language if result is not None else None
     if state.pending_switch is not None:
         _restore_previous_workflow(state)
+    clear_pending_escalation(state)
 
     language = _preferred_language(
-        result.language,
+        nlu_lang,
         event.detected_language,
         state.current_language,
     )
 
-    handoff_args = _build_handoff_arguments(state, language)
+    handoff_args = _build_handoff_arguments(
+        state,
+        language,
+        transcript=event.transcript,
+        explicit_reason=explicit_reason,
+    )
     context_key = f"{handoff_args['reason']}:{handoff_args['intent']}"
     if (
         state.handoff_completed
@@ -159,12 +180,15 @@ async def _handle_human_handoff(
     try:
         ctrl_resp = await client.submit_control(request)
     except ControlClientError:
+        state.handoff_completed = False
+        state.handoff_status = "failed"
+        state.handoff_reason = handoff_args["reason"]
         return build_localized_response(
             event,
             state,
             ResponseKey.HUMAN_TRANSFER_UNAVAILABLE,
             ResponseType.WORKFLOW_UNAVAILABLE,
-            nlu_language=result.language,
+            nlu_language=nlu_lang,
         )
 
     if ctrl_resp.status is ControlStatus.SUCCESS:
@@ -174,11 +198,14 @@ async def _handle_human_handoff(
         raw_id = ctrl_resp.result_id or handoff.get("handoff_id")
         if isinstance(raw_queue, str) and raw_queue.strip():
             state.handoff_completed = True
+            state.handoff_status = "queued"
+            state.handoff_reason = handoff_args["reason"]
             state.handoff_queue = raw_queue.strip()
             state.handoff_id = (
                 raw_id.strip() if isinstance(raw_id, str) and raw_id.strip() else None
             )
             state.handoff_context_key = context_key
+            reset_failure_counters(state)
             localized = banking_formatter.format_human_handoff(ctrl_resp, language)
             return build_text_response(
                 event,
@@ -189,22 +216,30 @@ async def _handle_human_handoff(
             )
 
     if ctrl_resp.status is ControlStatus.UNKNOWN:
-        localized = banking_formatter.format_action_outcome(ctrl_resp, language)
-        return build_text_response(
+        state.handoff_completed = False
+        state.handoff_status = "uncertain"
+        state.handoff_reason = handoff_args["reason"]
+        return build_localized_response(
             event,
             state,
-            text=localized.text,
-            language=localized.language,
-            response_type=ResponseType.WORKFLOW_UNAVAILABLE,
+            ResponseKey.HUMAN_TRANSFER_UNCERTAIN,
+            ResponseType.WORKFLOW_UNAVAILABLE,
+            nlu_language=nlu_lang,
         )
 
+    state.handoff_completed = False
+    state.handoff_status = "failed"
+    state.handoff_reason = handoff_args["reason"]
     return build_localized_response(
         event,
         state,
         ResponseKey.HUMAN_TRANSFER_UNAVAILABLE,
         ResponseType.WORKFLOW_UNAVAILABLE,
-        nlu_language=result.language,
+        nlu_language=nlu_lang,
     )
+
+
+_handle_human_handoff = handle_human_handoff
 
 
 async def _execute_rate_lookup(
@@ -310,6 +345,20 @@ async def _execute_rate_lookup(
         ctrl_resp = await client.submit_control(request)
     except ControlClientError:
         _complete_workflow(state)
+        state.backend_failures += 1
+        state.failed_turns += 1
+        if (
+            state.backend_failures >= settings.escalation_backend_failure_threshold
+            and can_offer_proactive_escalation(state)
+        ):
+            offer_escalation(state, reason="customer_request")
+            return build_localized_response(
+                event,
+                state,
+                ResponseKey.ESCALATION_OFFER_BACKEND,
+                ResponseType.KB_QUERY,
+                nlu_language=result.language,
+            )
         return build_localized_response(
             event,
             state,
@@ -328,6 +377,8 @@ async def _execute_rate_lookup(
             nlu_language=result.language,
         )
 
+    if ctrl_resp.status is ControlStatus.SUCCESS:
+        reset_failure_counters(state)
     localized = banking_formatter.format_control_response(
         Operation.GET_RATE,
         ctrl_resp,
@@ -379,6 +430,20 @@ async def _execute_kb_search(
     try:
         ctrl_resp = await client.submit_control(request)
     except ControlClientError:
+        state.backend_failures += 1
+        state.failed_turns += 1
+        if (
+            state.backend_failures >= settings.escalation_backend_failure_threshold
+            and can_offer_proactive_escalation(state)
+        ):
+            offer_escalation(state, reason="customer_request")
+            return build_localized_response(
+                event,
+                state,
+                ResponseKey.ESCALATION_OFFER_BACKEND,
+                ResponseType.KB_QUERY,
+                nlu_language=result.language,
+            )
         return build_localized_response(
             event,
             state,
@@ -392,6 +457,42 @@ async def _execute_kb_search(
         control_response=ctrl_resp,
         language=language,
     )
+    if kb_result.insufficient_evidence:
+        state.kb_failures += 1
+        state.failed_turns += 1
+        if (
+            state.kb_failures >= settings.escalation_kb_failure_threshold
+            and can_offer_proactive_escalation(state)
+        ):
+            offer_escalation(state, reason="not_understood")
+            return build_localized_response(
+                event,
+                state,
+                ResponseKey.ESCALATION_OFFER_KB,
+                ResponseType.KB_QUERY,
+                nlu_language=result.language,
+            )
+        if can_offer_proactive_escalation(state):
+            offer_escalation(state, reason="customer_request")
+    elif kb_result.used_fallback:
+        if ctrl_resp.status is not ControlStatus.SUCCESS:
+            state.backend_failures += 1
+            state.failed_turns += 1
+            if (
+                state.backend_failures >= settings.escalation_backend_failure_threshold
+                and can_offer_proactive_escalation(state)
+            ):
+                offer_escalation(state, reason="customer_request")
+                return build_localized_response(
+                    event,
+                    state,
+                    ResponseKey.ESCALATION_OFFER_BACKEND,
+                    ResponseType.KB_QUERY,
+                    nlu_language=result.language,
+                )
+    else:
+        reset_failure_counters(state)
+
     return build_text_response(
         event,
         state,

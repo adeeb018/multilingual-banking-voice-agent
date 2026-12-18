@@ -1709,8 +1709,10 @@ class BankingResponseFormatter:
         """Render localized human transfer confirmation from Section C handoff response."""
         used_lang = self._lang(language)
         if isinstance(response, ControlResponse):
+            if response.status is ControlStatus.UNKNOWN:
+                return self._render(ResponseKey.HUMAN_TRANSFER_UNCERTAIN, used_lang)
             if response.status is not ControlStatus.SUCCESS:
-                return self.format_action_outcome(response, language)
+                return self._render(ResponseKey.HUMAN_TRANSFER_UNAVAILABLE, used_lang)
             data = response.data if isinstance(response.data, Mapping) else {}
             handoff = data.get("handoff") if isinstance(data.get("handoff"), Mapping) else {}
             queue = _safe_str(data.get("transfer_to")) or _safe_str(handoff.get("queue"))

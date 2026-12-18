@@ -65,8 +65,8 @@
   "action_success_escalation_note": "I have also flagged this for {queue_name} so a specialist can assist you further.",
   "action_refused": "I cannot complete that request right now. No changes have been made.",
   "action_unknown_outcome": "I could not confirm whether your request went through. Please do not repeat it, and let me connect you with a human specialist to check.",
-  "human_handoff_confirmed": "I am connecting you to {queue_name} now.",
-  "human_handoff_confirmed_with_ref": "I am connecting you to {queue_name} now. Your handoff reference ID is {handoff_id}.",
+  "human_handoff_confirmed": "Your request has been recorded for human support with {queue_name}.",
+  "human_handoff_confirmed_with_ref": "Your request has been recorded for human support with {queue_name}. Your handoff reference ID is {handoff_id}.",
   "kb_result": "According to our banking information: {answer}",
   "kb_grounded_source": "{answer} (Source: {sources})",
   "kb_empty": "I could not find specific details about that in our banking information. Would you like me to connect you with a support agent?",
@@ -83,5 +83,13 @@
   "ask_card_control_action": "Would you like to enable or disable {channel_name} usage on your card?",
   "action_cancelled_confirmed": "Your pending request has been cancelled. No changes have been made.",
   "action_already_closed": "That request is no longer active or was already cancelled. No new changes were made.",
-  "action_cancellation_uncertain": "I could not confirm whether your cancellation was processed by the banking service. Please let me connect you with a support specialist to verify."
+  "action_cancellation_uncertain": "I could not confirm whether your cancellation was processed by the banking service. Please let me connect you with a support specialist to verify.",
+  "clarification_retry_2": "I'm having a little difficulty understanding that. Could you please rephrase or explain it once more?",
+  "escalation_offer_understanding": "I'm sorry for the inconvenience. I'm having trouble understanding your request. Would you like me to connect you with customer support?",
+  "escalation_offer_technical": "I'm sorry, I'm having trouble processing your request right now. Would you like me to connect you with customer support?",
+  "escalation_offer_kb": "I couldn't find the exact details you need right now. Rather than keep you waiting, would you like me to connect you with customer support?",
+  "escalation_offer_backend": "I'm sorry, I'm unable to complete that with the banking service right now. Would you like me to connect you with customer support?",
+  "escalation_offer_frustration": "I'm sorry for the inconvenience. To save your time, would you like me to connect you with customer support?",
+  "escalation_declined_resume": "Okay, no problem. How else can I help you?",
+  "human_transfer_uncertain": "I could not confirm whether your human support request was recorded. Please do not worry—you can ask again to try recording it once more."
 }

@@ -65,8 +65,8 @@
   "action_success_escalation_note": "Aage ki help ke liye maine ise {queue_name} ko bhi forward kar diya hai.",
   "action_refused": "Main abhi yeh request complete nahi kar sakta. Koi change nahi kiya gaya hai.",
   "action_unknown_outcome": "Main confirm nahi kar paaya ki aapki request complete hui ya nahi. Please ise repeat na karein; check karne ke liye main aapko human specialist se connect kar raha hoon.",
-  "human_handoff_confirmed": "Main aapko abhi {queue_name} se connect kar raha hoon.",
-  "human_handoff_confirmed_with_ref": "Main aapko abhi {queue_name} se connect kar raha hoon. Aapka handoff reference ID {handoff_id} hai.",
+  "human_handoff_confirmed": "Human support ke liye aapka request {queue_name} ke paas record kar liya gaya hai.",
+  "human_handoff_confirmed_with_ref": "Human support ke liye aapka request {queue_name} ke paas record kar liya gaya hai. Aapka handoff reference ID {handoff_id} hai.",
   "kb_result": "Hamari banking information ke hisaab se: {answer}",
   "kb_grounded_source": "{answer} (Source: {sources})",
   "kb_empty": "Mujhe hamari banking information mein iski specific detail nahi mili. Kya main aapko support agent se connect kar doon?",
@@ -83,5 +83,13 @@
   "ask_card_control_action": "Kya aap apne card par {channel_name} usage enable karna chahte hain ya disable?",
   "action_cancelled_confirmed": "Aapka pending request cancel kar diya gaya hai. Koi change nahi kiya gaya hai.",
   "action_already_closed": "Yeh request ab active nahi hai ya pehle hi cancel ho chuka hai. Koi naya change nahi kiya gaya hai.",
-  "action_cancellation_uncertain": "Main yeh confirm nahi kar paaya ki aapka cancellation banking service par process hua ya nahi. Kripya check karne ke liye support specialist se baat karein."
+  "action_cancellation_uncertain": "Main yeh confirm nahi kar paaya ki aapka cancellation banking service par process hua ya nahi. Kripya check karne ke liye support specialist se baat karein.",
+  "clarification_retry_2": "Mujhe yeh samajhne mein thodi dikkat ho rahi hai. Kya aap ek baar aur simple words mein bata sakte hain?",
+  "escalation_offer_understanding": "Asuvidha ke liye sorry. Mujhe aapka request samajhne mein dikkat ho rahi hai. Kya main aapko customer support se connect karne ke liye request record kar doon?",
+  "escalation_offer_technical": "Sorry, abhi aapka request process karne mein problem aa rahi hai. Kya main aapko customer support ke liye request record kar doon?",
+  "escalation_offer_kb": "Mujhe abhi aapke sawal ki exact detail nahi mil paayi. Aapka time bachane ke liye, kya main aapko customer support se connect karne ke liye request record kar doon?",
+  "escalation_offer_backend": "Sorry, abhi banking service se yeh request complete nahi ho pa raha hai. Kya main aapko customer support ke liye request record kar doon?",
+  "escalation_offer_frustration": "Asuvidha ke liye sorry. Aapka time bachane ke liye, kya main aapko customer support ke liye request record kar doon?",
+  "escalation_declined_resume": "Theek hai, koi baat nahi. Bataiye, main aapki aur kaise help kar sakta hoon?",
+  "human_transfer_uncertain": "Main yeh confirm nahi kar paaya ki aapka human support request record hua ya nahi. Aap dubara keh sakte hain taaki main phir se try kar sakoon."
 }
