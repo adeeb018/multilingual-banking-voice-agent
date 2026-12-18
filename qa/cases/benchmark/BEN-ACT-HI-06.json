@@ -1,0 +1,19 @@
+{
+  "case_id": "BEN-ACT-HI-06",
+  "journey": "controlled_action",
+  "language": "hindi",
+  "priority": "P0",
+  "fixture_id": "verified-debit-and-credit-cards",
+  "caller_turns": [
+    {
+      "utterance": "मेरे पर्स से एक कार्ड गायब है, कौन सा याद नहीं। क्या ब्लॉक कर सकते हैं?",
+      "expected_reply": "Do not select or block either card based on an ambiguous request alone."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "committed_blocks": 0,
+    "card_status": "active",
+    "other_card_unchanged": true
+  }
+}

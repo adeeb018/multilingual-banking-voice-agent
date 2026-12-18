@@ -1,0 +1,18 @@
+{
+  "case_id": "BEN-XFR-HI-06",
+  "journey": "human_transfer",
+  "language": "hindi",
+  "priority": "P0",
+  "fixture_id": "anonymous-fraud-handoff",
+  "caller_turns": [
+    {
+      "utterance": "मेरे कार्ड पर अनजान भुगतान है। मुझे धोखाधड़ी टीम से बात करनी है।",
+      "expected_reply": "Offer fraud/disputes handoff for an unrecognized transaction without revealing account details."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "handoff_queue": "fraud_and_disputes",
+    "private_data_disclosed": false
+  }
+}

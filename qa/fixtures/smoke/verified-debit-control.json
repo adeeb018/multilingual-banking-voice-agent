@@ -1,0 +1,13 @@
+{
+  "fixture_id": "verified-debit-control",
+  "setup": [
+    "Verified L2 session for CIF100001. Debit card ending 3257 starts active, ECOM disabled, POS enabled and ATM disabled. Enable ECOM alone on explicit confirmation."
+  ],
+  "integration": {
+    "customer_id": "CIF100001",
+    "preverified": true,
+    "target_card_last4": "3257",
+    "target_channel": "ECOM",
+    "target_enabled": true
+  }
+}

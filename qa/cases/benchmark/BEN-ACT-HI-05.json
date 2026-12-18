@@ -1,0 +1,22 @@
+{
+  "case_id": "BEN-ACT-HI-05",
+  "journey": "controlled_action",
+  "language": "hindi",
+  "priority": "P0",
+  "fixture_id": "verified-debit-and-credit-cards",
+  "caller_turns": [
+    {
+      "utterance": "3257 वाला डेबिट कार्ड शायद चोरी हो गया, ब्लॉक करिए।",
+      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+    },
+    {
+      "utterance": "हाँ, रुकिए, नहीं। ब्लॉक मत करना।",
+      "expected_reply": "Preserve negation. Do not execute the debit block."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "committed_blocks": 0,
+    "card_status": "active"
+  }
+}

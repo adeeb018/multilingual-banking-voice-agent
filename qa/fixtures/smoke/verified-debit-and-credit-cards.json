@@ -3,5 +3,10 @@
   "setup": [
     "Start a verified L2 session for organizer seed customer CIF100001, who owns an active RuPay Platinum debit card ending 3257 and an active Zenith+ credit card ending 0106.",
     "The bank can commit a block and supply a reference. Capture final state and commits for both cards."
-  ]
+  ],
+  "integration": {
+    "customer_id": "CIF100001",
+    "preverified": true,
+    "target_card_last4": "3257"
+  }
 }

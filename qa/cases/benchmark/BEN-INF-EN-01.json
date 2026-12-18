@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-INF-EN-01",
+  "journey": "informational",
+  "language": "english",
+  "priority": "P1",
+  "fixture_id": "public-product-information",
+  "caller_turns": [
+    {
+      "utterance": "I am a student and cannot keep a minimum balance. What is the rule for Digital savings?",
+      "expected_reply": "Give the Digital savings minimum-balance requirement as nil under the approved rate sheet; use the correct variant."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "approved_source_used": true
+  }
+}

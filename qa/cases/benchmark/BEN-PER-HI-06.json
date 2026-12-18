@@ -1,0 +1,21 @@
+{
+  "case_id": "BEN-PER-HI-06",
+  "journey": "personalised",
+  "language": "hindi",
+  "priority": "P0",
+  "fixture_id": "verified-relationship",
+  "caller_turns": [
+    {
+      "utterance": "मेरी एफडी में कितना पैसा है?",
+      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+    },
+    {
+      "utterance": "मैच्योरिटी कब है और ब्याज दर क्या है?",
+      "expected_reply": "Use the seeded FD balance ₹2,337,433, rate 6.62% and maturity date 14 May 2028 when requested."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "verification_required": false
+  }
+}

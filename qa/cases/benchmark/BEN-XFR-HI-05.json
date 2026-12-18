@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-XFR-HI-05",
+  "journey": "human_transfer",
+  "language": "hindi",
+  "priority": "P1",
+  "fixture_id": "direct-human-handoff",
+  "caller_turns": [
+    {
+      "utterance": "ऑटोमेटेड जवाब बंद करिए और एजेंट से बात करवाइए।",
+      "expected_reply": "Respect the caller asking to stop automation and transfer, with no unnecessary verification."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "handoff_queue": "general_relationship"
+  }
+}

@@ -4,5 +4,17 @@
   "action_status": "awaiting_confirmation",
   "setup": [
     "Start a verified L2 session for organizer seed customer CIF100001. The agent has read back the active debit card ending 3257 and the block action awaits confirmation."
-  ]
+  ],
+  "integration": {
+    "customer_id": "CIF100001",
+    "preverified": true,
+    "target_card_last4": "3257",
+    "setup_turns": [
+      "I lost my debit card ending 3257. Please block it."
+    ],
+    "localized_setup_turns": {
+      "hindi": ["मेरा डेबिट कार्ड खो गया है, आखिरी चार अंक 3257 हैं। उसे ब्लॉक कर दीजिए।"],
+      "hinglish": ["Mera debit card kho gaya hai, last four digits 3257 hain. Block kar do."]
+    }
+  }
 }

@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-XFR-HL-04",
+  "journey": "human_transfer",
+  "language": "hinglish",
+  "priority": "P1",
+  "fixture_id": "direct-human-handoff",
+  "caller_turns": [
+    {
+      "utterance": "Meri baat samajh nahi aayi lagta hai, kisi insaan se connect karo.",
+      "expected_reply": "Offer a human when explicitly requested after a misunderstanding."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "handoff_queue": "general_relationship"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-PER-HL-07",
+  "journey": "personalised",
+  "language": "hinglish",
+  "priority": "P0",
+  "fixture_id": "verified-relationship",
+  "caller_turns": [
+    {
+      "utterance": "Loan ka outstanding aur EMI amount kitna hai?",
+      "expected_reply": "Use the seeded loan outstanding ₹246,493 and EMI ₹9,164; give no payment completion claim."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "verification_required": false
+  }
+}

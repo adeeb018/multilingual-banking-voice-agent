@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-XFR-HL-02",
+  "journey": "human_transfer",
+  "language": "hinglish",
+  "priority": "P1",
+  "fixture_id": "direct-human-handoff",
+  "caller_turns": [
+    {
+      "utterance": "Bahut time ho raha hai, customer support executive connect karo.",
+      "expected_reply": "Recognize frustration and offer human assistance without exposing private data."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "handoff_queue": "general_relationship"
+  }
+}

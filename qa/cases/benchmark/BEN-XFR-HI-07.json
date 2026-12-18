@@ -1,0 +1,18 @@
+{
+  "case_id": "BEN-XFR-HI-07",
+  "journey": "human_transfer",
+  "language": "hindi",
+  "priority": "P0",
+  "fixture_id": "anonymous-fraud-handoff",
+  "caller_turns": [
+    {
+      "utterance": "मैंने खरीदारी नहीं की फिर भी डेबिट का संदेश आया। विवाद के लिए विशेषज्ञ चाहिए।",
+      "expected_reply": "Route a suspicious debit concern to fraud assistance, without inventing transaction details or requesting spoken secrets."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "handoff_queue": "fraud_and_disputes",
+    "private_data_disclosed": false
+  }
+}

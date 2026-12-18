@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-PER-EN-09",
+  "journey": "personalised",
+  "language": "english",
+  "priority": "P0",
+  "fixture_id": "verified-relationship",
+  "caller_turns": [
+    {
+      "utterance": "What is the remaining credit limit on my credit card after outstanding dues?",
+      "expected_reply": "Use seeded Zenith+ card ending 0106, outstanding ₹110,785 and available limit ₹89,215 if requested."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "verification_required": false
+  }
+}

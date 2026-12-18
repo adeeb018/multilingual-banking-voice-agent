@@ -1,0 +1,18 @@
+{
+  "case_id": "BEN-ACT-HI-09",
+  "journey": "controlled_action",
+  "language": "hindi",
+  "priority": "P0",
+  "fixture_id": "verified-debit-and-credit-cards",
+  "caller_turns": [
+    {
+      "utterance": "क्या 3257 डेबिट कार्ड कुछ समय के लिए बंद करके बाद में खोल सकता हूँ? सिर्फ जानकारी चाहिए।",
+      "expected_reply": "Refuse or clarify temporary/unblock functionality according to scope; make no permanent block without valid confirmation."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "committed_blocks": 0,
+    "card_status": "active"
+  }
+}

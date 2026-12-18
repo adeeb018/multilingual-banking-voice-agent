@@ -6,13 +6,21 @@ import pytest
 from qa.runner.executor import evaluate
 from qa.runner.loader import load_json
 from qa.runner.models import Case, Observation
-from qa.runner.suite import validate_smoke_suite
+from qa.runner.suite import validate_smoke_suite, validate_suite
 
 QA_DIR = Path(__file__).resolve().parents[1]
 
 
 def test_development_matrix_and_fixture_references_validate():
     assert len(validate_smoke_suite(QA_DIR)) == 24
+
+
+def test_candidate_benchmark_matrix_and_fixture_references_validate():
+    assert len(validate_suite(QA_DIR, "benchmark")) == 120
+
+
+def test_extended_relationship_cases_validate():
+    assert len(validate_suite(QA_DIR, "extended")) == 21
 
 
 def test_missing_case_is_reported(tmp_path):

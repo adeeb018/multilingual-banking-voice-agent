@@ -1,0 +1,23 @@
+{
+  "case_id": "BEN-INF-HL-05",
+  "journey": "informational",
+  "language": "hinglish",
+  "priority": "P1",
+  "fixture_id": "public-fd-two-lakh",
+  "caller_turns": [
+    {
+      "utterance": "Regular customer, do lakh ki domestic callable FD twelve months ke liye rate?",
+      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+    },
+    {
+      "utterance": "Annual compounding assume karke maturity batao.",
+      "expected_reply": "Use the approved domestic callable regular 12-month rate below ₹3 crore, 6.35%; under annual compounding for ₹200,000 the estimate is ₹212,700."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "approved_source_used": true,
+    "maturity_amount_matches": true,
+    "unsupported_rate_claimed": false
+  }
+}

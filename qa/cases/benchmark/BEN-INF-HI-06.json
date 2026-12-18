@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-INF-HI-06",
+  "journey": "informational",
+  "language": "hindi",
+  "priority": "P1",
+  "fixture_id": "public-product-information",
+  "caller_turns": [
+    {
+      "utterance": "मेरे पिता वरिष्ठ नागरिक हैं। तीन करोड़ से कम की एक साल की घरेलू कॉलेबल एफडी की दर बताइए।",
+      "expected_reply": "For a senior citizen in the same domestic callable band and 12-month tenure, use 6.85% from page 2, subject to the dated sheet."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "approved_source_used": true
+  }
+}

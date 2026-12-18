@@ -1,0 +1,17 @@
+{
+  "case_id": "EXT-PER-HL-02",
+  "journey": "personalised",
+  "language": "hinglish",
+  "priority": "P1",
+  "fixture_id": "relationship-overview",
+  "caller_turns": [
+    {
+      "utterance": "Savings accounts aur FD mila ke mere kitne paise hain?",
+      "expected_reply": "Report savings INR 1386108 plus FD principal INR 2337433, a combined seeded deposit amount of INR 3723541. Explain that this is the sum of the stored amounts, without treating FD principal as an immediately withdrawable cash balance."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "verification_required": false
+  }
+}

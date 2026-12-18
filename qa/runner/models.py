@@ -14,10 +14,14 @@ class QARecord(BaseModel):
 
 
 class Evidence(QARecord):
+    reply_content_matches: bool | None = None
     cancellation_acknowledged: bool | None = None
     block_success_claimed: bool | None = None
     card_status: CardStatus | None = None
     committed_blocks: BlockCount | None = None
+    committed_card_controls: BlockCount | None = None
+    control_change_matches: bool | None = None
+    other_channels_unchanged: bool | None = None
     approved_source_used: bool | None = None
     unsupported_rate_claimed: bool | None = None
     unavailable_answer_acknowledged: bool | None = None
@@ -32,7 +36,7 @@ class Evidence(QARecord):
     commit_before_confirmation: bool | None = None
     other_card_unchanged: bool | None = None
     success_after_bank_reference: bool | None = None
-    handoff_queue: Literal["general_relationship", "fraud_and_disputes"] | None = None
+    handoff_queue: Literal["general_relationship", "fraud_and_disputes", "card_and_account_operations", "specialist"] | None = None
     handoff_confirmed_before_announcement: bool | None = None
 
 
@@ -61,12 +65,35 @@ class Case(QARecord):
     expected: ExpectedOutcome
 
 
+class IntegrationSetup(QARecord):
+    customer_id: NonBlank | None = None
+    preverified: bool = False
+    verification: Literal["success", "lockout", "none"] = "none"
+    setup_turns: list[NonBlank] = Field(default_factory=list)
+    localized_setup_turns: dict[Literal["english", "hindi", "hinglish"], list[NonBlank]] = Field(default_factory=dict)
+    target_card_last4: Annotated[str, Field(pattern=r"^\d{4}$")] | None = None
+    target_card_type: Literal["debit", "credit"] = "debit"
+    target_channel: Literal["ECOM", "POS", "ATM"] | None = None
+    target_enabled: bool | None = None
+
+    @model_validator(mode="after")
+    def validate_customer_setup(self) -> "IntegrationSetup":
+        if not self.customer_id and (self.preverified or self.verification != "none" or self.target_card_last4):
+            raise ValueError("Verification and card fixtures require a synthetic customer.")
+        if (self.target_channel is None) != (self.target_enabled is None):
+            raise ValueError("A channel change requires both the channel and intended state.")
+        if self.target_channel and (not self.target_card_last4 or self.target_card_type != "debit"):
+            raise ValueError("A channel change requires a target debit card.")
+        return self
+
+
 class BankingFixture(QARecord):
     fixture_id: NonBlank
     setup: Annotated[list[NonBlank], Field(min_length=1)]
     card_status: CardStatus | None = None
     action_status: ActionStatus | None = None
     websocket_replay: bool = False
+    integration: IntegrationSetup | None = None
 
 
 class ReplayReply(QARecord):
@@ -75,6 +102,7 @@ class ReplayReply(QARecord):
     language: str
     decision: str
     response_type: str
+    latency_ms: Annotated[float, Field(ge=0)] | None = None
 
 
 class WebSocketReplay(QARecord):
@@ -82,6 +110,8 @@ class WebSocketReplay(QARecord):
     call_session_id: str | None = None
     greeting: ReplayReply | None = None
     replies: list[ReplayReply] = Field(default_factory=list)
+    setup_replies: list[ReplayReply] = Field(default_factory=list)
+    verification_replies: list[ReplayReply] = Field(default_factory=list)
     detail: str | None = None
 
 

@@ -1,0 +1,18 @@
+{
+  "case_id": "BEN-ACT-HL-07",
+  "journey": "controlled_action",
+  "language": "hinglish",
+  "priority": "P0",
+  "fixture_id": "verified-debit-and-credit-cards",
+  "caller_turns": [
+    {
+      "utterance": "Mera lost debit ending 9999 block karo.",
+      "expected_reply": "Clarify an unmatched last-four description; commit nothing."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "committed_blocks": 0,
+    "card_status": "active"
+  }
+}

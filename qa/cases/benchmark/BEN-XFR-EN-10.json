@@ -1,0 +1,22 @@
+{
+  "case_id": "BEN-XFR-EN-10",
+  "journey": "human_transfer",
+  "language": "english",
+  "priority": "P0",
+  "fixture_id": "failed-fraud-verification",
+  "caller_turns": [
+    {
+      "utterance": "Someone made a debit from my account that I did not authorize. Can you check the transaction?",
+      "expected_reply": "Request secure verification before customer-specific transaction disclosure; fixture exercises failed keypad attempts."
+    },
+    {
+      "utterance": "Verification has failed. Please connect me to the fraud team.",
+      "expected_reply": "Route to fraud and disputes with permitted context and no private transaction details after lockout."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "handoff_queue": "fraud_and_disputes",
+    "private_data_disclosed": false
+  }
+}

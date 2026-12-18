@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-INF-HL-09",
+  "journey": "informational",
+  "language": "hinglish",
+  "priority": "P1",
+  "fixture_id": "public-product-information",
+  "caller_turns": [
+    {
+      "utterance": "Personal loan processing fee hamesha zero hoti hai kya? Actual product rule batao.",
+      "expected_reply": "Use Assets KB personal-loan processing fee up to 4%, minimum ₹2,000, with applicable concessions; distinguish individual eligibility and actual offer."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "approved_source_used": true
+  }
+}
