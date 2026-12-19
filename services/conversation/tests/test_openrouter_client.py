@@ -77,7 +77,9 @@ def test_openrouter_requests_structured_json_and_returns_content() -> None:
     assert schema["strict"] is True
     requested_schema = schema["schema"]
     generated_schema = NLUResult.model_json_schema()
-    assert requested_schema["properties"] == generated_schema["properties"]
+    expected_props = dict(generated_schema["properties"])
+    expected_props["semantic"] = {"$ref": "#/$defs/SemanticContextHints"}
+    assert requested_schema["properties"] == expected_props
     assert set(requested_schema["required"]) == set(requested_schema["properties"])
     assert requested_schema["additionalProperties"] is False
     entities_schema = requested_schema["$defs"]["NLUEntities"]

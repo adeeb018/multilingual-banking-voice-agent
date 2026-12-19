@@ -358,6 +358,7 @@ class ConversationState(BaseModel):
     handoff_context_key: str | None = None
     handoff_status: str | None = None
     handoff_reason: str | None = None
+    handoff_flow_active: bool = False
 
     @field_validator("active_context_entities")
     @classmethod

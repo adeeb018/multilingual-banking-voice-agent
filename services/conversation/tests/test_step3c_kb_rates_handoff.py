@@ -142,7 +142,7 @@ def test_l0_kb_search_success_empty_malformed_refused_and_timeout(
         )
     )
     assert resp.response_type == "kb_query"
-    assert "Minimum average monthly balance is INR 5000" in resp.spoken_response
+    assert "Minimum average monthly balance is five thousand rupees" in resp.spoken_response
     assert state.identified is False
     assert state.auth_status == "not_started"
     assert len(reqs_ok) == 1
@@ -166,7 +166,7 @@ def test_l0_kb_search_success_empty_malformed_refused_and_timeout(
         )
     )
     assert empty_resp.response_type == "kb_query"
-    assert "support agent" in empty_resp.spoken_response.lower()
+    assert "human support" in empty_resp.spoken_response.lower()
 
     # 3. Malformed payload (invalid JSON / wrong data shape)
     client_malformed, _ = _mock_control(
@@ -367,7 +367,7 @@ def test_l0_interest_rate_fd_two_turn_tenure_savings_and_loan(
         process_turn(_make_event("12 months for senior citizen", call_session_id="CS-RATE-1"), state, control_client=client)
     )
     assert fd_resp.response_type == "kb_query"
-    assert "7.75%" in fd_resp.spoken_response
+    assert "seven point seven five percent" in fd_resp.spoken_response
     assert "2026-01-01" in fd_resp.spoken_response
     assert state.identified is False
     assert state.current_step == "completed"
@@ -376,8 +376,8 @@ def test_l0_interest_rate_fd_two_turn_tenure_savings_and_loan(
         process_turn(_make_event("Savings interest rate?", call_session_id="CS-RATE-1"), state, control_client=client)
     )
     assert savings_resp.response_type == "kb_query"
-    assert "₹1,00,000.00" in savings_resp.spoken_response
-    assert "3%" in savings_resp.spoken_response
+    assert "one lakh rupees" in savings_resp.spoken_response
+    assert "three percent" in savings_resp.spoken_response
 
     ask_loan = asyncio.run(
         process_turn(_make_event("What is the loan interest rate?", call_session_id="CS-RATE-1"), state, control_client=client)
@@ -389,7 +389,7 @@ def test_l0_interest_rate_fd_two_turn_tenure_savings_and_loan(
         process_turn(_make_event("Personal loan", call_session_id="CS-RATE-1"), state, control_client=client)
     )
     assert loan_resp.response_type == "kb_query"
-    assert "10.75% - 16.50% p.a." in loan_resp.spoken_response
+    assert "ten point seven five percent to sixteen point five zero percent p.a." in loan_resp.spoken_response
     assert state.current_step == "completed"
 
 
@@ -504,7 +504,7 @@ def test_rate_no_rate_refused_malformed_timeout_and_formatter_call(
         )
     )
     assert calls == [Operation.GET_RATE]
-    assert "11% p.a." in ok_resp.spoken_response
+    assert "eleven percent p.a." in ok_resp.spoken_response
 
 
 def test_human_handoff_success_refused_timeout_malformed_and_sanitized_context(
@@ -592,7 +592,7 @@ def test_human_handoff_success_refused_timeout_malformed_and_sanitized_context(
     )
     assert refused_resp.response_type == "workflow_unavailable"
     assert refused_state.handoff_completed is False
-    assert "couldn't connect" in refused_resp.spoken_response.lower()
+    assert "could not record" in refused_resp.spoken_response.lower()
 
     # 4. Timeout handoff
     def timeout_handler(req: httpx.Request, body: Any) -> httpx.Response:
@@ -1284,7 +1284,7 @@ def test_collecting_rate_parameters_followup_preserved_and_non_rate_interrupt_ha
     fd_ok = asyncio.run(
         process_turn(_make_event("12 months", call_session_id="CS-COLLECT-PRESERVE", turn_id="t2"), state, control_client=client)
     )
-    assert "7.25%" in fd_ok.spoken_response
+    assert "seven point two five percent" in fd_ok.spoken_response
     assert reqs[0]["body"]["operation"] == Operation.GET_RATE.value
 
     # Subsequent non-rate benefits question with spurious rate_product routes to SEARCH_KNOWLEDGE
@@ -1295,5 +1295,5 @@ def test_collecting_rate_parameters_followup_preserved_and_non_rate_interrupt_ha
             control_client=client,
         )
     )
-    assert "5% cashback" in kb_ok.spoken_response
+    assert "five percent cashback" in kb_ok.spoken_response
     assert reqs[1]["body"]["operation"] == Operation.SEARCH_KNOWLEDGE.value

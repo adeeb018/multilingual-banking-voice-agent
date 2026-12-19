@@ -23,6 +23,8 @@ from app.sanitization import (
 )
 
 if TYPE_CHECKING:
+    from app.nlu.schemas import SemanticContextHints
+    from app.response.kb_responder import GroundedOptionMetadata
     from app.state.conversation_state import ConversationState, MentionedOption
 
 _MAX_QUERY_LENGTH = 500
@@ -1230,3 +1232,540 @@ def apply_contextual_rate_defaults(
         elif _RATE_WORD_RE.search(transcript) and not extract_product_from_text(transcript)[1]:
             merged["rate_product"] = active_rate_product
     return merged
+
+
+def _validated_option_references(
+    raw_refs: Sequence[str],
+    *,
+    transcript: str,
+    state: ConversationState,
+) -> list[str]:
+    """Keep only product references backed by dialogue context or the current transcript."""
+    ctx = state.dialogue_context
+    known_context_map: dict[str, str] = {}
+    for opt in _ensure_context_options(state):
+        known_context_map[opt.name.lower()] = opt.name
+    for comp_name in ctx.comparison_set[:_MAX_COMPARISON_SET]:
+        if isinstance(comp_name, str) and comp_name.strip():
+            known_context_map.setdefault(comp_name.strip().lower(), comp_name.strip())
+    for active in (ctx.active_product, state.active_product):
+        if isinstance(active, str) and active.strip():
+            known_context_map.setdefault(active.strip().lower(), active.strip())
+
+    transcript_lower = transcript.lower()
+    explicit_in_transcript = {name.lower(): name for _, name in extract_all_products_from_text(transcript)}
+
+    validated: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_refs[:_MAX_COMPARISON_SET]:
+        cleaned = _clean_safe_query(raw)
+        if not cleaned or len(cleaned) > 80:
+            continue
+        low = cleaned.lower()
+        canonical: str | None = None
+        if low in known_context_map:
+            canonical = known_context_map[low]
+        elif low in explicit_in_transcript:
+            canonical = explicit_in_transcript[low]
+        elif len(low) >= 4 and re.search(rf"(?<!\w){re.escape(low)}(?!\w)", transcript_lower):
+            canonical = cleaned
+        else:
+            # Match distinctive core tokens only when present in the transcript itself.
+            for exp_low, exp_name in explicit_in_transcript.items():
+                if low == exp_low or (_core_tokens(cleaned) and _core_tokens(cleaned) == _core_tokens(exp_name)):
+                    canonical = exp_name
+                    break
+        if canonical and canonical.lower() not in seen:
+            seen.add(canonical.lower())
+            validated.append(canonical)
+    return validated
+
+
+_NON_DESCRIPTOR_MODIFIERS = frozenset(
+    {
+        "other", "first", "second", "third", "fourth", "last", "next", "previous",
+        "this", "that", "same", "new", "old", "main", "your", "my", "our", "any",
+        "some", "each", "every", "both", "all", "above", "below", "listed",
+        "mentioned", "best", "better", "cheaper", "cheapest", "lower", "lowest",
+        "higher", "highest", "savings", "current", "salary", "credit", "debit",
+        "prepaid", "fixed", "recurring", "term", "personal", "home", "housing",
+        "gold", "car", "auto", "vehicle", "education", "educational", "business",
+        "au", "bank", "account", "card", "loan", "deposit", "option", "plan",
+        "one", "which", "what", "about", "tell", "the", "a", "an", "for",
+    }
+)
+_MODIFIER_REF_RE = re.compile(
+    r"\bthe\s+([a-z][a-z\-]{2,24})\s+(?:one|option|account|card|deposit|loan|plan)\b",
+    re.I,
+)
+
+
+def _strip_product_mentions(text: str, product_name: str | None) -> str:
+    """Remove occurrences of ``product_name`` and its core tokens so self-words don't skew checks."""
+    cleaned = text
+    if product_name:
+        cleaned = re.sub(re.escape(product_name), " ", cleaned, flags=re.I)
+        for token in _core_tokens(product_name):
+            if len(token) >= 4:
+                cleaned = re.sub(rf"(?<!\w){re.escape(token)}(?!\w)", " ", cleaned, flags=re.I)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _detect_domain_mismatch(
+    *,
+    transcript: str,
+    resolved_query: str | None,
+    anchor_product: str | None,
+    anchor_topic: str | None,
+) -> tuple[bool, str | None]:
+    """Detect cross-domain topic shifts across languages using transcript and resolved query.
+
+    Returns ``(is_mismatch, inferred_new_topic)``. Skips utterances containing an explicit
+    pronoun, ordinal, correction, or continuation cue pointing back to the anchor.
+    """
+    if not anchor_topic:
+        return False, None
+    if (
+        _PRONOUN_OR_REF_RE.search(transcript)
+        or _PLURAL_PRONOUN_RE.search(transcript)
+        or _ORDINAL_RE.search(transcript)
+        or _CORRECTION_RE.search(transcript)
+        or _MORE_DETAILS_RE.search(transcript)
+    ):
+        return False, None
+    if anchor_product:
+        anchor_cores = _core_tokens(anchor_product)
+        tx_lower = transcript.lower()
+        if anchor_product.lower() in tx_lower or (
+            anchor_cores
+            and any(len(t) >= 4 and re.search(rf"(?<!\w){re.escape(t)}(?!\w)", tx_lower) for t in anchor_cores)
+        ):
+            return False, None
+
+    candidates = [transcript]
+    if resolved_query:
+        stripped = _strip_product_mentions(resolved_query, anchor_product)
+        if stripped:
+            candidates.append(stripped)
+
+    for candidate in candidates:
+        generic_topic = _infer_generic_topic(candidate)
+        if generic_topic is not None and generic_topic != anchor_topic:
+            return True, generic_topic
+        attr_topics = _attribute_topic_compatibility(candidate)
+        if attr_topics is not None and anchor_topic not in attr_topics:
+            inferred = next(iter(attr_topics)) if len(attr_topics) == 1 else None
+            return True, inferred
+        if _STANDALONE_SUBJECT_RE.search(candidate):
+            return True, None
+    return False, None
+
+
+def _extract_unverified_descriptor_modifier(
+    transcript: str,
+    options: Sequence[MentionedOption],
+) -> str | None:
+    """Detect an unsupported modifier qualifier (e.g., 'the X account') over active options."""
+    if len(options) < 2:
+        return None
+    # Prefer the caller's actual spoken modifier first so clarification never substitutes
+    # an unrelated synonym bucket (e.g., echoing "kids" for "student" or "salary" for "corporate").
+    for match in _MODIFIER_REF_RE.finditer(transcript):
+        mod = match.group(1).strip().lower()
+        if mod in _NON_DESCRIPTOR_MODIFIERS:
+            continue
+        evidenced = any(
+            mod in opt.name.lower() or any(mod in d.lower() for d in opt.descriptors)
+            for opt in options
+        )
+        if not evidenced:
+            return mod
+    # Fallback to structured descriptor tags for non-English or indirect phrasings.
+    requested = _extract_requested_descriptors(transcript)
+    for tag in requested:
+        if not any(tag in opt.descriptors for opt in options):
+            return tag.replace("_", " ")
+    return None
+
+
+def build_resolution_from_semantic(
+    transcript: str,
+    semantic: SemanticContextHints | None,
+    state: ConversationState,
+) -> FollowupResolution | None:
+    """Convert validated NLU ``SemanticContextHints`` into ``FollowupResolution``.
+
+    Returns ``None`` when semantic hints are missing or fail validation so the caller
+    falls back cleanly to deterministic ``resolve_followup_query()``.
+    """
+    if semantic is None:
+        return None
+    from app.nlu.schemas import ReferenceStatus
+
+    safe_transcript = _clean_safe_query(transcript) or ""
+    if not safe_transcript:
+        return None
+
+    if semantic.is_incomplete_fragment:
+        return FollowupResolution(
+            resolved_query=safe_transcript,
+            status=ResolutionStatus.UNRESOLVED,
+            incomplete_fragment=True,
+            confidence=0.2,
+        )
+
+    options = _ensure_context_options(state)
+    option_names = tuple(o.name for o in options)
+    ctx = state.dialogue_context
+    comparison_names = tuple(ctx.comparison_set[:_MAX_COMPARISON_SET]) or option_names[:_MAX_COMPARISON_SET]
+    anchor_product = ctx.active_product or state.active_product
+    current_topic = ctx.topic or state.current_topic
+    anchor_topic = current_topic or (_infer_topic_from_name(anchor_product) if anchor_product else None)
+
+    raw_desc = semantic.requested_descriptor
+    safe_descriptor: str | None = None
+    if isinstance(raw_desc, str) and raw_desc.strip():
+        cleaned_desc = _clean_safe_query(raw_desc)
+        if cleaned_desc and len(cleaned_desc) <= 60 and not contains_explicit_credential(cleaned_desc):
+            safe_descriptor = cleaned_desc
+
+    validated_refs = _validated_option_references(
+        semantic.referenced_options,
+        transcript=safe_transcript,
+        state=state,
+    )
+    # If the model claimed a RESOLVED reference to specific options and NONE passed validation
+    # (e.g., hallucinated product name), reject and fall back deterministically.
+    if (
+        semantic.reference_status is ReferenceStatus.RESOLVED
+        and semantic.referenced_options
+        and not validated_refs
+    ):
+        return None
+
+    if semantic.reference_status in {ReferenceStatus.AMBIGUOUS, ReferenceStatus.UNRESOLVED}:
+        if semantic.is_correction and anchor_product and len(options) >= 2:
+            remaining = [o.name for o in options if o.name.lower() != anchor_product.lower()]
+            if len(remaining) == 1:
+                chosen = remaining[0]
+                safe_resolved_corr = _clean_safe_query(semantic.resolved_query) if semantic.resolved_query else None
+                final_corr_query = safe_resolved_corr or f"Tell me about {chosen}"
+                return FollowupResolution(
+                    resolved_query=final_corr_query[:300],
+                    status=ResolutionStatus.RESOLVED,
+                    was_rewritten=True,
+                    inferred_topic=_infer_topic_from_name(chosen) or current_topic,
+                    inferred_product=chosen,
+                    confidence=0.92,
+                )
+            available = tuple(remaining) if remaining else option_names
+            return FollowupResolution(
+                resolved_query=safe_transcript,
+                status=ResolutionStatus.AMBIGUOUS,
+                ambiguous=True,
+                ambiguity_reason="ambiguous_correction",
+                requested_descriptor=safe_descriptor,
+                available_options=available,
+                confidence=0.3,
+            )
+        available = tuple(validated_refs) if validated_refs else option_names
+        if safe_descriptor and available:
+            reason = "descriptor_unverified"
+        elif semantic.is_correction and len(available) >= 2:
+            reason = "ambiguous_correction"
+        elif len(available) >= 2:
+            reason = "multiple_matches"
+        else:
+            reason = "no_anchor"
+        return FollowupResolution(
+            resolved_query=safe_transcript,
+            status=ResolutionStatus.AMBIGUOUS,
+            ambiguous=True,
+            ambiguity_reason=reason,
+            requested_descriptor=safe_descriptor,
+            available_options=available,
+            confidence=0.3,
+        )
+
+    # Consume semantic.is_correction even when reference_status was NONE or lacked refs.
+    if semantic.is_correction and not (semantic.reference_status is ReferenceStatus.RESOLVED and validated_refs):
+        if anchor_product and len(options) >= 2:
+            remaining = [o.name for o in options if o.name.lower() != anchor_product.lower()]
+            if len(remaining) == 1:
+                chosen = remaining[0]
+                safe_resolved_corr = _clean_safe_query(semantic.resolved_query) if semantic.resolved_query else None
+                final_corr_query = safe_resolved_corr or f"Tell me about {chosen}"
+                return FollowupResolution(
+                    resolved_query=final_corr_query[:300],
+                    status=ResolutionStatus.RESOLVED,
+                    was_rewritten=True,
+                    inferred_topic=_infer_topic_from_name(chosen) or current_topic,
+                    inferred_product=chosen,
+                    confidence=0.92,
+                )
+            if len(remaining) >= 2:
+                return FollowupResolution(
+                    resolved_query=safe_transcript,
+                    status=ResolutionStatus.AMBIGUOUS,
+                    ambiguous=True,
+                    ambiguity_reason="ambiguous_correction",
+                    available_options=tuple(remaining),
+                    confidence=0.3,
+                )
+        if len(options) >= 2:
+            return FollowupResolution(
+                resolved_query=safe_transcript,
+                status=ResolutionStatus.AMBIGUOUS,
+                ambiguous=True,
+                ambiguity_reason="ambiguous_correction",
+                available_options=option_names,
+                confidence=0.3,
+            )
+
+    safe_resolved = _clean_safe_query(semantic.resolved_query) if semantic.resolved_query else None
+    if safe_resolved and len(safe_resolved) > 300:
+        safe_resolved = safe_resolved[:300].strip()
+
+    # On a standalone topic switch, never allow stale active_product injection into resolved_query.
+    if semantic.is_topic_switch and not semantic.is_comparison:
+        unverified_mod = (
+            _extract_unverified_descriptor_modifier(safe_transcript, options)
+            if not extract_product_from_text(safe_transcript)[1]
+            else None
+        )
+        if unverified_mod is not None:
+            return FollowupResolution(
+                resolved_query=safe_transcript,
+                status=ResolutionStatus.AMBIGUOUS,
+                ambiguous=True,
+                ambiguity_reason="descriptor_unverified",
+                requested_descriptor=safe_descriptor or unverified_mod,
+                available_options=option_names,
+                confidence=0.3,
+            )
+        if (
+            safe_resolved
+            and anchor_product
+            and anchor_product.lower() in safe_resolved.lower()
+            and anchor_product.lower() not in safe_transcript.lower()
+        ):
+            safe_resolved = None
+        final_query = safe_resolved or safe_transcript
+        tx_topic, tx_explicit_product = extract_product_from_text(safe_transcript)
+        inferred_topic = tx_topic or _infer_generic_topic(final_query)
+        inferred_product = (
+            validated_refs[0]
+            if len(validated_refs) == 1
+            and (
+                semantic.reference_status is ReferenceStatus.RESOLVED
+                or validated_refs[0].lower() not in {o.name.lower() for o in options}
+            )
+            else (tx_explicit_product if is_specific_product(tx_explicit_product) else None)
+        )
+        return FollowupResolution(
+            resolved_query=final_query,
+            status=ResolutionStatus.RESOLVED,
+            was_rewritten=(final_query != safe_transcript),
+            inferred_topic=inferred_topic,
+            inferred_product=inferred_product,
+            confidence=0.92,
+        )
+
+    if semantic.is_comparison:
+        comp_opts_list = list(validated_refs[:_MAX_COMPARISON_SET])
+        if len(comp_opts_list) < 2:
+            # General fallback: extract explicit product names directly from transcript
+            # (or only known/transcript-backed products from resolved_query).
+            tx_products = [name for _, name in extract_all_products_from_text(safe_transcript)]
+            if len(tx_products) >= 2:
+                comp_opts_list = tx_products[:_MAX_COMPARISON_SET]
+            elif len(comparison_names) >= 2 and not tx_products:
+                comp_opts_list = list(comparison_names[:_MAX_COMPARISON_SET])
+        if len(comp_opts_list) < 2:
+            return None
+        comp_opts = tuple(comp_opts_list[:_MAX_COMPARISON_SET])
+        final_query = safe_resolved or safe_transcript
+        return FollowupResolution(
+            resolved_query=final_query,
+            status=ResolutionStatus.RESOLVED,
+            was_rewritten=(final_query != safe_transcript),
+            is_comparison=True,
+            comparison_options=comp_opts,
+            available_options=comp_opts,
+            inferred_topic=_infer_topic_from_name(comp_opts[0]) or current_topic,
+            confidence=0.95,
+        )
+
+    if semantic.reference_status is ReferenceStatus.RESOLVED and validated_refs:
+        if len(validated_refs) == 1:
+            target_product = validated_refs[0]
+            target_topic = _infer_topic_from_name(target_product) or anchor_topic
+            # Deterministic cross-domain topic-switch guardrail (works across EN/HI/Hinglish/ML
+            # because it checks both original transcript and product-stripped resolved_query).
+            is_mismatch, new_topic = _detect_domain_mismatch(
+                transcript=safe_transcript,
+                resolved_query=safe_resolved,
+                anchor_product=target_product,
+                anchor_topic=target_topic,
+            )
+            if is_mismatch:
+                return FollowupResolution(
+                    resolved_query=safe_transcript,
+                    status=ResolutionStatus.RESOLVED,
+                    was_rewritten=False,
+                    inferred_topic=new_topic,
+                    inferred_product=None,
+                    confidence=0.88,
+                )
+            final_query = safe_resolved or safe_transcript
+            return FollowupResolution(
+                resolved_query=final_query,
+                status=ResolutionStatus.RESOLVED,
+                was_rewritten=(final_query != safe_transcript),
+                inferred_topic=target_topic,
+                inferred_product=target_product,
+                confidence=0.95,
+            )
+        comp_opts = tuple(validated_refs[:_MAX_COMPARISON_SET])
+        final_query = safe_resolved or safe_transcript
+        return FollowupResolution(
+            resolved_query=final_query,
+            status=ResolutionStatus.RESOLVED,
+            was_rewritten=(final_query != safe_transcript),
+            is_comparison=True,
+            comparison_options=comp_opts,
+            available_options=comp_opts,
+            inferred_topic=_infer_topic_from_name(comp_opts[0]) or current_topic,
+            confidence=0.92,
+        )
+
+    # Standalone NONE turn: never attach unrelated prior options or hallucinated products,
+    # and catch unsupported descriptive qualifiers over an active multi-option list.
+    if semantic.reference_status is ReferenceStatus.NONE:
+        topic, explicit_product = extract_product_from_text(safe_transcript)
+        if not is_specific_product(explicit_product):
+            unverified_mod = (
+                _extract_unverified_descriptor_modifier(safe_transcript, options)
+                if explicit_product is None
+                else None
+            )
+            if unverified_mod is not None:
+                return FollowupResolution(
+                    resolved_query=safe_transcript,
+                    status=ResolutionStatus.AMBIGUOUS,
+                    ambiguous=True,
+                    ambiguity_reason="descriptor_unverified",
+                    requested_descriptor=safe_descriptor or unverified_mod,
+                    available_options=option_names,
+                    confidence=0.3,
+                )
+        final_query = safe_resolved or safe_transcript
+        if (
+            final_query != safe_transcript
+            and anchor_product
+            and anchor_product.lower() in final_query.lower()
+            and anchor_product.lower() not in safe_transcript.lower()
+        ):
+            final_query = safe_transcript
+        return FollowupResolution(
+            resolved_query=final_query,
+            status=ResolutionStatus.RESOLVED,
+            was_rewritten=(final_query != safe_transcript),
+            inferred_topic=topic or _infer_generic_topic(safe_transcript),
+            inferred_product=explicit_product if is_specific_product(explicit_product) else None,
+            confidence=0.95,
+        )
+
+    return None
+
+
+def record_kb_turn_context_from_metadata(
+    state: ConversationState,
+    *,
+    resolved_query: str,
+    mentioned_options: Sequence[GroundedOptionMetadata],
+    inferred_topic: str | None = None,
+    inferred_product: str | None = None,
+    is_comparison: bool = False,
+) -> bool:
+    """Update ``DialogueContext`` from validated KB generation metadata.
+
+    Returns ``True`` when metadata was applied; ``False`` when empty so caller can
+    fall back to deterministic ``record_kb_turn_context()``.
+    """
+    if not mentioned_options:
+        return False
+    from app.state.conversation_state import MentionedOption as _MentionedOption
+
+    ctx = state.dialogue_context
+    options: list[_MentionedOption] = []
+    for order_idx, item in enumerate(mentioned_options[:_MAX_MENTIONED_OPTIONS]):
+        safe_name = _clean_safe_query(item.name)
+        if not safe_name or not is_specific_product(safe_name):
+            continue
+        options.append(
+            _MentionedOption(
+                name=safe_name[:80],
+                topic=_infer_topic_from_name(safe_name),
+                source_order=order_idx,
+                descriptors=tuple(item.descriptors[:8]),
+            )
+        )
+    if not options:
+        return False
+
+    topic = inferred_topic or options[0].topic
+    if topic and topic != ctx.topic:
+        ctx.attributes = {}
+        ctx.comparison_set = []
+        ctx.mentioned_options = []
+        ctx.active_product = None
+        ctx.last_answer_was_list = False
+        ctx.topic = topic
+
+    safe_q = _clean_safe_query(resolved_query)
+    if safe_q:
+        ctx.last_resolved_question = safe_q[:300]
+
+    if len(options) >= 2:
+        existing_names = {o.name.lower() for o in ctx.mentioned_options}
+        is_drilldown_into_existing = (
+            not is_comparison
+            and is_specific_product(inferred_product)
+            and (inferred_product or "").lower() in existing_names
+            and len(ctx.mentioned_options) >= 2
+        )
+        if is_drilldown_into_existing:
+            ctx.active_product = inferred_product
+        else:
+            ctx.mentioned_options = options
+            ctx.comparison_set = [opt.name for opt in options][:_MAX_COMPARISON_SET]
+            ctx.last_answer_was_list = True
+            if is_specific_product(inferred_product) and not is_comparison:
+                ctx.active_product = inferred_product
+            else:
+                ctx.active_product = None
+        ctx.context_confidence = 0.95
+        ctx.ambiguity_reason = None
+    else:
+        single = options[0]
+        existing_names = {o.name.lower() for o in ctx.mentioned_options}
+        target_in_existing = (
+            is_specific_product(inferred_product)
+            and (inferred_product or "").lower() in existing_names
+            and len(ctx.mentioned_options) >= 2
+        )
+        if target_in_existing:
+            ctx.active_product = inferred_product
+        else:
+            ctx.active_product = single.name
+            if not is_specific_product(inferred_product) or single.name.lower() == (inferred_product or "").lower():
+                if len(ctx.mentioned_options) < 2 or single.name.lower() not in existing_names:
+                    ctx.mentioned_options = options
+                    ctx.comparison_set = []
+                    ctx.last_answer_was_list = False
+        ctx.context_confidence = 1.0
+        ctx.ambiguity_reason = None
+
+    _sync_legacy_context_fields(state)
+    return True

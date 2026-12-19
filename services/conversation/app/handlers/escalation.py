@@ -122,19 +122,31 @@ _ML_HUMAN_REQUEST_RE = re.compile(
 # Distinguish unambiguous live-transfer commands from polite info-seeking questions
 # such as "Can I speak with a specialist about home loans?".
 _DIRECT_TRANSFER_VERB_RE = re.compile(
-    r"\b(?:connect|transfer|route|forward|escalate|patch|put\s+(?:me|my\s+call|this\s+call|us)\s+through|hand\s*(?:me\s+)?over|hand\s*off)\b",
+    r"(?:"
+    r"\b(?:connect|transfer|route|forward|escalate|patch|put\s+(?:me|my\s+call|this\s+call|us)\s+through|hand\s*(?:me\s+)?over|hand\s*off)\b"
+    r"|\b(?:connect|transfer|jodo|jod|mila|milao)\s+(?:karo|kijiye|kardo|kar\s+do|kar\s+dijiye)\b"
+    r"|(?:कनेक्ट|ट्रांसफर|जोड़)\s*(?:करो|कीजिए|कर\s*दो|कर\s*दीजिए|करवा|करना)"
+    r"|(?:കണക്ട്|കണക്റ്റ്|ബന്ധിപ്പിക്ക|ട്രാൻസ്ഫർ|മാറ്റ|കൈമാറ)"
+    r")",
     flags=re.IGNORECASE,
 )
 _EXPLICIT_HUMAN_ONLY_RE = re.compile(
-    r"\b(?:human|real\s+person|real\s+agent|live\s+agent|customer\s+(?:care|support|service|executive|representative|agent))\b",
+    r"(?:"
+    r"\b(?:human|real\s+person|real\s+agent|live\s+agent|customer\s+(?:care|support|service|executive|representative|agent)|insaan|insan)\b"
+    r"|(?:कस्टमर\s*(?:केयर|सपोर्ट|एग्जीक्यूटिव|एग्ज़िक्यूटिव|प्रतिनिधि|एजेंट)|ग्राहक\s*(?:सहायता|सेवा|प्रतिनिधि)|इंसान|मानव|असली\s+व्यक्ति)"
+    r"|(?:കസ്റ്റമർ\s*(?:കെയർ|സപ്പോർട്ട്|എക്സിക്യൂട്ടീവ്|പ്രതിനിധി|ഏജന്റ്)|മനുഷ്യൻ|മനുഷ്യനുമായി)"
+    r")",
     flags=re.IGNORECASE,
 )
 _INFO_TOPIC_QUALIFIED_RE = re.compile(
-    r"\b(?:about|regarding|for|on|concerning)\s+(?:a\s+|an\s+|the\s+|my\s+|our\s+)?"
-    r"(?:(?:home|personal|gold|car|auto|vehicle|education|educational|business)\s+)?"
-    r"(?:loans?|credit\s+cards?|debit\s+cards?|cards?|savings?\s+accounts?|current\s+accounts?|accounts?"
-    r"|fixed\s+deposits?|recurring\s+deposits?|fds?|rds?|deposits?|interest\s+rates?|rates?"
-    r"|fees?|charges?|eligibility|benefits?|features?|products?|schemes?|plans?|mortgage|insurance|investments?|mutual\s+funds?)\b",
+    r"(?:"
+    r"\b(?:about|regarding|for|on|concerning)\s+(?:[a-z]+\s+){0,2}(?:a\s+|an\s+|the\s+|my\s+|our\s+)?"
+    r"(?:(?:home|personal|gold|car|auto|vehicle|education|educational|business|net|mobile|internet|savings?|current|salary|fixed|recurring|credit|debit)\s+)?"
+    r"(?:loans?|cards?|accounts?|deposits?|fds?|rds?|rates?|fees?|charges?|eligibility|benefits?|features?|products?|schemes?|plans?|mortgage|insurance|investments?|mutual\s+funds?|banking|login|statements?|policies?|policy)\b"
+    r"|\b(?:ke\s+baare\s+mein|ke\s+bare\s+me|ke\s+liye|related\s+to)\b"
+    r"|(?:के\s+बारे\s+में|के\s+विषय\s+में|से\s+संबंधित)"
+    r"|(?:കുറിച്ച്|സംബന്ധിച്ച്|പറ്റി)"
+    r")",
     flags=re.IGNORECASE,
 )
 
@@ -194,8 +206,8 @@ def detect_explicit_human_request(transcript: str) -> bool:
     """Return True when the caller explicitly asks to speak with a human executive.
 
     Deterministic and LLM-independent across English, Hindi, Hinglish, and Malayalam.
-    Leaves polite topic-qualified info-seeking questions (e.g., "Can I speak with a
-    specialist about home loans?") to NLU instead of triggering an immediate transfer.
+    Leaves polite topic-qualified info-seeking specialist/advisor questions across all
+    four languages to NLU instead of triggering an immediate live transfer.
     """
     cleaned = _normalize_text(transcript)
     if not cleaned:
@@ -204,21 +216,22 @@ def detect_explicit_human_request(transcript: str) -> bool:
         return True
     if _NEGATED_TRANSFER_RE.search(cleaned):
         return False
-    en_match = bool(_EN_TALK_OR_CONNECT_RE.search(cleaned))
+    matched_any = bool(
+        _EN_TALK_OR_CONNECT_RE.search(cleaned)
+        or _HINGLISH_HUMAN_REQUEST_RE.search(cleaned)
+        or _HI_HUMAN_REQUEST_RE.search(cleaned)
+        or _ML_HUMAN_REQUEST_RE.search(cleaned)
+    )
+    if not matched_any:
+        return False
     if (
-        en_match
-        and _INFO_TOPIC_QUALIFIED_RE.search(cleaned)
+        _INFO_TOPIC_QUALIFIED_RE.search(cleaned)
         and not _DIRECT_TRANSFER_VERB_RE.search(cleaned)
         and not _EXPLICIT_HUMAN_ONLY_RE.search(cleaned)
         and detect_handoff_reason_from_text(cleaned) is None
     ):
         return False
-    return bool(
-        en_match
-        or _HINGLISH_HUMAN_REQUEST_RE.search(cleaned)
-        or _HI_HUMAN_REQUEST_RE.search(cleaned)
-        or _ML_HUMAN_REQUEST_RE.search(cleaned)
-    )
+    return True
 
 
 def detect_handoff_reason_from_text(transcript: str) -> str | None:

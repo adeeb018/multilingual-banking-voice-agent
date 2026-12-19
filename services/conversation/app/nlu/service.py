@@ -12,11 +12,18 @@ from app.nlu.schemas import (
     Intent,
     NLUEntities,
     NLUInput,
+    NLUOptionSummary,
     NLUResult,
     NLUWorkflowContext,
+    SemanticContextHints,
     Sentiment,
 )
-from app.sanitization import is_ambiguous_four_digit_input, sanitize_text
+from app.sanitization import (
+    contains_explicit_credential,
+    is_ambiguous_four_digit_input,
+    redact_mobile_numbers,
+    sanitize_text,
+)
 from app.state.conversation_state import ConversationState
 
 _INACTIVE_STEPS = frozenset(
@@ -63,6 +70,63 @@ def _sanitize_for_model(
         allow_explicit_card_suffix=allow_explicit_card_suffix,
         preserve_amounts=True,
     )
+
+
+def _sanitize_semantic_text(text: str | None, *, max_length: int) -> str | None:
+    if not isinstance(text, str):
+        return None
+    cleaned = sanitize_text(
+        redact_mobile_numbers(text),
+        allow_explicit_card_suffix=False,
+        preserve_amounts=True,
+    ).strip()
+    if not cleaned or "[REDACTED]" in cleaned and not cleaned.replace("[REDACTED]", "").strip(" .,;:!?-"):
+        return None
+    if contains_explicit_credential(cleaned):
+        return None
+    return cleaned[:max_length].strip() or None
+
+
+def _sanitize_semantic_hints(semantic: SemanticContextHints | None) -> SemanticContextHints | None:
+    if semantic is None:
+        return None
+    safe_query = _sanitize_semantic_text(semantic.resolved_query, max_length=300)
+    safe_descriptor = _sanitize_semantic_text(semantic.requested_descriptor, max_length=60)
+    safe_refs: list[str] = []
+    seen_refs: set[str] = set()
+    for raw_ref in semantic.referenced_options[:5]:
+        cleaned = _sanitize_semantic_text(raw_ref, max_length=80)
+        if cleaned and cleaned.lower() not in seen_refs:
+            seen_refs.add(cleaned.lower())
+            safe_refs.append(cleaned)
+    return SemanticContextHints(
+        resolved_query=safe_query,
+        referenced_options=safe_refs,
+        reference_status=semantic.reference_status,
+        is_comparison=semantic.is_comparison,
+        is_correction=semantic.is_correction,
+        is_topic_switch=semantic.is_topic_switch,
+        is_rate_query=semantic.is_rate_query,
+        frustration_detected=semantic.frustration_detected,
+        is_incomplete_fragment=semantic.is_incomplete_fragment,
+        requested_descriptor=safe_descriptor,
+        is_info_seeking_specialist=semantic.is_info_seeking_specialist,
+    )
+
+
+def _build_option_summaries(state: ConversationState) -> list[NLUOptionSummary]:
+    summaries: list[NLUOptionSummary] = []
+    for opt in state.dialogue_context.mentioned_options[:6]:
+        safe_name = _sanitize_semantic_text(opt.name, max_length=80)
+        if not safe_name:
+            continue
+        safe_descs: list[str] = []
+        for desc in opt.descriptors[:8]:
+            clean_desc = _sanitize_semantic_text(desc, max_length=32)
+            if clean_desc:
+                safe_descs.append(clean_desc.lower())
+        summaries.append(NLUOptionSummary(name=safe_name, descriptors=safe_descs))
+    return summaries
 
 
 class NLUService:
@@ -122,6 +186,7 @@ class NLUService:
                     if state.dialogue_context.mentioned_options
                     else list(state.recent_options[:6])
                 ),
+                option_summaries=_build_option_summaries(state),
                 comparison_set=list(state.dialogue_context.comparison_set[:5]),
                 pending_clarification=state.pending_clarification_product is not None,
                 pending_escalation=state.pending_escalation,
@@ -131,12 +196,18 @@ class NLUService:
         try:
             raw_result = await self._provider_client.generate_json(nlu_input)
             if isinstance(raw_result, NLUResult):
-                return raw_result
-            if isinstance(raw_result, dict):
-                return NLUResult.model_validate(raw_result)
-            if not isinstance(raw_result, str) or not raw_result.strip():
+                validated = raw_result
+            elif isinstance(raw_result, dict):
+                validated = NLUResult.model_validate(raw_result)
+            elif not isinstance(raw_result, str) or not raw_result.strip():
                 raise NLUInvalidOutputError("NLU provider returned empty output.")
-            return NLUResult.model_validate_json(raw_result)
+            else:
+                validated = NLUResult.model_validate_json(raw_result)
+            if validated.semantic is not None:
+                return validated.model_copy(
+                    update={"semantic": _sanitize_semantic_hints(validated.semantic)}
+                )
+            return validated
         except NLUInvalidOutputError:
             raise
         except (ValidationError, json.JSONDecodeError, TypeError, ValueError) as exc:

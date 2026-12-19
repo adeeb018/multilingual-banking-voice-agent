@@ -71,6 +71,7 @@ class OpenRouterClient:
             user_content=nlu_input.model_dump_json(),
             response_model=NLUResult,
             schema_name="NLUResult",
+            required_non_null_fields=("semantic",),
         )
 
     async def generate_structured(
@@ -81,6 +82,7 @@ class OpenRouterClient:
         response_model: type[BaseModel],
         schema_name: str,
         max_tokens: int | None = None,
+        required_non_null_fields: tuple[str, ...] = (),
     ) -> str:
         """Request strict schema-constrained JSON using the configured OpenRouter client."""
         if not self._api_key:
@@ -106,7 +108,10 @@ class OpenRouterClient:
                     "json_schema": {
                         "name": schema_name,
                         "strict": True,
-                        "schema": _strict_json_schema(response_model),
+                        "schema": _strict_json_schema(
+                            response_model,
+                            required_non_null_fields=required_non_null_fields,
+                        ),
                     },
                 },
                 extra_body={"provider": {"require_parameters": True}},
@@ -236,11 +241,23 @@ def _raise_controlled_api_error(error: Exception) -> None:
     ) from error
 
 
-def _strict_json_schema(schema_model: type[BaseModel] = NLUResult) -> dict[str, Any]:
-    """Make Pydantic's generated schema conform to strict JSON-schema rules."""
+def _strict_json_schema(
+    schema_model: type[BaseModel] = NLUResult,
+    *,
+    required_non_null_fields: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Make Pydantic's generated schema conform to strict JSON-schema rules.
+
+    Fields listed in ``required_non_null_fields`` have ``{"type": "null"}`` unwrapped
+    from their ``anyOf`` union so providers like OpenAI/OpenRouter always emit the
+    structured object while keeping Python model defaults backward-compatible.
+    """
     schema = schema_model.model_json_schema()
 
     def require_all_properties(node: dict[str, Any]) -> None:
+        # OpenAI/Azure strict JSON schema rejects sibling keywords (e.g. "default") on "$ref" nodes.
+        if "$ref" in node and "default" in node:
+            node.pop("default", None)
         properties = node.get("properties")
         if isinstance(properties, dict):
             node["required"] = list(properties)
@@ -263,4 +280,20 @@ def _strict_json_schema(schema_model: type[BaseModel] = NLUResult) -> dict[str, 
             require_all_properties(items)
 
     require_all_properties(schema)
+
+    root_props = schema.get("properties")
+    if isinstance(root_props, dict):
+        for field_name in required_non_null_fields:
+            field_schema = root_props.get(field_name)
+            if isinstance(field_schema, dict) and isinstance(field_schema.get("anyOf"), list):
+                non_null = [
+                    branch
+                    for branch in field_schema["anyOf"]
+                    if not (isinstance(branch, dict) and branch.get("type") == "null")
+                ]
+                if len(non_null) == 1:
+                    unwrapped = dict(non_null[0])
+                    unwrapped.pop("default", None)
+                    root_props[field_name] = unwrapped
+
     return schema

@@ -1128,6 +1128,8 @@ async def process_turn(
     )
     if cooldown_before > 0 and state.escalation_declined_cooldown == cooldown_before:
         tick_escalation_cooldown(state)
+    if response.response_type != ResponseType.HUMAN_TRANSFER:
+        state.handoff_flow_active = False
     return response
 
 
@@ -1402,7 +1404,9 @@ async def _process_turn_inner(
         result.intent in {Intent.UNKNOWN, Intent.OTHER_BANKING_ACTION}
         and can_offer_proactive_escalation(state)
     ):
-        has_explicit_frustration = detect_frustration_signal(event.transcript)
+        has_explicit_frustration = detect_frustration_signal(event.transcript) or bool(
+            result.semantic is not None and result.semantic.frustration_detected
+        )
         has_sentiment_frustration = (
             result.sentiment == Sentiment.NEGATIVE
             and (
@@ -1423,7 +1427,15 @@ async def _process_turn_inner(
                 nlu_language=result.language,
             )
 
-    decision = route_intent(result, state)
+    allow_specialist_info_route = (
+        detect_handoff_reason_from_text(event.transcript) is None
+        and not detect_explicit_human_request(event.transcript)
+    )
+    decision = route_intent(
+        result,
+        state,
+        allow_specialist_info_route=allow_specialist_info_route,
+    )
 
     # An explicit new non-KB topic switch or cancellation supersedes any suspended KB side-turn workflow.
     if (

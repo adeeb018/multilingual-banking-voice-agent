@@ -288,8 +288,8 @@ def test_1_anonymous_general_kb_and_rate_question_against_real_control(
 
     assert reply.turn_id == "t1"
     assert reply.response_type is ResponseType.KB_QUERY
-    assert "7.25%" in reply.spoken_response
-    assert "7.75%" in reply.spoken_response
+    assert "seven point two five percent" in reply.spoken_response
+    assert "seven point seven five percent" in reply.spoken_response
     assert section_a.delete(f"/sessions/{call_id}").status_code == 204
 
 

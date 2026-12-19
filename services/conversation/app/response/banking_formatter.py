@@ -1351,6 +1351,8 @@ class BankingResponseFormatter:
         self,
         data: Mapping[str, Any] | ControlResponse | None,
         language: str,
+        *,
+        spoken: bool = False,
     ) -> LocalizedResponse:
         if isinstance(data, ControlResponse) and data.status is not ControlStatus.SUCCESS:
             if data.error_code == "no_rate":
@@ -1362,12 +1364,21 @@ class BankingResponseFormatter:
 
         product = _safe_str(payload.get("product"))
         if product in _RATE_PRODUCT_LABELS:
-            return self._format_fd_rate(payload, product, language)
-        if product == "savings":
-            return self._format_savings_rate(payload, language)
-        if product == "loan":
-            return self._format_loan_rate(payload, language)
-        return self._render(ResponseKey.RATE_UNAVAILABLE, language)
+            result = self._format_fd_rate(payload, product, language)
+        elif product == "savings":
+            result = self._format_savings_rate(payload, language)
+        elif product == "loan":
+            result = self._format_loan_rate(payload, language)
+        else:
+            return self._render(ResponseKey.RATE_UNAVAILABLE, language)
+        if spoken:
+            from app.response.spoken_numbers import format_spoken_text
+
+            return LocalizedResponse(
+                format_spoken_text(result.text, result.language),
+                result.language,
+            )
+        return result
 
     def _format_fd_rate(
         self,

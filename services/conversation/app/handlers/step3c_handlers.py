@@ -19,7 +19,9 @@ from app.control_client import ControlClient, ControlClientError
 from app.handlers.context_manager import (
     ResolutionStatus,
     apply_contextual_rate_defaults,
+    build_resolution_from_semantic,
     record_kb_turn_context,
+    record_kb_turn_context_from_metadata,
     resolve_followup_query,
     update_topic_context,
 )
@@ -74,10 +76,19 @@ _NON_RATE_INTENT_CUE_RE = re.compile(
 )
 
 
-def _should_route_to_rate_lookup(query_text: str, *, continuing: bool) -> bool:
-    """Confirm rate intent before routing a KB_QUERY to GET_RATE."""
+def _should_route_to_rate_lookup(
+    query_text: str,
+    *,
+    continuing: bool,
+    semantic_is_rate_query: bool | None = None,
+) -> bool:
+    """Confirm rate intent using semantic signal with deterministic safety guards."""
     has_rate_cue = bool(_RATE_INTENT_CUE_RE.search(query_text))
     has_non_rate_cue = bool(_NON_RATE_INTENT_CUE_RE.search(query_text))
+    if semantic_is_rate_query is True:
+        # Trust semantic rate intent for paraphrased/multilingual queries unless
+        # clear non-rate cues appear without any rate cue.
+        return not (has_non_rate_cue and not has_rate_cue)
     if continuing:
         return not (has_non_rate_cue and not has_rate_cue)
     return has_rate_cue and not has_non_rate_cue
@@ -162,10 +173,16 @@ async def handle_human_handoff(
         explicit_reason=explicit_reason,
     )
     context_key = f"{handoff_args['reason']}:{handoff_args['intent']}"
+    same_context = state.handoff_context_key == context_key
+    immediate_generic_followup = (
+        state.handoff_flow_active
+        and handoff_args["reason"] == "customer_request"
+        and state.handoff_reason == "not_understood"
+    )
     if (
         state.handoff_completed
         and state.handoff_queue
-        and state.handoff_context_key == context_key
+        and (same_context or immediate_generic_followup)
     ):
         localized = banking_formatter.format_human_handoff(
             {"transfer_to": state.handoff_queue, "handoff_id": state.handoff_id},
@@ -191,6 +208,7 @@ async def handle_human_handoff(
         state.handoff_completed = False
         state.handoff_status = "failed"
         state.handoff_reason = handoff_args["reason"]
+        state.handoff_flow_active = False
         return build_localized_response(
             event,
             state,
@@ -213,6 +231,7 @@ async def handle_human_handoff(
                 raw_id.strip() if isinstance(raw_id, str) and raw_id.strip() else None
             )
             state.handoff_context_key = context_key
+            state.handoff_flow_active = True
             reset_failure_counters(state)
             localized = banking_formatter.format_human_handoff(ctrl_resp, language)
             return build_text_response(
@@ -227,6 +246,7 @@ async def handle_human_handoff(
         state.handoff_completed = False
         state.handoff_status = "uncertain"
         state.handoff_reason = handoff_args["reason"]
+        state.handoff_flow_active = False
         return build_localized_response(
             event,
             state,
@@ -238,6 +258,7 @@ async def handle_human_handoff(
     state.handoff_completed = False
     state.handoff_status = "failed"
     state.handoff_reason = handoff_args["reason"]
+    state.handoff_flow_active = False
     return build_localized_response(
         event,
         state,
@@ -359,7 +380,7 @@ async def _execute_rate_lookup(
             state.backend_failures >= settings.escalation_backend_failure_threshold
             and can_offer_proactive_escalation(state)
         ):
-            offer_escalation(state, reason="customer_request")
+            offer_escalation(state, reason="not_understood")
             return build_localized_response(
                 event,
                 state,
@@ -412,10 +433,15 @@ async def _execute_rate_lookup(
         ctrl_resp,
         language,
     )
+    out_text = localized.text
+    if settings.spoken_number_formatting:
+        from app.response.spoken_numbers import format_spoken_text
+
+        out_text = format_spoken_text(out_text, localized.language)
     return build_text_response(
         event,
         state,
-        text=localized.text,
+        text=out_text,
         language=localized.language,
         response_type=ResponseType.KB_QUERY,
     )
@@ -438,7 +464,8 @@ async def _execute_kb_search(
     )
     raw_query = query_override if query_override is not None else event.transcript
     sanitized_raw = _sanitize_kb_query(raw_query)
-    _complete_workflow(state)
+    if state.pending_action is None:
+        _complete_workflow(state)
     if sanitized_raw is None:
         return build_localized_response(
             event,
@@ -457,7 +484,10 @@ async def _execute_kb_search(
         inferred_product: str | None = active_product_hint
         is_comparison = False
     else:
-        resolution = resolve_followup_query(sanitized_raw, state)
+        semantic_hints = result.semantic if result is not None else None
+        resolution = build_resolution_from_semantic(sanitized_raw, semantic_hints, state)
+        if resolution is None:
+            resolution = resolve_followup_query(sanitized_raw, state)
         if resolution.incomplete_fragment:
             state.dialogue_context.ambiguity_reason = "incomplete_fragment"
             state.dialogue_context.context_confidence = resolution.confidence
@@ -541,7 +571,7 @@ async def _execute_kb_search(
             state.backend_failures >= settings.escalation_backend_failure_threshold
             and can_offer_proactive_escalation(state)
         ):
-            offer_escalation(state, reason="customer_request")
+            offer_escalation(state, reason="not_understood")
             return build_localized_response(
                 event,
                 state,
@@ -580,7 +610,29 @@ async def _execute_kb_search(
                 nlu_language=nlu_lang,
             )
         if can_offer_proactive_escalation(state):
-            offer_escalation(state, reason="customer_request")
+            offer_escalation(state, reason="not_understood")
+            return build_localized_response(
+                event,
+                state,
+                ResponseKey.KB_EMPTY_OFFER,
+                ResponseType.KB_QUERY,
+                nlu_language=nlu_lang,
+            )
+        if state.handoff_completed:
+            return build_localized_response(
+                event,
+                state,
+                ResponseKey.KB_EMPTY_HANDOFF_RECORDED,
+                ResponseType.KB_QUERY,
+                nlu_language=nlu_lang,
+            )
+        return build_localized_response(
+            event,
+            state,
+            ResponseKey.KB_EMPTY,
+            ResponseType.KB_QUERY,
+            nlu_language=nlu_lang,
+        )
     elif kb_result.used_fallback:
         if ctrl_resp.status is not ControlStatus.SUCCESS:
             state.backend_failures += 1
@@ -589,7 +641,7 @@ async def _execute_kb_search(
                 state.backend_failures >= settings.escalation_backend_failure_threshold
                 and can_offer_proactive_escalation(state)
             ):
-                offer_escalation(state, reason="customer_request")
+                offer_escalation(state, reason="not_understood")
                 return build_localized_response(
                     event,
                     state,
@@ -604,20 +656,34 @@ async def _execute_kb_search(
             if isinstance(ctrl_resp.data, Mapping) and isinstance(ctrl_resp.data.get("passages"), list)
             else None
         )
-        record_kb_turn_context(
+        applied_metadata = record_kb_turn_context_from_metadata(
             state,
             resolved_query=sanitized_query,
-            answer_text=kb_result.text,
-            passages=raw_passages,
+            mentioned_options=kb_result.mentioned_options,
             inferred_topic=inferred_topic,
             inferred_product=inferred_product,
-            is_comparison=is_comparison,
+            is_comparison=is_comparison or kb_result.comparison_performed,
         )
+        if not applied_metadata:
+            record_kb_turn_context(
+                state,
+                resolved_query=sanitized_query,
+                answer_text=kb_result.text,
+                passages=raw_passages,
+                inferred_topic=inferred_topic,
+                inferred_product=inferred_product,
+                is_comparison=is_comparison,
+            )
 
+    out_text = (
+        kb_result.spoken_text
+        if settings.spoken_number_formatting and kb_result.spoken_text
+        else kb_result.text
+    )
     return build_text_response(
         event,
         state,
-        text=kb_result.text,
+        text=out_text,
         language=kb_result.language,
         response_type=ResponseType.KB_QUERY,
     )
@@ -660,12 +726,14 @@ async def _handle_kb_or_rate_turn(
         state.entities = apply_contextual_rate_defaults(state, state.entities, effective_query)
         inferred_rate_followup = not had_rate_product and bool(state.entities.get("rate_product"))
     rate_product = state.entities.get("rate_product")
+    semantic_is_rate = result.semantic.is_rate_query if result.semantic is not None else None
     if (
         isinstance(rate_product, str)
         and rate_product.strip()
         and _should_route_to_rate_lookup(
             effective_query,
             continuing=continuing or inferred_rate_followup,
+            semantic_is_rate_query=semantic_is_rate,
         )
     ):
         return await _execute_rate_lookup(

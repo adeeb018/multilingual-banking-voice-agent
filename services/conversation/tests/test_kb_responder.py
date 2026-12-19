@@ -173,7 +173,7 @@ def test_insufficient_irrelevant_and_contradictory_passages_return_safe_unavaila
         )
         assert result.used_fallback is True
         assert result.insufficient_evidence is True
-        assert "support agent" in result.text.lower()
+        assert "could not find specific details" in result.text.lower()
 
 
 def test_unsupported_banking_claims_unknown_sources_and_prompt_leakage_rejected() -> None:
@@ -277,7 +277,7 @@ def test_empty_malformed_and_provider_failures_fall_back_deterministically() -> 
         # Deterministic fallback formats authoritative passage text (never fabricates)
         assert (
             "NEFT transfers are available 24x7." in result.text
-            or "support agent" in result.text.lower()
+            or "could not find specific details" in result.text.lower()
         )
 
 
@@ -339,13 +339,17 @@ def test_reuses_existing_openrouter_and_gemini_clients_and_schemas() -> None:
     # 1. Schema compatibility for both OpenRouter strict schema and Gemini response_schema
     or_schema = _strict_json_schema(KBGroundedAnswer)
     assert or_schema["additionalProperties"] is False
-    assert set(or_schema["required"]) == {
+    expected_kb_keys = {
         "answer",
         "grounded",
         "insufficient_evidence",
         "contradictory",
         "used_source_ids",
+        "mentioned_options",
+        "comparison_performed",
+        "comparison_summary",
     }
+    assert set(or_schema["required"]) == expected_kb_keys
 
     gemini_cfg = types.GenerateContentConfig(
         response_mime_type="application/json",
@@ -353,13 +357,7 @@ def test_reuses_existing_openrouter_and_gemini_clients_and_schemas() -> None:
     )
     assert gemini_cfg.response_schema is KBGroundedAnswer
     t_schema = _transformers.t_schema(GenAIClient(api_key="dummy")._api_client, KBGroundedAnswer)
-    assert set(t_schema.properties.keys()) == {
-        "answer",
-        "grounded",
-        "insufficient_evidence",
-        "contradictory",
-        "used_source_ids",
-    }
+    assert set(t_schema.properties.keys()) == expected_kb_keys
 
     # 2. OpenRouterClient.generate_structured uses same SDK & timeout cleanly
     recorded_or: dict[str, Any] = {}
@@ -529,7 +527,7 @@ def test_get_rate_remains_strictly_deterministic_and_bypasses_kb_llm(
         )
     )
     assert kb_llm_calls == 0
-    assert "7.25%" in rate_resp.spoken_response
+    assert "seven point two five percent" in rate_resp.spoken_response
     assert "2026-01-01" in rate_resp.spoken_response
 
     # 2. General KB_QUERY calls KB LLM once and returns caller-facing speech without source attribution
@@ -552,7 +550,7 @@ def test_get_rate_remains_strictly_deterministic_and_bypasses_kb_llm(
         )
     )
     assert kb_llm_calls == 1
-    assert "INR 5000" in kb_resp.spoken_response
+    assert "five thousand rupees" in kb_resp.spoken_response
     assert "savings.md" not in kb_resp.spoken_response
     assert "Source:" not in kb_resp.spoken_response
 
@@ -656,7 +654,7 @@ def test_question_numbers_are_not_accepted_as_numeric_evidence() -> None:
         )
         assert res.used_fallback is True
         assert res.insufficient_evidence is True
-        assert "support agent" in res.text.lower()
+        assert "could not find specific details" in res.text.lower()
 
 
 @pytest.mark.parametrize(
@@ -768,7 +766,7 @@ def test_contradictory_passages_blocked_even_when_llm_sets_contradictory_false()
     assert res.insufficient_evidence is True
     assert "5,000" not in res.text
     assert "10,000" not in res.text
-    assert "support agent" in res.text.lower()
+    assert "could not find specific details" in res.text.lower()
     assert provider.calls == []
 
     # Same conflict during LLM timeout/fallback must not concatenate conflicting facts
@@ -1267,7 +1265,7 @@ def test_voice_style_clarification_unrelated_passages_and_missing_evidence() -> 
     )
     assert res_empty.used_fallback is True
     assert res_empty.insufficient_evidence is True
-    assert "support agent" in res_empty.text.lower()
+    assert "could not find specific details" in res_empty.text.lower()
 
     res_insufficient = asyncio.run(
         KBResponseGenerator(
@@ -1288,7 +1286,7 @@ def test_voice_style_clarification_unrelated_passages_and_missing_evidence() -> 
     )
     assert res_insufficient.used_fallback is True
     assert res_insufficient.insufficient_evidence is True
-    assert "support agent" in res_insufficient.text.lower()
+    assert "could not find specific details" in res_insufficient.text.lower()
 
 
 def test_caller_facing_prompt_forbids_meta_phrases_and_source_citations() -> None:

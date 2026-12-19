@@ -198,7 +198,7 @@ def test_frustration_does_not_suppress_valid_kb_question(
         )
     )
     assert resp.response_type == ResponseType.KB_QUERY
-    assert "2,999" in resp.spoken_response
+    assert "two thousand nine hundred ninety nine rupees" in resp.spoken_response
     assert state.pending_escalation is False
     assert any(r["body"]["operation"] == Operation.SEARCH_KNOWLEDGE.value for r in reqs)
 

@@ -82,6 +82,8 @@ class ResponseKey(StrEnum):
     KB_RESULT = "kb_result"
     KB_GROUNDED_SOURCE = "kb_grounded_source"
     KB_EMPTY = "kb_empty"
+    KB_EMPTY_OFFER = "kb_empty_offer"
+    KB_EMPTY_HANDOFF_RECORDED = "kb_empty_handoff_recorded"
     ASK_FD_TENURE = "ask_fd_tenure"
     ASK_LOAN_TYPE = "ask_loan_type"
     HUMAN_TRANSFER_UNAVAILABLE = "human_transfer_unavailable"

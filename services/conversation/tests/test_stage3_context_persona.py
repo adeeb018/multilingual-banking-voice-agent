@@ -290,11 +290,11 @@ def test_contextual_fixed_deposit_period_followup_after_completed_turn(
     assert r1.response_type == ResponseType.MISSING_INFORMATION
 
     r2 = asyncio.run(process_turn(_event("What about for one year?", turn_id="t2"), state, control_client=client))
-    assert "7.25%" in r2.spoken_response
+    assert "seven point two five percent" in r2.spoken_response
     assert state.active_context_entities.get("rate_product") == "fixed_deposit"
 
     r3 = asyncio.run(process_turn(_event("What about for 2 years?", turn_id="t3"), state, control_client=client))
-    assert "7.5%" in r3.spoken_response
+    assert "seven point five percent" in r3.spoken_response
     assert reqs[-1]["body"]["operation"] == Operation.GET_RATE.value
     assert reqs[-1]["body"]["arguments"]["product"] == "fixed_deposit"
     assert reqs[-1]["body"]["arguments"]["tenure_months"] == 24
@@ -372,7 +372,7 @@ def test_asr_product_typo_asks_confirmation_and_resumes_on_yes(
 
     confirmed = asyncio.run(process_turn(_event("Yes", turn_id="t2"), state, control_client=client))
     assert confirmed.response_type == ResponseType.KB_QUERY
-    assert "4,999" in confirmed.spoken_response
+    assert "four thousand nine hundred ninety nine rupees" in confirmed.spoken_response
     assert state.pending_clarification_product is None
     assert state.active_product == "Zenith Plus credit card"
     assert len(reqs) == 1
@@ -426,7 +426,7 @@ def test_topic_change_after_completed_kb_question_routes_directly(
     state = ConversationState(call_session_id="CS-SWITCH-CLEAN")
 
     r1 = asyncio.run(process_turn(_event("What is the interest rate on savings accounts?", turn_id="t1"), state, control_client=client))
-    assert "3%" in r1.spoken_response
+    assert "three percent" in r1.spoken_response
 
     r2 = asyncio.run(process_turn(_event("Actually, I want to know how to block my debit card", turn_id="t2"), state, control_client=client))
     assert r2.response_type == ResponseType.KB_QUERY

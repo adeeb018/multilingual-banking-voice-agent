@@ -210,7 +210,7 @@ def test_b1_block_card_side_turn_product_clarification_resumes_with_auth_and_suf
         )
     )
     assert r3.response_type == ResponseType.KB_QUERY
-    assert "4,999" in r3.spoken_response
+    assert "four thousand nine hundred ninety nine rupees" in r3.spoken_response
     assert "block your debit card" in r3.spoken_response.lower()
     assert state.saved_workflow is None
     assert state.pending_clarification_product is None
@@ -683,7 +683,7 @@ def test_b2_nlu_failure_during_typo_confirmation_increments_counter_and_falls_ba
             )
         )
     assert resp.response_type == ResponseType.KB_QUERY
-    assert "4,999" in resp.spoken_response
+    assert "four thousand nine hundred ninety nine rupees" in resp.spoken_response
     assert state.nlu_failures == 1
     assert reqs[0]["body"]["operation"] == Operation.SEARCH_KNOWLEDGE.value
     # Ensure raw query/transcript is not logged in warning message.

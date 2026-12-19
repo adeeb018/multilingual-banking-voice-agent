@@ -1163,6 +1163,7 @@ def _handle_new_intent(
         state,
         nlu_language=result.language,
         initial_key=response_key,
+        semantic=result.semantic,
     )
     _complete_workflow(state)
     return response
@@ -1286,6 +1287,7 @@ def build_understanding_failure_response(
     *,
     nlu_language: object = None,
     initial_key: ResponseKey = ResponseKey.CLARIFICATION,
+    semantic: Any | None = None,
 ) -> AgentResponseEvent:
     """Apply progressive clarification before proactively offering human support."""
     state.understanding_failures += 1
@@ -1302,6 +1304,51 @@ def build_understanding_failure_response(
             ResponseType.CLARIFICATION,
             nlu_language=nlu_language,
         )
+    if semantic is not None:
+        from app.nlu.schemas import ReferenceStatus
+
+        if getattr(semantic, "is_incomplete_fragment", False):
+            return build_localized_response(
+                event,
+                state,
+                ResponseKey.CLARIFICATION_TOPIC_OPTIONS,
+                ResponseType.CLARIFICATION,
+                nlu_language=nlu_language,
+            )
+        ref_status = getattr(semantic, "reference_status", None)
+        if ref_status in {ReferenceStatus.AMBIGUOUS, ReferenceStatus.UNRESOLVED}:
+            available = [
+                opt.name
+                for opt in state.dialogue_context.mentioned_options[:5]
+                if getattr(opt, "name", None)
+            ] or list(state.recent_options[:5])
+            req_desc = getattr(semantic, "requested_descriptor", None)
+            if isinstance(req_desc, str) and req_desc.strip() and available:
+                return build_localized_response(
+                    event,
+                    state,
+                    ResponseKey.CLARIFICATION_DESCRIPTOR_UNVERIFIED,
+                    ResponseType.CLARIFICATION,
+                    nlu_language=nlu_language,
+                    descriptor=req_desc.strip()[:60],
+                    options=", ".join(available),
+                )
+            if available:
+                return build_localized_response(
+                    event,
+                    state,
+                    ResponseKey.CLARIFICATION_CHOOSE_OPTION,
+                    ResponseType.CLARIFICATION,
+                    nlu_language=nlu_language,
+                    options=", ".join(available),
+                )
+            return build_localized_response(
+                event,
+                state,
+                ResponseKey.CLARIFICATION_WHICH_PRODUCT,
+                ResponseType.CLARIFICATION,
+                nlu_language=nlu_language,
+            )
     if state.understanding_failures == 2:
         return build_localized_response(
             event,
