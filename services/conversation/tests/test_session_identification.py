@@ -494,7 +494,7 @@ def test_no_tpin_or_otp_exposure_to_nlu_during_identification(
         )
     )
 
-    assert resp.response_type == "missing_information"
+    assert resp.response_type == "identification_required"
     assert "never share your PIN" in resp.spoken_response
     assert requests == []
     assert state.current_step == "awaiting_mobile_number"

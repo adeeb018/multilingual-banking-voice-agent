@@ -1356,14 +1356,13 @@ def test_multi_source_caller_facing_answer_omits_source_suffix_but_keeps_interna
     ]
 
 
-def test_deterministic_fallback_populates_spoken_text_and_respects_setting(
+def test_deterministic_fallback_populates_spoken_text_unconditionally(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import httpx
     from app.control_client import ControlClient
     from app.handlers.step3c_handlers import _execute_kb_search
     from app.nlu.schemas import ConfirmationSignal, Intent, NLUEntities, NLUResult, Sentiment
-    from app.settings import settings
     from app.state.conversation_state import ConversationState
     from contracts import UserTranscriptEvent
     from datetime import UTC, datetime
@@ -1395,7 +1394,7 @@ def test_deterministic_fallback_populates_spoken_text_and_respects_setting(
     assert "KB-101" in res.spoken_text
     assert "XXXXXX4821" in res.spoken_text
 
-    # Runtime path via _execute_kb_search respects SPOKEN_NUMBER_FORMATTING
+    # Runtime path via _execute_kb_search always uses spoken_text
     monkeypatch.setattr(kb_responder, "_provider_client", provider)
 
     def _dispatch(request: httpx.Request) -> httpx.Response:
@@ -1423,7 +1422,6 @@ def test_deterministic_fallback_populates_spoken_text_and_respects_setting(
         confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
     )
 
-    monkeypatch.setattr(settings, "spoken_number_formatting", True)
     resp_on = asyncio.run(
         _execute_kb_search(ev, nlu_res, ConversationState(call_session_id="CS-KB-FB"), client)
     )
@@ -1431,9 +1429,3 @@ def test_deterministic_fallback_populates_spoken_text_and_respects_setting(
     assert "2026-01-01" in resp_on.spoken_response
     assert "KB-101" in resp_on.spoken_response
     assert "XXXXXX4821" in resp_on.spoken_response
-
-    monkeypatch.setattr(settings, "spoken_number_formatting", False)
-    resp_off = asyncio.run(
-        _execute_kb_search(ev, nlu_res, ConversationState(call_session_id="CS-KB-FB"), client)
-    )
-    assert "₹4,999" in resp_off.spoken_response

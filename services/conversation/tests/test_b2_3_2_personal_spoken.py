@@ -23,7 +23,6 @@ from app.handlers import intent_handlers as intent_handlers_module
 from app.handlers.intent_handlers import submit_control_for_operation
 from app.nlu.schemas import ConfirmationSignal, Intent, NLUEntities, NLUResult, Sentiment
 from app.response.spoken_numbers import format_spoken_text
-from app.settings import settings
 from app.state.conversation_state import ConversationState
 
 
@@ -76,10 +75,7 @@ def test_1_negative_positive_and_decimal_inr_formatting() -> None:
     assert format_spoken_text("₹100 - ₹200", "en") == "one hundred rupees - two hundred rupees"
 
 
-def test_2_get_accounts_summary_spoken_preserves_masked_account(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(settings, "spoken_number_formatting", True)
+def test_2_get_accounts_summary_spoken_preserves_masked_account() -> None:
     payload = {
         "accounts": [{"account_type": "savings", "masked_account_no": "XXXXXX4821", "balance": "25000.50"}],
         "total_balance": "125000.50",
@@ -242,33 +238,38 @@ def test_6_multilingual_personal_banking_spoken_formatting(
     assert expected_fragment in resp.spoken_response
 
 
-def test_7_spoken_number_formatting_disabled_preserves_original_output(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(settings, "spoken_number_formatting", False)
+def test_7_get_cards_remains_excluded_from_spoken_formatting() -> None:
     client, _ = _mock_control(
         {
-            "accounts": [{"account_type": "savings", "masked_account_no": "XXXXXX4821", "balance": "25000.50"}],
-            "total_balance": "25000.50",
+            "cards": [
+                {
+                    "card_type": "credit",
+                    "last4": "4821",
+                    "status": "active",
+                    "credit_limit": "50000",
+                    "outstanding": "10000",
+                    "available_limit": "40000",
+                }
+            ]
         }
     )
     state = ConversationState(call_session_id="CS-B232", identified=True)
 
     resp = asyncio.run(
         submit_control_for_operation(
-            _event("Balance"),
+            _event("Show my cards"),
             _nlu("en"),
             state,
             client,
-            operation=Operation.GET_ACCOUNTS_SUMMARY,
+            operation=Operation.GET_CARDS,
             arguments={},
             origin_intent=Intent.PERSONAL_BANKING_QUERY,
             response_type=ResponseType.PERSONAL_BANKING_QUERY,
             workflow_step="submitting_personal_banking_query",
         )
     )
-    assert "₹25,000.50" in resp.spoken_response
-    assert "XXXXXX4821" in resp.spoken_response
+    assert "4821" in resp.spoken_response
+    assert "₹50,000" in resp.spoken_response
 
 
 def test_8_format_spoken_text_called_exactly_once(

@@ -456,12 +456,11 @@ def test_get_rate_and_kb_responder_spoken_output_preserve_validation(
     assert "one lakh rupees" in kb_res.spoken_text
     assert "six point seven five percent" in kb_res.spoken_text
 
-    # End-to-end opt-in setting switches process_turn spoken_response with zero extra LLM calls
+    # End-to-end process_turn always applies spoken formatting with zero extra LLM calls
     async def fake_nlu(*args: Any, **kwargs: Any) -> NLUResult:
         return _nlu(Intent.KB_QUERY, semantic=SemanticContextHints(reference_status=ReferenceStatus.NONE))
 
     monkeypatch.setattr(nlu_service, "analyze", fake_nlu)
-    monkeypatch.setattr(settings, "spoken_number_formatting", True)
     client, _ = _mock_control(
         lambda req, body: httpx.Response(
             200,
@@ -477,15 +476,7 @@ def test_get_rate_and_kb_responder_spoken_output_preserve_validation(
     assert "one lakh rupees" in resp.spoken_response
     assert "six point seven five percent" in resp.spoken_response
 
-    # Disabled mode preserves raw digits on both KB and GET_RATE final spoken_response
-    monkeypatch.setattr(settings, "spoken_number_formatting", False)
-    resp_off = asyncio.run(
-        process_turn(_event("What is the minimum balance and rate?"), ConversationState(call_session_id="CS-SPK-OFF"), control_client=client)
-    )
-    assert "₹1,00,000" in resp_off.spoken_response
-    assert "6.75%" in resp_off.spoken_response
-
-    # GET_RATE end-to-end with spoken formatting enabled vs disabled (zero extra LLM calls)
+    # GET_RATE end-to-end always applies spoken formatting (zero extra LLM calls)
     async def rate_nlu(*args: Any, **kwargs: Any) -> NLUResult:
         return _nlu(
             Intent.KB_QUERY,
@@ -509,13 +500,6 @@ def test_get_rate_and_kb_responder_spoken_output_preserve_validation(
             ).model_dump(mode="json"),
         )
     )
-    rate_off = asyncio.run(
-        process_turn(_event("1 year FD rate?"), ConversationState(call_session_id="CS-RATE-OFF"), control_client=rate_client)
-    )
-    assert "7.25%" in rate_off.spoken_response
-    assert "2026-04-23" in rate_off.spoken_response
-
-    monkeypatch.setattr(settings, "spoken_number_formatting", True)
     rate_on = asyncio.run(
         process_turn(_event("1 year FD rate?"), ConversationState(call_session_id="CS-RATE-ON"), control_client=rate_client)
     )

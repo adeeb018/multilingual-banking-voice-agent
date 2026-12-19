@@ -169,26 +169,62 @@ def test_1_all_ask_mobile_number_paths_emit_identification_required(
     assert r4.decision is Decision.CLARIFY
 
 
-def test_2_mobile_retry_paths_emit_identification_required_and_security_warning_stays_missing_info() -> None:
-    client = _mock_control(identified=False)
+def test_2_mobile_retry_and_security_warning_keep_identification_required() -> None:
+    def _dispatch(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == "/control":
+            return httpx.Response(
+                200,
+                json={
+                    "call_session_id": "CS-ID-RETRY",
+                    "auth_level": "L0",
+                    "identified": True,
+                    "masked_mobile": "XXXXXX0369",
+                    "verification_locked": False,
+                    "attempts_left": 3,
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "call_session_id": "CS-ID-RETRY",
+                "auth_level": "L0",
+                "identified": True,
+                "masked_mobile": "XXXXXX0369",
+                "verification_locked": False,
+                "attempts_left": 3,
+            },
+        )
+
+    client_unreg = _mock_control(identified=False)
     state = ConversationState(
         call_session_id="CS-ID-RETRY",
         current_intent=Intent.PERSONAL_BANKING_QUERY.value,
         current_step="awaiting_mobile_number",
     )
 
-    r_invalid = asyncio.run(process_turn(_event("12345", call_session_id="CS-ID-RETRY", turn_id="t1"), state, control_client=client))
+    r_invalid = asyncio.run(process_turn(_event("12345", call_session_id="CS-ID-RETRY", turn_id="t1"), state, control_client=client_unreg))
     assert r_invalid.response_type is ResponseType.IDENTIFICATION_REQUIRED
     assert r_invalid.decision is Decision.CLARIFY
 
-    r_unreg = asyncio.run(process_turn(_event("9999999999", call_session_id="CS-ID-RETRY", turn_id="t2"), state, control_client=client))
+    r_unreg = asyncio.run(process_turn(_event("9999999999", call_session_id="CS-ID-RETRY", turn_id="t2"), state, control_client=client_unreg))
     assert r_unreg.response_type is ResponseType.IDENTIFICATION_REQUIRED
     assert r_unreg.decision is Decision.CLARIFY
 
-    # Generic security warning (e.g., 4-digit PIN-like input) stays MISSING_INFORMATION
-    r_sec = asyncio.run(process_turn(_event("1234", call_session_id="CS-ID-RETRY", turn_id="t3"), state, control_client=client))
-    assert r_sec.response_type is ResponseType.MISSING_INFORMATION
+    # Security warning during awaiting_mobile_number must still emit IDENTIFICATION_REQUIRED
+    r_sec = asyncio.run(process_turn(_event("1234", call_session_id="CS-ID-RETRY", turn_id="t3"), state, control_client=client_unreg))
+    assert r_sec.response_type is ResponseType.IDENTIFICATION_REQUIRED
     assert r_sec.decision is Decision.CLARIFY
+    assert "pin" in r_sec.spoken_response.lower()
+    assert state.current_step == "awaiting_mobile_number"
+
+    # Next turn: caller provides valid 10-digit mobile number -> Section C identification succeeds
+    client_ok = ControlClient(base_url="http://control.test", transport=httpx.MockTransport(_dispatch))
+    r_ok = asyncio.run(process_turn(_event("7107420369", call_session_id="CS-ID-RETRY", turn_id="t4"), state, control_client=client_ok))
+    assert state.identified is True
+    assert "0369" in r_ok.spoken_response
+    history_dump = json.dumps(state.conversation_history)
+    assert "1234" not in history_dump
+    assert "7107420369" not in history_dump
 
 
 def test_3_ordinary_missing_information_and_tpin_verification_unchanged(

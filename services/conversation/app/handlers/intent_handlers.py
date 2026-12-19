@@ -670,7 +670,7 @@ def apply_non_auth_control_response(
 
     localized = banking_formatter.format_control_response(operation, ctrl_resp, language)
     out_text = localized.text
-    if settings.spoken_number_formatting and operation in {
+    if operation in {
         Operation.GET_ACCOUNTS_SUMMARY,
         Operation.GET_FDS,
         Operation.GET_LOANS,

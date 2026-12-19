@@ -698,7 +698,7 @@ async def _handle_mobile_identification_step(
             event,
             state,
             ResponseKey.SECURITY_WARNING,
-            ResponseType.MISSING_INFORMATION,
+            ResponseType.IDENTIFICATION_REQUIRED,
         )
 
     ascii_transcript = event.transcript.translate(_ASCII_TRANSLATION)

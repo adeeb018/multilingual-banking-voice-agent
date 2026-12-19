@@ -33,7 +33,6 @@ class Settings(BaseSettings):
     escalation_backend_failure_threshold: int = Field(default=2, ge=1)
     escalation_frustration_threshold: int = Field(default=2, ge=1)
     escalation_offer_cooldown_turns: int = Field(default=2, ge=0)
-    spoken_number_formatting: bool = False
     kb_retrieval_use_original_language: bool = True
 
 

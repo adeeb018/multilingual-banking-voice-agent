@@ -435,11 +435,9 @@ async def _execute_rate_lookup(
         ctrl_resp,
         language,
     )
-    out_text = localized.text
-    if settings.spoken_number_formatting:
-        from app.response.spoken_numbers import format_spoken_text
+    from app.response.spoken_numbers import format_spoken_text
 
-        out_text = format_spoken_text(out_text, localized.language)
+    out_text = format_spoken_text(localized.text, localized.language)
     return build_text_response(
         event,
         state,
@@ -685,11 +683,7 @@ async def _execute_kb_search(
                 is_comparison=is_comparison,
             )
 
-    out_text = (
-        kb_result.spoken_text
-        if settings.spoken_number_formatting and kb_result.spoken_text
-        else kb_result.text
-    )
+    out_text = kb_result.spoken_text or kb_result.text
     return build_text_response(
         event,
         state,
