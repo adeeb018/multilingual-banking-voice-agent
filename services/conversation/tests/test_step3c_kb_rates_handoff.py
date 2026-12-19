@@ -434,15 +434,37 @@ def test_rate_no_rate_refused_malformed_timeout_and_formatter_call(
             ),
         )
     )
+    refused_state = ConversationState(call_session_id="CS-REFUSED")
     refused_resp = asyncio.run(
         process_turn(
             _make_event("Crypto loan rate?"),
-            ConversationState(call_session_id="CS-REFUSED"),
+            refused_state,
             control_client=client_refused,
         )
     )
-    assert refused_resp.response_type == "kb_query"
-    assert "published interest rate" in refused_resp.spoken_response.lower()
+    assert refused_resp.response_type == "missing_information"
+    assert refused_state.current_step == "collecting_rate_parameters"
+    assert refused_state.entities["rate_product"] == "loan"
+    assert "loan_type" not in refused_state.entities
+
+    # 2b. Unrelated REFUSED from Control still returns RATE_UNAVAILABLE
+    client_other_refused, _ = _mock_control(
+        lambda req, body: httpx.Response(
+            200,
+            json=ControlResponse(status=ControlStatus.REFUSED, error_code="operation_not_allowed").model_dump(
+                mode="json"
+            ),
+        )
+    )
+    other_refused_resp = asyncio.run(
+        process_turn(
+            _make_event("Crypto loan rate?"),
+            ConversationState(call_session_id="CS-OTHER-REFUSED"),
+            control_client=client_other_refused,
+        )
+    )
+    assert other_refused_resp.response_type == "kb_query"
+    assert "published interest rate" in other_refused_resp.spoken_response.lower()
 
     # 3. Malformed payload (missing rate fields on SUCCESS)
     client_bad, _ = _mock_control(

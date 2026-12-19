@@ -47,14 +47,24 @@ Classification and entity rules:
    - Malayalam: "എന്റെ ലോൺ വിശദാംശങ്ങൾ പറയൂ" -> PERSONAL_BANKING_QUERY (personal_query_type="LOANS")
 2. For PERSONAL_BANKING_QUERY, extract `personal_query_type` when clear:
    - ACCOUNTS_SUMMARY: balances or account summary
-   - CARDS: customer's cards, card limits, card status, or card details
+   - CARDS: customer's own cards, card limits, card status, or card details (`PERSONAL_BANKING_QUERY`, `personal_query_type="CARDS"`):
+     - English: "Show me my cards." / "What cards do I have?" / "Show my debit cards." / "Show my credit cards." / "What is the status of my card?" -> PERSONAL_BANKING_QUERY (personal_query_type="CARDS")
+     - Hindi: "मेरे कार्ड दिखाओ।" / "मेरे डेबिट कार्ड की जानकारी बताओ।" / "मेरे क्रेडिट कार्ड दिखाओ।" -> PERSONAL_BANKING_QUERY (personal_query_type="CARDS")
+     - Hinglish: "Mere cards dikhao." / "Mere debit card ki details batao." / "Mera card active hai ya blocked?" -> PERSONAL_BANKING_QUERY (personal_query_type="CARDS")
+     - Malayalam: "എന്റെ കാർഡുകൾ കാണിക്കൂ." / "എന്റെ ഡെബിറ്റ് കാർഡ് വിവരങ്ങൾ പറയൂ." / "എന്റെ കാർഡിന്റെ സ്റ്റാറ്റസ് എന്താണ്?" -> PERSONAL_BANKING_QUERY (personal_query_type="CARDS")
+     - Distinguish personal card info (`GET_CARDS`) from blocking a card (`BLOCK_CARD`), changing ECOM/POS/ATM settings (`CARD_CONTROL`), unblocking a card (`OTHER_BANKING_ACTION`), and public card benefits/features (`KB_QUERY`).
    - FDS: customer's own fixed deposits, FD details, maturity dates, or the interest rate on their own existing FD:
      - English: "Show my fixed deposits" -> PERSONAL_BANKING_QUERY (personal_query_type="FDS")
      - Hindi: "मेरी फिक्स्ड डिपॉजिट कब मेच्योर होगी?" -> PERSONAL_BANKING_QUERY (personal_query_type="FDS")
      - Hinglish: "Mera FD ka interest rate kya hai?" -> PERSONAL_BANKING_QUERY (personal_query_type="FDS")
      - Malayalam: "എന്റെ ഫിക്സഡ് ഡിപ്പോസിറ്റ് വിവരങ്ങൾ കാണിക്കൂ" -> PERSONAL_BANKING_QUERY (personal_query_type="FDS")
      - Distinguish personal FD queries ("my FD", "mera FD", "मेरी FD", "എന്റെ FD") from public bank FD rate queries ("What is the FD rate for 90 days?", "FD interest rate kitna hai?" -> KB_QUERY, rate_product="fixed_deposit").
-   - LOANS: customer's own loans or EMIs
+   - LOANS: customer's own loans, EMIs, outstanding loan amount, or interest rate on their existing loan:
+     - English: "Show me my loans." / "What is my outstanding loan amount?" / "What is the interest rate on my existing loan?" -> PERSONAL_BANKING_QUERY (personal_query_type="LOANS")
+     - Hindi: "मेरे लोन की बकाया राशि कितनी है?" / "मेरे मौजूदा लोन की ब्याज दर क्या है?" -> PERSONAL_BANKING_QUERY (personal_query_type="LOANS")
+     - Hinglish: "Mera loan outstanding kitna hai?" / "Mera existing loan ka rate kya hai?" -> PERSONAL_BANKING_QUERY (personal_query_type="LOANS")
+     - Malayalam: "എന്റെ ലോൺ വിവരങ്ങൾ കാണിക്കൂ" -> PERSONAL_BANKING_QUERY (personal_query_type="LOANS")
+     - Distinguish personal loan queries ("my loan", "my existing loan", "mera loan", "मेरा लोन", "എന്റെ ലോൺ") from public bank loan rate queries ("What is the current home loan interest rate?", "What is the personal loan interest rate?", "Personal loan ka current rate kya hai?" -> KB_QUERY, rate_product="loan", with loan_type when specified).
    - TRANSACTIONS: recent transactions or mini-statement (also extract `transaction_count` when stated)
 3. For KB_QUERY questions, populate `rate_product` ONLY when the customer is actually
    asking about interest rates, deposit rates, loan interest rates, annual

@@ -398,8 +398,34 @@ async def _execute_rate_lookup(
             nlu_language=result.language,
         )
 
-    _complete_workflow(state)
     if ctrl_resp.status is ControlStatus.REFUSED:
+        if ctrl_resp.error_code == "invalid_arguments":
+            if product == "loan":
+                state.entities["rate_product"] = "loan"
+                state.entities.pop("loan_type", None)
+                state.current_intent = Intent.KB_QUERY.value
+                state.current_step = "collecting_rate_parameters"
+                return build_localized_response(
+                    event,
+                    state,
+                    ResponseKey.ASK_LOAN_TYPE,
+                    ResponseType.MISSING_INFORMATION,
+                    nlu_language=result.language,
+                )
+            if product in _FD_PRODUCTS:
+                state.entities["rate_product"] = product
+                state.entities.pop("tenure_months", None)
+                state.entities.pop("tenure_days", None)
+                state.current_intent = Intent.KB_QUERY.value
+                state.current_step = "collecting_rate_parameters"
+                return build_localized_response(
+                    event,
+                    state,
+                    ResponseKey.ASK_FD_TENURE,
+                    ResponseType.MISSING_INFORMATION,
+                    nlu_language=result.language,
+                )
+        _complete_workflow(state)
         return build_localized_response(
             event,
             state,
@@ -408,28 +434,79 @@ async def _execute_rate_lookup(
             nlu_language=result.language,
         )
 
-    if ctrl_resp.status is ControlStatus.SUCCESS:
-        reset_failure_counters(state)
-        rate_product_label = {
-            "fixed_deposit": "Fixed Deposit",
-            "nre_fd": "NRE Fixed Deposit",
-            "nro_fd": "NRO Fixed Deposit",
-            "savings": "Savings Account",
-            "loan": str(arguments.get("loan") or "Loan").replace("_", " ").title(),
-        }.get(product, product)
-        rate_topic = (
-            "savings"
-            if product == "savings"
-            else "loan"
-            if product == "loan"
-            else "fixed_deposit"
-        )
-        update_topic_context(
+    if ctrl_resp.status is ControlStatus.REQUIRES:
+        _complete_workflow(state)
+        return build_localized_response(
+            event,
             state,
-            topic=rate_topic,
-            product=rate_product_label,
-            entities={"rate_product": product, **arguments},
+            ResponseKey.RATE_UNAVAILABLE,
+            ResponseType.KB_QUERY,
+            nlu_language=result.language,
         )
+
+    if ctrl_resp.status is ControlStatus.FAILED:
+        _complete_workflow(state)
+        if ctrl_resp.error_code == "no_rate":
+            return build_localized_response(
+                event,
+                state,
+                ResponseKey.RATE_UNAVAILABLE,
+                ResponseType.KB_QUERY,
+                nlu_language=result.language,
+            )
+        state.backend_failures += 1
+        state.failed_turns += 1
+        if (
+            state.backend_failures >= settings.escalation_backend_failure_threshold
+            and can_offer_proactive_escalation(state)
+        ):
+            offer_escalation(state, reason="not_understood")
+            return build_localized_response(
+                event,
+                state,
+                ResponseKey.ESCALATION_OFFER_BACKEND,
+                ResponseType.KB_QUERY,
+                nlu_language=result.language,
+            )
+        return build_localized_response(
+            event,
+            state,
+            ResponseKey.KB_UNAVAILABLE,
+            ResponseType.KB_QUERY,
+            nlu_language=result.language,
+        )
+
+    _complete_workflow(state)
+    if ctrl_resp.status is not ControlStatus.SUCCESS:
+        return build_localized_response(
+            event,
+            state,
+            ResponseKey.RATE_UNAVAILABLE,
+            ResponseType.KB_QUERY,
+            nlu_language=result.language,
+        )
+
+    reset_failure_counters(state)
+    rate_product_label = {
+        "fixed_deposit": "Fixed Deposit",
+        "nre_fd": "NRE Fixed Deposit",
+        "nro_fd": "NRO Fixed Deposit",
+        "savings": "Savings Account",
+        "loan": str(arguments.get("loan") or "Loan").replace("_", " ").title(),
+    }.get(product, product)
+    rate_topic = (
+        "savings"
+        if product == "savings"
+        else "loan"
+        if product == "loan"
+        else "fixed_deposit"
+    )
+    update_topic_context(
+        state,
+        topic=rate_topic,
+        product=rate_product_label,
+        entities={"rate_product": product, **arguments},
+    )
     localized = banking_formatter.format_control_response(
         Operation.GET_RATE,
         ctrl_resp,
