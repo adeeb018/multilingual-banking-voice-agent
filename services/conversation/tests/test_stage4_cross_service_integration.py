@@ -355,9 +355,9 @@ def test_2_to_5_full_identification_tpin_verification_and_control_retry_flow(
         final_reply = AgentResponseEvent.model_validate(ws.receive_json())
         assert final_reply.turn_id == "t3"
         assert final_reply.response_type is ResponseType.PERSONAL_BANKING_QUERY
-        assert "9,46,213.00" in final_reply.spoken_response
-        assert "4,39,895.00" in final_reply.spoken_response
-        assert "13,86,108.00" in final_reply.spoken_response
+        assert "nine lakh forty six thousand" in final_reply.spoken_response.lower()
+        assert "four lakh thirty nine thousand" in final_reply.spoken_response.lower()
+        assert "thirteen lakh eighty six thousand" in final_reply.spoken_response.lower()
 
         state_done = state_manager.get_state(call_id)
         assert state_done is not None
@@ -412,7 +412,7 @@ def test_6_wrong_pin_followed_by_successful_keypad_attempt(
         fd_reply = AgentResponseEvent.model_validate(ws.receive_json())
         assert fd_reply.turn_id == "t1"
         assert fd_reply.response_type is ResponseType.PERSONAL_BANKING_QUERY
-        assert "23,37,433.00" in fd_reply.spoken_response
+        assert "twenty three lakh thirty seven thousand four hundred thirty three rupees" in fd_reply.spoken_response.lower()
 
 
 def test_7_locked_pin_locks_session_and_clears_l2_pending_request(

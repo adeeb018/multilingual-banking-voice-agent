@@ -1354,3 +1354,86 @@ def test_multi_source_caller_facing_answer_omits_source_suffix_but_keeps_interna
         "CASA+TD KB - Minimum Balance",
         "rates-at-a-glance PDF - Savings Interest Rates",
     ]
+
+
+def test_deterministic_fallback_populates_spoken_text_and_respects_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+    from app.control_client import ControlClient
+    from app.handlers.step3c_handlers import _execute_kb_search
+    from app.nlu.schemas import ConfirmationSignal, Intent, NLUEntities, NLUResult, Sentiment
+    from app.settings import settings
+    from app.state.conversation_state import ConversationState
+    from contracts import UserTranscriptEvent
+    from datetime import UTC, datetime
+    from uuid import uuid4
+
+    ctrl = _kb_success_response(
+        {
+            "source_id": "kb-zenith",
+            "text": "Zenith Plus annual fee is ₹4,999 effective 2026-01-01. Reference KB-101 for account XXXXXX4821.",
+            "source_document": "cards.md",
+            "section": "Fees",
+        }
+    )
+
+    provider = _StubProvider(NLUTimeoutError("timeout"))
+    res = asyncio.run(
+        KBResponseGenerator(provider_client=provider).generate_answer(
+            question="What is the Zenith Plus annual fee?",
+            control_response=ctrl,
+            language="en",
+        )
+    )
+    assert res.used_fallback is True
+    assert res.insufficient_evidence is False
+    assert "₹4,999" in res.text
+    assert res.spoken_text is not None
+    assert "four thousand nine hundred ninety nine rupees" in res.spoken_text.lower()
+    assert "2026-01-01" in res.spoken_text
+    assert "KB-101" in res.spoken_text
+    assert "XXXXXX4821" in res.spoken_text
+
+    # Runtime path via _execute_kb_search respects SPOKEN_NUMBER_FORMATTING
+    monkeypatch.setattr(kb_responder, "_provider_client", provider)
+
+    def _dispatch(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=ctrl.model_dump(mode="json"))
+
+    client = ControlClient(base_url="http://control.test", transport=httpx.MockTransport(_dispatch))
+    ev = UserTranscriptEvent(
+        event="user_transcript",
+        schema_version=1,
+        message_id=uuid4(),
+        call_session_id="CS-KB-FB",
+        turn_id="t1",
+        transcript="What is the Zenith Plus annual fee?",
+        detected_language="en",
+        stt_confidence=0.96,
+        barge_in=False,
+        occurred_at=datetime.now(UTC),
+    )
+    nlu_res = NLUResult(
+        intent=Intent.KB_QUERY,
+        confidence=0.95,
+        language="en",
+        entities=NLUEntities(),
+        sentiment=Sentiment.NEUTRAL,
+        confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
+    )
+
+    monkeypatch.setattr(settings, "spoken_number_formatting", True)
+    resp_on = asyncio.run(
+        _execute_kb_search(ev, nlu_res, ConversationState(call_session_id="CS-KB-FB"), client)
+    )
+    assert "four thousand nine hundred ninety nine rupees" in resp_on.spoken_response.lower()
+    assert "2026-01-01" in resp_on.spoken_response
+    assert "KB-101" in resp_on.spoken_response
+    assert "XXXXXX4821" in resp_on.spoken_response
+
+    monkeypatch.setattr(settings, "spoken_number_formatting", False)
+    resp_off = asyncio.run(
+        _execute_kb_search(ev, nlu_res, ConversationState(call_session_id="CS-KB-FB"), client)
+    )
+    assert "₹4,999" in resp_off.spoken_response

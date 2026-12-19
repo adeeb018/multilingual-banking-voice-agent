@@ -123,7 +123,7 @@ _PERCENT_RANGE_RE = re.compile(
     re.IGNORECASE,
 )
 _CURRENCY_RE = re.compile(
-    r"(?:₹|Rs\.?|INR)\s*(-?\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|-?\d+(?:\.\d+)?)(?![\w.])",
+    r"(-?)(?:₹|Rs\.?|INR)\s*(-?\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|-?\d+(?:\.\d+)?)(?!(?:\.\d|,\d|\w))",
     re.IGNORECASE,
 )
 _PERCENT_RE = re.compile(r"(?<![\w.])(-?\d+(?:\.\d+)?)\s*%")
@@ -287,7 +287,11 @@ def _convert_unprotected_segment(segment: str, lang: str) -> str:
         return f"{lo} {words['to']} {hi}"
 
     def _repl_currency(match: re.Match[str]) -> str:
-        return format_spoken_currency(match.group(1), lang)
+        prefix_sign = match.group(1)
+        amount = match.group(2)
+        if prefix_sign and not amount.startswith("-"):
+            amount = f"-{amount}"
+        return format_spoken_currency(amount, lang)
 
     def _repl_pct(match: re.Match[str]) -> str:
         return format_spoken_percentage(match.group(1), lang)

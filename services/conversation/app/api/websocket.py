@@ -418,10 +418,13 @@ async def call_websocket(websocket: WebSocket, call_session_id: str) -> None:
                     if nlu_fail_state.nlu_failures >= settings.escalation_nlu_failure_threshold:
                         if can_offer_proactive_escalation(nlu_fail_state):
                             offer_escalation(nlu_fail_state, reason="not_understood")
+                            fallback_key = ResponseKey.ESCALATION_OFFER_TECHNICAL
+                        else:
+                            fallback_key = ResponseKey.TECHNICAL_UNAVAILABLE
                         fallback_response = build_localized_response(
                             event,
                             nlu_fail_state,
-                            ResponseKey.ESCALATION_OFFER_TECHNICAL,
+                            fallback_key,
                             ResponseType.WORKFLOW_UNAVAILABLE,
                         )
                         if state_manager.update_state(nlu_fail_state, owner_token=owner_token):

@@ -38,6 +38,7 @@ from app.handlers.escalation import (
 )
 from app.nlu.schemas import ConfirmationSignal, Intent, NLUResult
 from app.response import ResponseKey, SupportedLanguage, banking_formatter, response_service
+from app.response.spoken_numbers import format_spoken_text
 from app.router.intent_router import RouteDecision, RouteTarget
 from app.settings import settings
 from app.sanitization import (
@@ -667,13 +668,21 @@ def apply_non_auth_control_response(
         )
 
     localized = banking_formatter.format_control_response(operation, ctrl_resp, language)
+    out_text = localized.text
+    if settings.spoken_number_formatting and operation in {
+        Operation.GET_ACCOUNTS_SUMMARY,
+        Operation.GET_FDS,
+        Operation.GET_LOANS,
+        Operation.GET_TRANSACTIONS,
+    }:
+        out_text = format_spoken_text(out_text, localized.language)
     reset_failure_counters(state)
     clear_pending_control_state(state)
     _complete_workflow(state)
     return build_text_response(
         event,
         state,
-        text=localized.text,
+        text=out_text,
         language=localized.language,
         response_type=success_response_type,
     )

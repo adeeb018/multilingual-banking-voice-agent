@@ -268,7 +268,7 @@ def test_successful_verification_triggers_single_exact_control_retry_and_clears_
         assert reply.turn_id == "t1"
         assert reply.response_type is ResponseType.PERSONAL_BANKING_QUERY
         assert reply.decision is Decision.PERSONAL_BANKING_QUERY
-        assert "1,500.00" in reply.spoken_response
+        assert "one thousand five hundred rupees" in reply.spoken_response.lower()
         assert "UPI Payment" in reply.spoken_response
 
         # Retry triggered exactly once, never called NLU or GET /sessions/{id} during retry

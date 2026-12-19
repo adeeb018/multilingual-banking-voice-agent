@@ -529,6 +529,7 @@ class KBResponseGenerator:
             language=localized.language,
             used_fallback=True,
             insufficient_evidence=False,
+            spoken_text=format_spoken_text(localized.text, localized.language),
         )
 
     def _verify_and_build_result(
