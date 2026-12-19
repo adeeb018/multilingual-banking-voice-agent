@@ -1,15 +1,33 @@
+"""Interactive single-session WebSocket phone-call simulator for Section B + Section C."""
+
+from __future__ import annotations
 
 import asyncio
 import json
+import sys
+import threading
 import uuid
 from datetime import UTC, datetime
 
+import httpx
 import websockets
 
+# Host-accessible URLs when running Section B (8000) and Section C (8001) locally or via Docker port forwarding.
+SECTION_B_WS_URL = "ws://127.0.0.1:8000"
+SECTION_C_API_URL = "http://127.0.0.1:8001"
 
-BASE_URL = "ws://127.0.0.1:8000"
+HTTP_TIMEOUT = 15.0
+WS_TIMEOUT = 30.0
+DEFAULT_LANGUAGE = "en"
+DEFAULT_STT_CONFIDENCE = 0.95
 
-def create_transcript_payload(session_id, transcript, language):
+
+def create_transcript_payload(
+    session_id: str,
+    transcript: str,
+    language: str = DEFAULT_LANGUAGE,
+) -> dict[str, object]:
+    """Build a contract-compliant UserTranscriptEvent with fresh message_id and turn_id."""
     return {
         "event": "user_transcript",
         "schema_version": 1,
@@ -18,160 +36,173 @@ def create_transcript_payload(session_id, transcript, language):
         "turn_id": str(uuid.uuid4()),
         "occurred_at": datetime.now(UTC).isoformat(),
         "transcript": transcript,
-        "stt_confidence": 0.95,
+        "stt_confidence": DEFAULT_STT_CONFIDENCE,
         "detected_language": language,
         "barge_in": False,
     }
 
 
-async def receive_response(ws, label="Response"):
+async def register_section_c_session(session_id: str) -> bool:
+    """Register one anonymous L0 phone session in Section C (simulating Section A)."""
+    url = f"{SECTION_C_API_URL}/sessions"
+    payload = {
+        "call_session_id": session_id,
+        "channel": "phone",
+    }
+
+    print(f"[SETUP] Registering anonymous L0 session with Section C: {session_id}")
     try:
-        raw = await asyncio.wait_for(ws.recv(), timeout=30)
+        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
+            response = await client.post(url, json=payload)
+    except httpx.HTTPError as exc:
+        print(f"[ERROR] Could not reach Section C at {url}: {type(exc).__name__}: {exc}")
+        return False
+
+    if not response.is_success:
+        print(
+            f"[ERROR] Section C session registration failed "
+            f"(HTTP {response.status_code}): {response.text}"
+        )
+        return False
+
+    try:
+        status_data = response.json()
+        print(
+            f"[SETUP] Session active (auth_level={status_data.get('auth_level')}, "
+            f"identified={status_data.get('identified')})"
+        )
+    except ValueError:
+        print(f"[SETUP] Session registered (HTTP {response.status_code}).")
+    return True
+
+
+def display_agent_message(raw: str) -> None:
+    """Format and print an incoming Section B event cleanly for terminal reading."""
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        print(f"\nAgent (raw): {raw}\n")
+        return
+
+    if not isinstance(data, dict):
+        print(f"\nAgent: {data}\n")
+        return
+
+    if data.get("event") == "error":
+        print(
+            f"\n[ERROR] code={data.get('code')} retryable={data.get('retryable')}: "
+            f"{data.get('detail')}\n"
+        )
+        return
+
+    spoken = data.get("spoken_response", "")
+    decision = data.get("decision")
+    response_type = data.get("response_type")
+    language = data.get("response_language")
+    print(f"\nAgent: {spoken}")
+    print(
+        f"       [decision={decision} | response_type={response_type} | "
+        f"language={language} | turn_id={data.get('turn_id')}]\n"
+    )
+
+
+async def receive_response(ws: websockets.ClientConnection, label: str = "Agent response") -> bool:
+    """Wait for one JSON frame from Section B and display it."""
+    try:
+        raw = await asyncio.wait_for(ws.recv(), timeout=WS_TIMEOUT)
+    except TimeoutError:
+        print(f"\n[TIMEOUT] No response received for {label} within {WS_TIMEOUT:.0f}s.\n")
+        return True
+    except websockets.exceptions.ConnectionClosed as exc:
+        print(f"\n[DISCONNECTED] WebSocket closed while waiting for {label}: {exc}")
+        return False
+
+    display_agent_message(raw if isinstance(raw, str) else raw.decode("utf-8", errors="replace"))
+    return True
+
+
+async def read_terminal_line(prompt: str = "You: ") -> str | None:
+    """Read one line from stdin in a daemon thread so Ctrl+C exits without hanging."""
+    loop = asyncio.get_running_loop()
+    future: asyncio.Future[str | None] = loop.create_future()
+
+    def _read() -> None:
         try:
-            data = json.loads(raw)
-            print(f"\n{label}:")
-            print(json.dumps(data, indent=2, ensure_ascii=False))
-            return data
-        except json.JSONDecodeError:
-            print(f"\n{label}: {raw}")
-            return raw
-    except asyncio.TimeoutError:
-        print(f"\nTIMEOUT: No response received for {label}")
-        return None
+            sys.stdout.write(prompt)
+            sys.stdout.flush()
+            line = sys.stdin.readline()
+        except EOFError:
+            line = ""
+        def _resolve() -> None:
+            if not future.done():
+                future.set_result(None if line == "" else line.rstrip("\r\n"))
+
+        if not loop.is_closed():
+            loop.call_soon_threadsafe(_resolve)
+
+    threading.Thread(target=_read, daemon=True).start()
+    return await future
 
 
-async def run_single_turn_test(name, transcript, language):
-    print("\n" + "=" * 65)
-    print(f"TEST: {name}")
-    print(f"Customer: {transcript}")
-    print("=" * 65)
-
+async def run_interactive_call() -> None:
+    """Run one continuous interactive simulated call until exit/quit or Ctrl+C."""
     session_id = f"manual-{uuid.uuid4().hex[:8]}"
-    uri = f"{BASE_URL}/ws/call/{session_id}"
+    ws_uri = f"{SECTION_B_WS_URL}/ws/call/{session_id}"
 
+    print("\n" + "=" * 70)
+    print("INTERACTIVE CALL SIMULATOR (Section A -> Section B + Section C)")
+    print(f"Call Session ID : {session_id}")
+    print(f"Section C URL   : {SECTION_C_API_URL}")
+    print(f"Section B WS    : {ws_uri}")
+    print("Type 'exit' or 'quit' (or press Ctrl+C) to end the call.")
+    print("=" * 70 + "\n")
+
+    if not await register_section_c_session(session_id):
+        return
+
+    print("[CONNECT] Connecting to Section B WebSocket...")
     try:
-        async with websockets.connect(uri) as ws:
-            # The server should send its greeting immediately.
-            await receive_response(ws, "Initial greeting")
+        async with websockets.connect(ws_uri, open_timeout=HTTP_TIMEOUT) as ws:
+            print("[CONNECT] Connected.\n")
 
-            # Send the customer transcript.
-            payload = create_transcript_payload(
-                session_id,
-                transcript,
-                language
-            )
+            if not await receive_response(ws, label="initial greeting"):
+                return
 
-            await ws.send(json.dumps(payload, ensure_ascii=False))
-            await receive_response(ws, "Agent response")
-
-    except Exception as exc:
-        print(f"ERROR: {type(exc).__name__}: {exc}")
-
-
-async def run_multiturn_test():
-    print("\n" + "=" * 65)
-    print("TEST: MULTI-TURN CARD BLOCKING CONVERSATION")
-    print("=" * 65)
-
-    session_id = f"manual-{uuid.uuid4().hex[:8]}"
-    uri = f"{BASE_URL}/ws/call/{session_id}"
-
-    try:
-        async with websockets.connect(uri) as ws:
-            await receive_response(ws, "Initial greeting")
-
-            turns = [
-                ("I want to block my debit card", "en"),
-                ("The one ending in 4821", "en"),
-                ("No, don't block it", "en"),
-            ]
-
-            for index, (transcript, language) in enumerate(turns, 1):
-                print(f"\nCustomer turn {index}: {transcript}")
-
-                payload = create_transcript_payload(
-                    session_id,
-                    transcript,
-                    language
-                )
-
-                await ws.send(json.dumps(payload, ensure_ascii=False))
-
-                response = await receive_response(
-                    ws, f"Agent turn {index}"
-                )
-
-                if response is None:
+            while True:
+                user_text = await read_terminal_line("You: ")
+                if user_text is None:
+                    print("\n[END] Input stream closed. Ending call.")
                     break
 
-    except Exception as exc:
-        print(f"ERROR: {type(exc).__name__}: {exc}")
+                transcript = user_text.strip()
+                if not transcript:
+                    continue
+                if transcript.lower() in {"exit", "quit"}:
+                    print("\n[END] Ending simulated call.")
+                    break
+
+                payload = create_transcript_payload(session_id, transcript)
+                try:
+                    await ws.send(json.dumps(payload, ensure_ascii=False))
+                except websockets.exceptions.ConnectionClosed as exc:
+                    print(f"\n[DISCONNECTED] WebSocket closed while sending transcript: {exc}")
+                    break
+
+                if not await receive_response(ws, label="agent response"):
+                    break
+
+    except (websockets.exceptions.WebSocketException, OSError, TimeoutError) as exc:
+        print(f"\n[ERROR] WebSocket connection failed: {type(exc).__name__}: {exc}")
+    finally:
+        print(f"[INFO] Section C session '{session_id}' was kept active (not deleted).")
 
 
-async def main():
-    print("\nSECTION B - LIVE WEBSOCKET TEST")
-    print("Server:", BASE_URL)
-
-    # Independent sessions test individual intent routing.
-    test_cases = [
-        ("Greeting", "Hello, how are you?", "en"),
-        (
-            "Knowledge-base query",
-            "What is the interest rate on savings accounts?",
-            "en",
-        ),
-        (
-            "Personal banking query",
-            "What is my account balance?",
-            "en",
-        ),
-        (
-            "Card blocking request",
-            "I want to block my debit card",
-            "en",
-        ),
-        (
-            "Human transfer",
-            "I want to speak to a human agent",
-            "en",
-        ),
-        (
-            "Unknown request",
-            "Tell me a joke about cricket",
-            "en",
-        ),
-        (
-            "Malayalam card blocking",
-            "എന്റെ ഡെബിറ്റ് കാർഡ് ബ്ലോക്ക് ചെയ്യണം",
-            "ml",
-        ),
-        (
-            "Hindi personal balance",
-            "मेरे खाते में कितना बैलेंस है?",
-            "hi",
-        ),
-        (
-            "Hinglish transfer",
-            "Mere dost ko 2000 rupees transfer karo",
-            "hinglish",
-        ),
-    ]
-
-    # for name, transcript, language in test_cases:
-    #     await run_single_turn_test(name, transcript, language)
-    await run_single_turn_test(
-        "Malayalam card blocking",
-        "എന്റെ ഡെബിറ്റ് കാർഡ് ബ്ലോക്ക് ചെയ്യണം",
-        "ml",
-    ),
-
-    # Same WebSocket connection tests multi-turn state.
-    # await run_multiturn_test()
-
-    print("\n" + "=" * 65)
-    print("WEBSOCKET TESTS FINISHED")
-    print("=" * 65)
+def main() -> None:
+    try:
+        asyncio.run(run_interactive_call())
+    except KeyboardInterrupt:
+        print("\n[END] Call interrupted by user (Ctrl+C). Exiting cleanly.")
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()

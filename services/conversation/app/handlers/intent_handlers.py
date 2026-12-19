@@ -4,21 +4,57 @@ These handlers only update Section B's local conversation context. They do not
 call Section C, authorize, prepare, or execute banking operations.
 """
 
+import re
 from datetime import UTC, datetime
+from typing import Any
 from uuid import uuid4
 
 from contracts import (
     AgentResponseEvent,
+    AuthLevel,
+    ControlRequest,
+    ControlResponse,
+    ControlStatus,
     Decision,
     EventType,
+    HandoffQueue,
+    Operation,
+    Requirement,
     ResponseType,
     UserTranscriptEvent,
+    VerificationResultEvent,
+)
+from pydantic import ValidationError
+
+from app.control_client import ControlClient, ControlClientError, SessionStatus
+from app.nlu.schemas import ConfirmationSignal, Intent, NLUResult
+from app.response import ResponseKey, SupportedLanguage, banking_formatter, response_service
+from app.router.intent_router import RouteDecision, RouteTarget
+from app.sanitization import (
+    _ASCII_TRANSLATION,
+    contains_credential_keyword,
+    contains_explicit_credential,
+    extract_card_suffix,
+    is_ambiguous_four_digit_input,
+    redact_mobile_numbers,
+    sanitize_text,
+)
+from app.state.conversation_state import (
+    ConversationState,
+    PendingAction,
+    PendingControlRequest,
+    PendingWorkflowSwitch,
 )
 
-from app.nlu.schemas import ConfirmationSignal, Intent, NLUResult
-from app.response import ResponseKey, SupportedLanguage, response_service
-from app.router.intent_router import RouteDecision, RouteTarget
-from app.state.conversation_state import ConversationState
+VERIFICATION_REQUIRED_RESPONSE_TYPE: ResponseType = ResponseType.VERIFICATION_REQUIRED
+
+_PERSONAL_OPERATION_BY_QUERY_TYPE: dict[str, Operation] = {
+    "ACCOUNTS_SUMMARY": Operation.GET_ACCOUNTS_SUMMARY,
+    "CARDS": Operation.GET_CARDS,
+    "FDS": Operation.GET_FDS,
+    "LOANS": Operation.GET_LOANS,
+    "TRANSACTIONS": Operation.GET_TRANSACTIONS,
+}
 
 _DECISION_BY_RESPONSE_TYPE: dict[ResponseType, Decision] = {
     ResponseType.GREETING: Decision.GREETING,
@@ -29,6 +65,7 @@ _DECISION_BY_RESPONSE_TYPE: dict[ResponseType, Decision] = {
     ResponseType.CONFIRMATION_RECEIVED: Decision.CONFIRMATION_RECEIVED,
     ResponseType.CONFIRMATION_CLARIFICATION: Decision.CLARIFY,
     ResponseType.MISSING_INFORMATION: Decision.CLARIFY,
+    ResponseType.VERIFICATION_REQUIRED: Decision.CLARIFY,
     ResponseType.WORKFLOW_UNAVAILABLE: Decision.WORKFLOW_UNAVAILABLE,
     ResponseType.KB_QUERY: Decision.KB_QUERY,
     ResponseType.PERSONAL_BANKING_QUERY: Decision.PERSONAL_BANKING_QUERY,
@@ -45,6 +82,779 @@ if _UNMAPPED_RESPONSE_TYPES:
     )
 
 
+def apply_session_status(state: ConversationState, status: SessionStatus) -> None:
+    """Synchronize ConversationState auth fields exclusively from Section C."""
+    state.auth_status = status.auth_level.value
+    state.identified = status.identified
+    state.masked_mobile = status.masked_mobile
+    state.verification_locked = status.verification_locked
+    state.attempts_left = status.attempts_left
+
+
+def build_localized_response(
+    event: UserTranscriptEvent,
+    state: ConversationState,
+    response_key: ResponseKey,
+    response_type: ResponseType,
+    *,
+    nlu_language: object = None,
+    **kwargs: object,
+) -> AgentResponseEvent:
+    """Build a localized AgentResponseEvent using the unified response catalog."""
+    requested_language = _preferred_language(
+        nlu_language,
+        event.detected_language,
+        state.current_language,
+    )
+    localized = response_service.get_response(
+        response_key,
+        requested_language,
+        **kwargs,
+    )
+    return build_text_response(
+        event,
+        state,
+        text=localized.text,
+        language=localized.language,
+        response_type=response_type,
+    )
+
+
+def build_localized_event_response(
+    event: UserTranscriptEvent | VerificationResultEvent,
+    state: ConversationState,
+    response_key: ResponseKey,
+    response_type: ResponseType,
+    **kwargs: object,
+) -> AgentResponseEvent:
+    """Build a localized AgentResponseEvent using the session's active language."""
+    localized = response_service.get_response(
+        response_key,
+        state.current_language,
+        **kwargs,
+    )
+    return build_text_response(
+        event,
+        state,
+        text=localized.text,
+        language=localized.language,
+        response_type=response_type,
+    )
+
+
+def build_text_response(
+    event: UserTranscriptEvent | VerificationResultEvent,
+    state: ConversationState,
+    *,
+    text: str,
+    language: str,
+    response_type: ResponseType,
+) -> AgentResponseEvent:
+    """Build an AgentResponseEvent from already-rendered localized text."""
+    state.current_language = language
+    decision = _DECISION_BY_RESPONSE_TYPE[response_type]
+    return AgentResponseEvent(
+        event=EventType.AGENT_RESPONSE,
+        schema_version=1,
+        message_id=uuid4(),
+        call_session_id=event.call_session_id,
+        turn_id=event.turn_id,
+        occurred_at=datetime.now(UTC),
+        spoken_response=text,
+        response_language=language,
+        decision=decision,
+        response_type=response_type,
+    )
+
+
+def handle_requires_auth_level(
+    event: UserTranscriptEvent,
+    state: ConversationState,
+    *,
+    operation: Operation,
+    arguments: dict[str, Any],
+    origin_intent: Intent,
+    control_response: ControlResponse,
+    language: str | None = None,
+    workflow_step: str | None = None,
+) -> AgentResponseEvent:
+    """Persist pending Section C request context and ask caller to enter PIN on keypad."""
+    required_level = control_response.required_auth_level or AuthLevel.L2_VERIFIED
+    saved_entities = {
+        key: value
+        for key, value in state.entities.items()
+        if value is not None and value != "UNKNOWN"
+    }
+    state.pending_control_request = PendingControlRequest(
+        operation=operation,
+        arguments=dict(arguments),
+        origin_intent=origin_intent,
+        required_auth_level=required_level,
+        origin_turn_id=event.turn_id,
+        workflow_step=workflow_step or state.current_step,
+        entities=saved_entities,
+    )
+    state.verification_ready_for_retry = False
+    state.control_retry_in_progress = False
+    state.control_retry_uncertain = False
+    state.pending_auth_intent = origin_intent.value
+    state.current_intent = origin_intent.value
+    state.current_step = "awaiting_verification"
+    state.entities = saved_entities
+
+    target_lang = language if language else state.current_language
+    localized = banking_formatter.format_control_response(
+        operation,
+        control_response,
+        target_lang,
+    )
+    return build_text_response(
+        event,
+        state,
+        text=localized.text,
+        language=localized.language,
+        response_type=VERIFICATION_REQUIRED_RESPONSE_TYPE,
+    )
+
+
+def clear_pending_control_state(state: ConversationState) -> None:
+    """Reset pending Section C verification/retry fields while preserving history."""
+    state.pending_control_request = None
+    state.pending_auth_intent = None
+    state.verification_ready_for_retry = False
+    state.control_retry_in_progress = False
+    state.control_retry_uncertain = False
+    state.action_confirmation_in_progress = False
+    state.action_confirmation_uncertain = False
+
+
+def match_card_ref_from_cards(
+    cards_data: Any,
+    *,
+    card_type: str | None = None,
+    card_last4: str | None = None,
+) -> tuple[str | None, str]:
+    """Match a unique Section C opaque `card_ref` from a GET_CARDS payload."""
+    if not isinstance(cards_data, dict):
+        return None, "not_found"
+    raw_cards = cards_data.get("cards")
+    if not isinstance(raw_cards, list):
+        return None, "not_found"
+
+    expected_type = (
+        card_type.strip().lower()
+        if isinstance(card_type, str) and card_type.strip() and card_type.strip().upper() != "UNKNOWN"
+        else None
+    )
+    expected_last4 = (
+        card_last4.strip()
+        if isinstance(card_last4, str) and card_last4.strip()
+        else None
+    )
+
+    matches: list[dict[str, Any]] = []
+    for item in raw_cards:
+        if not isinstance(item, dict):
+            continue
+        card_ref = item.get("card_ref")
+        if not isinstance(card_ref, str) or not card_ref.strip():
+            continue
+        if expected_type is not None and str(item.get("card_type", "")).lower() != expected_type:
+            continue
+        if expected_last4 is not None and str(item.get("last4", "")) != expected_last4:
+            continue
+        matches.append(item)
+
+    if not matches:
+        return None, "not_found"
+    if len(matches) == 1:
+        return str(matches[0]["card_ref"]), "matched"
+    active_matches = [m for m in matches if str(m.get("status", "")).lower() == "active"]
+    if len(active_matches) == 1:
+        return str(active_matches[0]["card_ref"]), "matched"
+    return None, "ambiguous"
+
+
+def _preferred_response_language(
+    event: UserTranscriptEvent | VerificationResultEvent,
+    state: ConversationState,
+    nlu_language: object = None,
+) -> str:
+    if isinstance(event, UserTranscriptEvent):
+        return _preferred_language(nlu_language, event.detected_language, state.current_language)
+    return _preferred_language(nlu_language, state.current_language, state.current_language)
+
+
+_AFFIRMATIVE_EXACT = frozenset(
+    {
+        "yes",
+        "yeah",
+        "yep",
+        "yup",
+        "sure",
+        "ok",
+        "okay",
+        "confirm",
+        "confirmed",
+        "proceed",
+        "go ahead",
+        "do it",
+        "yes please",
+        "yes confirm",
+        "yes proceed",
+        "yes do it",
+        "yes block it",
+        "yes go ahead",
+        "please proceed",
+        "haan",
+        "ha",
+        "han",
+        "ji",
+        "ji haan",
+        "haan ji",
+        "haan kar do",
+        "haan kardo",
+        "kar do",
+        "kardo",
+        "kar dijiye",
+        "theek hai",
+        "thik hai",
+        "confirm karo",
+        "confirm kar do",
+        "ok kar do",
+        "yes kar do",
+        "हाँ",
+        "हां",
+        "जी",
+        "जी हाँ",
+        "जी हां",
+        "हाँ जी",
+        "हां जी",
+        "ठीक है",
+        "कर दो",
+        "कर दीजिए",
+        "हाँ कर दो",
+        "हां कर दो",
+        "कन्फर्म",
+        "पुष्टि",
+        "आगे बढ़ें",
+        "അതെ",
+        "ആണ്",
+        "ശരി",
+        "ചെയ്യാം",
+        "ചെയ്യൂ",
+        "അതെ ചെയ്യൂ",
+        "സ്ഥിരീകരിക്കുന്നു",
+        "ഉറപ്പ്",
+    }
+)
+_NEGATIVE_EXACT = frozenset(
+    {
+        "no",
+        "nope",
+        "nah",
+        "cancel",
+        "cancel it",
+        "abort",
+        "stop",
+        "decline",
+        "never mind",
+        "nevermind",
+        "do not",
+        "dont",
+        "don't",
+        "no thanks",
+        "no cancel",
+        "no don't",
+        "no do not",
+        "nahi",
+        "na",
+        "naa",
+        "mat",
+        "mat karo",
+        "cancel karo",
+        "cancel kar do",
+        "band karo",
+        "ruko",
+        "nahi chahiye",
+        "no cancel",
+        "नहीं",
+        "ना",
+        "मत",
+        "मत करो",
+        "नहीं चाहिए",
+        "रद्द",
+        "रद्द करो",
+        "रद्द करें",
+        "रद्द कर दो",
+        "बंद करो",
+        "ഇല്ല",
+        "വേണ്ട",
+        "അല്ല",
+        "റദ്ദാക്കുക",
+        "റദ്ദാക്കൂ",
+        "വേണ്ട റദ്ദാക്കുക",
+        "നിർത്തൂ",
+        "ചെയ്യരുത്",
+    }
+)
+_AFFIRMATIVE_CUES = frozenset(
+    {"yes", "yeah", "yep", "yup", "confirm", "confirmed", "proceed", "haan", "हाँ", "हां", "അതെ", "ശരി"}
+)
+_NEGATIVE_CUES = frozenset(
+    {"no", "nope", "nah", "cancel", "abort", "stop", "decline", "never", "nahi", "mat", "नहीं", "मत", "रद्द", "ഇല്ല", "വേണ്ട", "റദ്ദാക്കുക"}
+)
+_QUESTION_HINTS = re.compile(
+    r"\?|\b(?:what|when|where|why|how|which|who|fee|fees|charge|charges|balance|rate|kya|kab|kaise|kitna)\b"
+    r"|क्या|कब|कैसे|कितना|എന്ത്|എപ്പോൾ|എങ്ങനെ",
+    flags=re.IGNORECASE,
+)
+
+
+def classify_confirmation_utterance(transcript: str) -> ConfirmationSignal:
+    """Deterministically classify unambiguous YES/NO confirmation replies without NLU."""
+    if not isinstance(transcript, str):
+        return ConfirmationSignal.UNCLEAR
+    cleaned = re.sub(r"[\s,!?.।॥\"'()]+", " ", transcript.strip().lower()).strip()
+    if not cleaned:
+        return ConfirmationSignal.UNCLEAR
+    if "?" in transcript or _QUESTION_HINTS.search(transcript):
+        return ConfirmationSignal.UNCLEAR
+    if contains_credential_keyword(transcript) or is_ambiguous_four_digit_input(transcript):
+        return ConfirmationSignal.UNCLEAR
+
+    tokens = set(cleaned.split())
+    has_pos_cue = bool(tokens & _AFFIRMATIVE_CUES)
+    has_neg_cue = bool(tokens & _NEGATIVE_CUES)
+    if has_pos_cue and has_neg_cue:
+        return ConfirmationSignal.UNCLEAR
+
+    if cleaned in _AFFIRMATIVE_EXACT and not has_neg_cue:
+        return ConfirmationSignal.YES
+    if cleaned in _NEGATIVE_EXACT and not has_pos_cue:
+        return ConfirmationSignal.NO
+
+    if len(cleaned.split()) <= 5:
+        if (
+            re.fullmatch(
+                r"(?:yes|yeah|yep|yup|sure|ok|okay|haan|ha|han|ji haan|हाँ|हां|അതെ)"
+                r"(?:\s+(?:please|confirm|confirmed|proceed|go ahead|do it|block it|kar do|kardo|ചെയ്യൂ))*",
+                cleaned,
+            )
+            and not has_neg_cue
+        ):
+            return ConfirmationSignal.YES
+        if (
+            re.fullmatch(
+                r"(?:no|nope|nah|nahi|नहीं|ഇല്ല|വേണ്ട)"
+                r"(?:\s+(?:thanks|thank you|please|cancel|cancel it|cancel karo|mat karo|don't|do not|रद्द करो))*",
+                cleaned,
+            )
+            and not has_pos_cue
+        ):
+            return ConfirmationSignal.NO
+
+    return ConfirmationSignal.UNCLEAR
+
+
+def apply_non_auth_control_response(
+    event: UserTranscriptEvent | VerificationResultEvent,
+    state: ConversationState,
+    ctrl_resp: ControlResponse,
+    *,
+    operation: Operation,
+    arguments: dict[str, Any],
+    origin_intent: Intent,
+    success_response_type: ResponseType,
+    language: str,
+    allow_which_card_prompt: bool = False,
+    confirmation_expired: bool = False,
+    is_action_confirmation: bool = False,
+) -> AgentResponseEvent:
+    """Apply authoritative Section C non-AUTH_LEVEL responses consistently across initial & retry calls."""
+    if ctrl_resp.status is ControlStatus.REQUIRES:
+        if ctrl_resp.requires is Requirement.CONFIRMATION:
+            localized = (
+                banking_formatter.format_confirmation_read_back(
+                    ctrl_resp,
+                    language,
+                    expired=True,
+                )
+                if confirmation_expired
+                else banking_formatter.format_control_response(
+                    operation,
+                    ctrl_resp,
+                    language,
+                )
+            )
+            data = ctrl_resp.data if isinstance(ctrl_resp.data, dict) else {}
+            raw_read_back = (
+                dict(data["read_back"])
+                if isinstance(data.get("read_back"), dict)
+                else {}
+            )
+            raw_transfer_to = data.get("transfer_to")
+
+            staged_action: PendingAction | None = None
+            if ctrl_resp.action_id and ctrl_resp.confirmation_token:
+                try:
+                    staged_action = PendingAction(
+                        action_id=ctrl_resp.action_id,
+                        confirmation_token=ctrl_resp.confirmation_token,
+                        operation=operation,
+                        arguments=dict(arguments),
+                        read_back=raw_read_back,
+                        transfer_to=raw_transfer_to,
+                    )
+                except ValidationError:
+                    staged_action = None
+
+            clear_pending_control_state(state)
+            if staged_action is not None:
+                state.pending_action = staged_action
+                state.current_intent = origin_intent.value
+                state.current_step = "awaiting_confirmation"
+                return build_text_response(
+                    event,
+                    state,
+                    text=localized.text,
+                    language=localized.language,
+                    response_type=ResponseType.MISSING_INFORMATION,
+                )
+            _complete_workflow(state)
+            fallback = response_service.get_response(ResponseKey.ACTION_REFUSED, language)
+            return build_text_response(
+                event,
+                state,
+                text=fallback.text,
+                language=fallback.language,
+                response_type=ResponseType.WORKFLOW_UNAVAILABLE,
+            )
+
+        clear_pending_control_state(state)
+        _complete_workflow(state)
+        fallback = response_service.get_response(ResponseKey.ACTION_REFUSED, language)
+        return build_text_response(
+            event,
+            state,
+            text=fallback.text,
+            language=fallback.language,
+            response_type=ResponseType.WORKFLOW_UNAVAILABLE,
+        )
+
+    if ctrl_resp.status is ControlStatus.REFUSED:
+        if (
+            allow_which_card_prompt
+            and ctrl_resp.error_code in {"which_card", "card_ref_required"}
+            and origin_intent in {Intent.BLOCK_CARD, Intent.CARD_CONTROL}
+        ):
+            clear_pending_control_state(state)
+            state.current_intent = origin_intent.value
+            state.current_step = "selecting_card"
+            prompt = response_service.get_response(ResponseKey.ASK_CARD_LAST_FOUR, language)
+            return build_text_response(
+                event,
+                state,
+                text=prompt.text,
+                language=prompt.language,
+                response_type=ResponseType.MISSING_INFORMATION,
+            )
+
+        clear_pending_control_state(state)
+        _complete_workflow(state)
+        if ctrl_resp.error_code == "verification_locked":
+            state.verification_locked = True
+            locked = response_service.get_response(ResponseKey.VERIFICATION_LOCKED, language)
+            return build_text_response(
+                event,
+                state,
+                text=locked.text,
+                language=locked.language,
+                response_type=ResponseType.WORKFLOW_UNAVAILABLE,
+            )
+        localized = banking_formatter.format_control_response(operation, ctrl_resp, language)
+        return build_text_response(
+            event,
+            state,
+            text=localized.text,
+            language=localized.language,
+            response_type=ResponseType.WORKFLOW_UNAVAILABLE,
+        )
+
+    if ctrl_resp.status is ControlStatus.UNKNOWN:
+        state.verification_ready_for_retry = False
+        state.control_retry_in_progress = False
+        state.action_confirmation_in_progress = False
+        if is_action_confirmation:
+            state.action_confirmation_uncertain = True
+            state.current_step = "confirmation_outcome_uncertain"
+        else:
+            state.control_retry_uncertain = True
+            state.current_step = "control_retry_uncertain"
+        localized = banking_formatter.format_control_response(operation, ctrl_resp, language)
+        return build_text_response(
+            event,
+            state,
+            text=localized.text,
+            language=localized.language,
+            response_type=ResponseType.WORKFLOW_UNAVAILABLE,
+        )
+
+    if ctrl_resp.status is ControlStatus.FAILED:
+        clear_pending_control_state(state)
+        _complete_workflow(state)
+        localized = banking_formatter.format_control_response(operation, ctrl_resp, language)
+        return build_text_response(
+            event,
+            state,
+            text=localized.text,
+            language=localized.language,
+            response_type=ResponseType.WORKFLOW_UNAVAILABLE,
+        )
+
+    if (
+        operation in {Operation.REQUEST_CARD_BLOCK, Operation.REQUEST_CARD_CONTROL}
+        and not ctrl_resp.reference_id
+    ):
+        state.verification_ready_for_retry = False
+        state.control_retry_in_progress = False
+        state.action_confirmation_in_progress = False
+        if is_action_confirmation:
+            state.action_confirmation_uncertain = True
+            state.current_step = "confirmation_outcome_uncertain"
+        else:
+            state.control_retry_uncertain = True
+            state.current_step = "control_retry_uncertain"
+        localized = banking_formatter.format_control_response(operation, ctrl_resp, language)
+        return build_text_response(
+            event,
+            state,
+            text=localized.text,
+            language=localized.language,
+            response_type=ResponseType.WORKFLOW_UNAVAILABLE,
+        )
+
+    localized = banking_formatter.format_control_response(operation, ctrl_resp, language)
+    clear_pending_control_state(state)
+    _complete_workflow(state)
+    return build_text_response(
+        event,
+        state,
+        text=localized.text,
+        language=localized.language,
+        response_type=success_response_type,
+    )
+
+
+def collect_card_operation_inputs(
+    event: UserTranscriptEvent,
+    result: NLUResult,
+    state: ConversationState,
+    *,
+    origin_intent: Intent,
+    initial_entities: dict[str, Any] | None = None,
+) -> AgentResponseEvent | None:
+    """Validate and prompt for missing card-block or card-control parameters before calling Section C."""
+    prior_step = state.current_step
+    merged = dict(state.entities)
+    if initial_entities:
+        for key, value in initial_entities.items():
+            if value is not None and value != "UNKNOWN":
+                merged[key] = value
+    for key, value in result.entities.model_dump(mode="json", exclude_none=True).items():
+        if value != "UNKNOWN":
+            merged[key] = value
+    state.entities = merged
+    state.current_intent = origin_intent.value
+
+    if not _has_entity(state, "card_last4") and prior_step != "resuming_after_identification":
+        bare_four_digits = (
+            prior_step == "selecting_card"
+            and origin_intent in {Intent.BLOCK_CARD, Intent.CARD_CONTROL}
+            and is_ambiguous_four_digit_input(event.transcript)
+        )
+        has_credential_issue = contains_credential_keyword(event.transcript) or (
+            contains_explicit_credential(event.transcript)
+            and extract_card_suffix(event.transcript) is None
+        )
+        if has_credential_issue or (
+            is_ambiguous_four_digit_input(event.transcript) and not bare_four_digits
+        ):
+            state.current_step = "selecting_card"
+            return _response(
+                event,
+                result,
+                state,
+                ResponseKey.SECURITY_WARNING,
+                ResponseType.MISSING_INFORMATION,
+            )
+        if bare_four_digits:
+            state.entities["card_last4"] = event.transcript.strip().translate(_ASCII_TRANSLATION)
+        else:
+            extracted_suffix = extract_card_suffix(event.transcript)
+            if extracted_suffix is not None:
+                state.entities["card_last4"] = extracted_suffix
+
+    card_type = state.entities.get("card_type")
+    if card_type == "PREPAID":
+        clear_pending_control_state(state)
+        _complete_workflow(state)
+        return _response(
+            event,
+            result,
+            state,
+            ResponseKey.ACTION_REFUSED,
+            ResponseType.WORKFLOW_UNAVAILABLE,
+        )
+
+    if origin_intent is Intent.BLOCK_CARD:
+        card_reason = state.entities.get("card_reason")
+        is_lost_or_stolen = card_reason in {"LOST", "STOLEN"}
+        if not _has_entity(state, "card_type"):
+            state.current_step = "selecting_card"
+            return _response(
+                event,
+                result,
+                state,
+                ResponseKey.ASK_CARD_TYPE_OR_LAST_FOUR,
+                ResponseType.MISSING_INFORMATION,
+            )
+        if not is_lost_or_stolen and not _has_entity(state, "card_last4"):
+            state.current_step = "selecting_card"
+            return _response(
+                event,
+                result,
+                state,
+                ResponseKey.ASK_CARD_LAST_FOUR,
+                ResponseType.MISSING_INFORMATION,
+            )
+        return None
+
+    # CARD_CONTROL requires channel, enabled state, and card_last4
+    channel = state.entities.get("card_channel")
+    if not _has_entity(state, "card_channel"):
+        state.current_step = "collecting_control_details"
+        return _response(
+            event,
+            result,
+            state,
+            ResponseKey.ASK_CARD_CHANNEL,
+            ResponseType.MISSING_INFORMATION,
+        )
+    if not isinstance(state.entities.get("channel_enabled"), bool):
+        state.current_step = "collecting_control_details"
+        lang = _preferred_language(result.language, event.detected_language, state.current_language)
+        return _response(
+            event,
+            result,
+            state,
+            ResponseKey.ASK_CARD_CONTROL_ACTION,
+            ResponseType.MISSING_INFORMATION,
+            channel_name=banking_formatter.format_channel_label(str(channel), lang),
+        )
+    if not _has_entity(state, "card_last4"):
+        state.current_step = "selecting_card"
+        return _response(
+            event,
+            result,
+            state,
+            ResponseKey.ASK_CARD_LAST_FOUR,
+            ResponseType.MISSING_INFORMATION,
+        )
+    return None
+
+
+def build_personal_banking_request(
+    result: NLUResult,
+    state: ConversationState,
+    *,
+    initial_entities: dict[str, Any] | None = None,
+) -> tuple[Operation, dict[str, Any]]:
+    """Map PERSONAL_BANKING_QUERY entities to the corresponding Section C Operation."""
+    merged = dict(initial_entities) if initial_entities else {}
+    for key, value in result.entities.model_dump(mode="json", exclude_none=True).items():
+        if value != "UNKNOWN":
+            merged[key] = value
+    state.entities = merged
+    query_type = merged.get("personal_query_type")
+    operation = _PERSONAL_OPERATION_BY_QUERY_TYPE.get(
+        str(query_type) if query_type is not None else "ACCOUNTS_SUMMARY",
+        Operation.GET_ACCOUNTS_SUMMARY,
+    )
+    arguments: dict[str, Any] = {}
+    if operation is Operation.GET_TRANSACTIONS:
+        tx_count = merged.get("transaction_count")
+        if isinstance(tx_count, int) and not isinstance(tx_count, bool) and tx_count >= 1:
+            arguments["count"] = min(tx_count, 5)
+    return operation, arguments
+
+
+async def submit_control_for_operation(
+    event: UserTranscriptEvent,
+    result: NLUResult,
+    state: ConversationState,
+    client: ControlClient,
+    *,
+    operation: Operation,
+    arguments: dict[str, Any],
+    origin_intent: Intent,
+    response_type: ResponseType,
+    workflow_step: str | None = None,
+) -> AgentResponseEvent:
+    """Submit a banking operation to Section C and preserve pending request on L2 requirement."""
+    language = _preferred_language(
+        result.language,
+        event.detected_language,
+        state.current_language,
+    )
+    request = ControlRequest(
+        call_session_id=state.call_session_id,
+        turn_id=event.turn_id,
+        operation=operation,
+        arguments=dict(arguments),
+    )
+    try:
+        ctrl_resp = await client.submit_control(request)
+    except ControlClientError:
+        _complete_workflow(state)
+        return build_localized_response(
+            event,
+            state,
+            ResponseKey.CONTROL_UNAVAILABLE,
+            ResponseType.WORKFLOW_UNAVAILABLE,
+            nlu_language=result.language,
+        )
+
+    if (
+        ctrl_resp.status is ControlStatus.REQUIRES
+        and ctrl_resp.requires is Requirement.AUTH_LEVEL
+    ):
+        return handle_requires_auth_level(
+            event,
+            state,
+            operation=operation,
+            arguments=arguments,
+            origin_intent=origin_intent,
+            control_response=ctrl_resp,
+            language=language,
+            workflow_step=workflow_step,
+        )
+
+    return apply_non_auth_control_response(
+        event,
+        state,
+        ctrl_resp,
+        operation=operation,
+        arguments=arguments,
+        origin_intent=origin_intent,
+        success_response_type=response_type,
+        language=language,
+        allow_which_card_prompt=(
+            operation in {Operation.REQUEST_CARD_BLOCK, Operation.REQUEST_CARD_CONTROL}
+        ),
+    )
+
+
 def handle_route(
     decision: RouteDecision,
     event: UserTranscriptEvent,
@@ -53,6 +863,8 @@ def handle_route(
 ) -> AgentResponseEvent:
     """Handle a route with local state updates and safe, non-operative replies."""
     if decision.target == RouteTarget.HUMAN_TRANSFER:
+        if state.pending_switch is not None:
+            _restore_previous_workflow(state)
         return _response(
             event,
             result,
@@ -82,12 +894,60 @@ def handle_route(
         )
 
     if decision.target == RouteTarget.SWITCH_WORKFLOW_CONFIRMATION:
+        previous_intent = decision.workflow_intent
+        if previous_intent is not None:
+            target_entities = {
+                key: value
+                for key, value in result.entities.model_dump(
+                    mode="json",
+                    exclude_none=True,
+                ).items()
+                if value != "UNKNOWN"
+            }
+            target_query: str | None = None
+            if result.intent == Intent.KB_QUERY and "rate_product" not in target_entities:
+                scrubbed_query = sanitize_text(
+                    redact_mobile_numbers(event.transcript),
+                    allow_explicit_card_suffix=False,
+                    preserve_amounts=True,
+                ).strip()[:500].strip()
+                if scrubbed_query and re.sub(r"\[REDACTED\]|\W+", "", scrubbed_query):
+                    target_query = scrubbed_query
+            state.pending_switch = PendingWorkflowSwitch(
+                target_intent=result.intent,
+                target_entities=target_entities,
+                target_query=target_query,
+                previous_intent=previous_intent,
+                previous_step=state.current_step,
+                previous_entities=dict(state.entities),
+                previous_pending_action=(
+                    state.pending_action.model_copy(deep=True)
+                    if state.pending_action is not None
+                    else None
+                ),
+                previous_pending_control_request=(
+                    state.pending_control_request.model_copy(deep=True)
+                    if state.pending_control_request is not None
+                    else None
+                ),
+            )
+        state.current_step = "awaiting_workflow_switch_confirmation"
         return _response(
             event,
             result,
             state,
             ResponseKey.WORKFLOW_SWITCH_CONFIRMATION,
             ResponseType.WORKFLOW_SWITCH_CONFIRMATION,
+            current_request=_workflow_description(previous_intent),
+            target_request=_workflow_description(result.intent),
+        )
+
+    if decision.target == RouteTarget.HANDLE_WORKFLOW_SWITCH_CONFIRMATION:
+        return _handle_workflow_switch_confirmation(
+            decision,
+            event,
+            result,
+            state,
         )
 
     if decision.target == RouteTarget.CONTINUE_WORKFLOW:
@@ -103,54 +963,47 @@ def _continue_workflow(
     state: ConversationState,
 ) -> AgentResponseEvent:
     workflow_intent = decision.workflow_intent
+    if state.current_step == "awaiting_mobile_number":
+        return _response(
+            event,
+            result,
+            state,
+            ResponseKey.ASK_MOBILE_NUMBER,
+            ResponseType.MISSING_INFORMATION,
+        )
+    if state.current_step == "awaiting_verification":
+        if (
+            contains_credential_keyword(event.transcript)
+            or is_ambiguous_four_digit_input(event.transcript)
+        ):
+            return _response(
+                event,
+                result,
+                state,
+                ResponseKey.SECURITY_WARNING,
+                ResponseType.MISSING_INFORMATION,
+            )
+        return _response(
+            event,
+            result,
+            state,
+            ResponseKey.ASK_KEYPAD_TPIN,
+            VERIFICATION_REQUIRED_RESPONSE_TYPE,
+        )
     _merge_entities(state, result)
 
-    if workflow_intent == Intent.BLOCK_CARD:
+    if workflow_intent in {Intent.BLOCK_CARD, Intent.CARD_CONTROL}:
         if state.current_step == "awaiting_confirmation" or state.pending_action is not None:
-            if result.confirmation_signal == ConfirmationSignal.YES:
-                state.current_step = "confirmation_received_pending_section_c"
-                return _response(
-                    event,
-                    result,
-                    state,
-                    ResponseKey.CONFIRMATION_RECORDED,
-                    ResponseType.CONFIRMATION_RECEIVED,
-                )
-            if result.confirmation_signal == ConfirmationSignal.NO:
-                _clear_local_workflow(state)
-                return _response(
-                    event,
-                    result,
-                    state,
-                    ResponseKey.LOCAL_CANCELLATION_NOTICE,
-                    ResponseType.CANCELLED,
-                )
-            return _response(
-                event,
-                result,
-                state,
-                ResponseKey.CONFIRMATION_CLARIFICATION,
-                ResponseType.CONFIRMATION_CLARIFICATION,
-            )
+            return _handle_pending_confirmation(event, result, state)
 
-        if not _has_entity(state, "card_type"):
-            state.current_step = "selecting_card"
-            return _response(
-                event,
-                result,
-                state,
-                ResponseKey.ASK_CARD_TYPE_OR_LAST_FOUR,
-                ResponseType.MISSING_INFORMATION,
-            )
-        if not _has_entity(state, "card_last4"):
-            state.current_step = "selecting_card"
-            return _response(
-                event,
-                result,
-                state,
-                ResponseKey.ASK_CARD_LAST_FOUR,
-                ResponseType.MISSING_INFORMATION,
-            )
+        missing_step = _collect_card_selection_entities(
+            event,
+            result,
+            state,
+            require_card_type=(workflow_intent == Intent.BLOCK_CARD),
+        )
+        if missing_step is not None:
+            return missing_step
 
         state.current_step = "awaiting_intent_routing"
         return _response(
@@ -176,56 +1029,77 @@ def _handle_new_intent(
     event: UserTranscriptEvent,
     result: NLUResult,
     state: ConversationState,
+    *,
+    initial_entities: dict[str, Any] | None = None,
 ) -> AgentResponseEvent:
-    state.current_intent = result.intent.value
-    state.entities = result.entities.model_dump(mode="json", exclude_none=True)
+    state.current_intent = decision.intent.value
+    merged_entities = dict(initial_entities) if initial_entities else {}
+    for key, value in result.entities.model_dump(mode="json", exclude_none=True).items():
+        if value != "UNKNOWN":
+            merged_entities[key] = value
+    state.entities = merged_entities
     state.current_step = "awaiting_intent_routing"
 
     if decision.target == RouteTarget.GREETING:
-        return _response(
+        response = _response(
             event,
             result,
             state,
             ResponseKey.GREETING,
             ResponseType.GREETING,
         )
+        _complete_workflow(state)
+        return response
     if decision.target == RouteTarget.KB_QUERY:
-        return _response(
+        response = _response(
             event,
             result,
             state,
             ResponseKey.KB_UNAVAILABLE,
             ResponseType.KB_QUERY,
         )
+        _complete_workflow(state)
+        return response
     if decision.target == RouteTarget.PERSONAL_BANKING_QUERY:
-        return _response(
+        response = _response(
             event,
             result,
             state,
             ResponseKey.PERSONAL_DATA_UNAVAILABLE,
             ResponseType.PERSONAL_BANKING_QUERY,
         )
-    if decision.target == RouteTarget.BLOCK_CARD:
+        _complete_workflow(state)
+        return response
+    if decision.target in {RouteTarget.BLOCK_CARD, RouteTarget.CARD_CONTROL}:
+        workflow_intent = (
+            Intent.CARD_CONTROL
+            if decision.target == RouteTarget.CARD_CONTROL
+            else Intent.BLOCK_CARD
+        )
         return _continue_workflow(
-            decision.model_copy(update={"workflow_intent": Intent.BLOCK_CARD}),
+            decision.model_copy(update={"workflow_intent": workflow_intent}),
             event,
             result,
             state,
         )
     if decision.target == RouteTarget.OTHER_BANKING_ACTION:
-        return _response(
+        response = _response(
             event,
             result,
             state,
             ResponseKey.WORKFLOW_UNAVAILABLE,
             ResponseType.OTHER_BANKING_ACTION,
         )
+        _complete_workflow(state)
+        return response
     response_key = (
         ResponseKey.UNKNOWN_INTENT
         if decision.target == RouteTarget.CLARIFICATION
         else ResponseKey.CLARIFICATION
     )
-    return _response(event, result, state, response_key, ResponseType.CLARIFICATION)
+    response = _response(event, result, state, response_key, ResponseType.CLARIFICATION)
+    _complete_workflow(state)
+    return response
 
 
 def _merge_entities(state: ConversationState, result: NLUResult) -> None:
@@ -241,12 +1115,103 @@ def _has_entity(state: ConversationState, name: str) -> bool:
     return value is not None and value != "UNKNOWN" and value != ""
 
 
+def _handle_pending_confirmation(
+    event: UserTranscriptEvent,
+    result: NLUResult,
+    state: ConversationState,
+) -> AgentResponseEvent:
+    """Handle local confirmation YES/NO/UNCLEAR before Section C execution."""
+    if result.confirmation_signal == ConfirmationSignal.YES:
+        response = _response(
+            event,
+            result,
+            state,
+            ResponseKey.CONFIRMATION_RECORDED,
+            ResponseType.CONFIRMATION_RECEIVED,
+        )
+        _complete_workflow(state)
+        state.current_step = "confirmation_received_pending_section_c"
+        return response
+    if result.confirmation_signal == ConfirmationSignal.NO:
+        _clear_local_workflow(state)
+        return _response(
+            event,
+            result,
+            state,
+            ResponseKey.LOCAL_CANCELLATION_NOTICE,
+            ResponseType.CANCELLED,
+        )
+    return _response(
+        event,
+        result,
+        state,
+        ResponseKey.CONFIRMATION_CLARIFICATION,
+        ResponseType.CONFIRMATION_CLARIFICATION,
+    )
+
+
+def _collect_card_selection_entities(
+    event: UserTranscriptEvent,
+    result: NLUResult,
+    state: ConversationState,
+    *,
+    require_card_type: bool,
+) -> AgentResponseEvent | None:
+    """Collect safe card selection attributes while rejecting bare credentials."""
+    if (
+        state.current_step == "selecting_card"
+        and contains_explicit_credential(event.transcript)
+        and extract_card_suffix(event.transcript) is None
+    ):
+        return _response(
+            event,
+            result,
+            state,
+            ResponseKey.SECURITY_WARNING,
+            ResponseType.MISSING_INFORMATION,
+        )
+
+    if not _has_entity(state, "card_last4"):
+        extracted_suffix = extract_card_suffix(event.transcript)
+        if extracted_suffix is not None:
+            state.entities["card_last4"] = extracted_suffix
+
+    if require_card_type and not _has_entity(state, "card_type"):
+        state.current_step = "selecting_card"
+        return _response(
+            event,
+            result,
+            state,
+            ResponseKey.ASK_CARD_TYPE_OR_LAST_FOUR,
+            ResponseType.MISSING_INFORMATION,
+        )
+    if not _has_entity(state, "card_last4"):
+        state.current_step = "selecting_card"
+        return _response(
+            event,
+            result,
+            state,
+            ResponseKey.ASK_CARD_LAST_FOUR,
+            ResponseType.MISSING_INFORMATION,
+        )
+    return None
+
+
 def _clear_local_workflow(state: ConversationState) -> None:
     """Clear only Section B context; does not cancel any Section C preparation."""
     state.current_intent = None
     state.current_step = "awaiting_transcript"
     state.entities = {}
+    state.pending_auth_intent = None
+    state.pending_control_request = None
+    state.verification_ready_for_retry = False
+    state.control_retry_in_progress = False
+    state.control_retry_uncertain = False
+    state.action_confirmation_in_progress = False
+    state.action_confirmation_uncertain = False
     state.pending_action = None
+    state.pending_switch = None
+    state.card_suffix_turn_ids = []
 
 
 def _response(
@@ -257,38 +1222,231 @@ def _response(
     response_type: ResponseType,
     **kwargs: object,
 ) -> AgentResponseEvent:
-    requested_language = _preferred_language(
-        result.language,
-        event.detected_language,
-    )
-    localized = response_service.get_response(
+    return build_localized_response(
+        event,
+        state,
         response_key,
-        requested_language,
+        response_type,
+        nlu_language=result.language,
         **kwargs,
     )
-    state.current_language = localized.language
-    decision = _DECISION_BY_RESPONSE_TYPE[response_type]
-    return AgentResponseEvent(
-        event=EventType.AGENT_RESPONSE,
-        schema_version=1,
-        message_id=uuid4(),
-        call_session_id=event.call_session_id,
-        turn_id=event.turn_id,
-        occurred_at=datetime.now(UTC),
-        spoken_response=localized.text,
-        response_language=localized.language,
-        decision=decision,
-        response_type=response_type,
-    )
 
 
-def _preferred_language(nlu_language: object, detected_language: str) -> str:
+def _preferred_language(
+    nlu_language: object,
+    detected_language: str,
+    fallback_language: str = "en",
+) -> str:
     supported = {language.value for language in SupportedLanguage}
     if isinstance(nlu_language, str) and nlu_language in supported:
         return nlu_language
     if detected_language in supported:
         return detected_language
+    if fallback_language in supported:
+        return fallback_language
     return "en"
+
+
+def _handle_workflow_switch_confirmation(
+    decision: RouteDecision,
+    event: UserTranscriptEvent,
+    result: NLUResult,
+    state: ConversationState,
+) -> AgentResponseEvent:
+    pending_switch = state.pending_switch
+    if pending_switch is None:
+        return _response(
+            event,
+            result,
+            state,
+            ResponseKey.UNKNOWN_INTENT,
+            ResponseType.CLARIFICATION,
+        )
+
+    if result.intent == Intent.CANCELLATION:
+        return _resume_previous_workflow(pending_switch, event, result, state)
+
+    if result.confirmation_signal == ConfirmationSignal.YES:
+        state.pending_switch = None
+        state.entities = {}
+        state.pending_auth_intent = None
+        state.pending_control_request = None
+        state.verification_ready_for_retry = False
+        state.control_retry_in_progress = False
+        state.control_retry_uncertain = False
+        state.action_confirmation_in_progress = False
+        state.action_confirmation_uncertain = False
+        state.pending_action = None
+        state.card_suffix_turn_ids = []
+        target_decision = decision.model_copy(
+            update={
+                "target": _target_route_for_intent(pending_switch.target_intent),
+                "intent": pending_switch.target_intent,
+                "workflow_intent": pending_switch.target_intent,
+            }
+        )
+        return _handle_new_intent(
+            target_decision,
+            event,
+            result,
+            state,
+            initial_entities=pending_switch.target_entities,
+        )
+
+    if result.confirmation_signal == ConfirmationSignal.NO:
+        return _resume_previous_workflow(pending_switch, event, result, state)
+
+    return _response(
+        event,
+        result,
+        state,
+        ResponseKey.WORKFLOW_SWITCH_CLARIFICATION,
+        ResponseType.CONFIRMATION_CLARIFICATION,
+    )
+
+
+def _resume_previous_workflow(
+    pending_switch: PendingWorkflowSwitch,
+    event: UserTranscriptEvent,
+    result: NLUResult,
+    state: ConversationState,
+) -> AgentResponseEvent:
+    state.pending_switch = None
+    state.current_intent = pending_switch.previous_intent.value
+    state.current_step = pending_switch.previous_step
+    state.entities = dict(pending_switch.previous_entities)
+    state.pending_control_request = (
+        pending_switch.previous_pending_control_request.model_copy(deep=True)
+        if pending_switch.previous_pending_control_request is not None
+        else None
+    )
+    state.pending_action = (
+        pending_switch.previous_pending_action.model_copy(deep=True)
+        if pending_switch.previous_pending_action is not None
+        else None
+    )
+
+    if state.current_step == "awaiting_mobile_number":
+        return _response(
+            event,
+            result,
+            state,
+            ResponseKey.ASK_MOBILE_NUMBER,
+            ResponseType.MISSING_INFORMATION,
+        )
+    if state.current_step == "awaiting_verification":
+        return _response(
+            event,
+            result,
+            state,
+            ResponseKey.ASK_KEYPAD_TPIN,
+            VERIFICATION_REQUIRED_RESPONSE_TYPE,
+        )
+
+    if pending_switch.previous_intent in {Intent.BLOCK_CARD, Intent.CARD_CONTROL}:
+        if state.current_step == "awaiting_confirmation" or state.pending_action is not None:
+            action_text = (
+                "blocking this card"
+                if pending_switch.previous_intent == Intent.BLOCK_CARD
+                else "updating your card controls"
+            )
+            return _response(
+                event,
+                result,
+                state,
+                ResponseKey.ASK_CONFIRMATION,
+                ResponseType.MISSING_INFORMATION,
+                action=action_text,
+            )
+        decision = RouteDecision(
+            target=RouteTarget.CONTINUE_WORKFLOW,
+            intent=pending_switch.previous_intent,
+            workflow_intent=pending_switch.previous_intent,
+            reason="Resume the previous workflow after rejecting a switch.",
+        )
+        return _continue_workflow(decision, event, result, state)
+
+    if (
+        pending_switch.previous_intent == Intent.KB_QUERY
+        and state.current_step == "collecting_rate_parameters"
+    ):
+        key = (
+            ResponseKey.ASK_LOAN_TYPE
+            if state.entities.get("rate_product") == "loan"
+            else ResponseKey.ASK_FD_TENURE
+        )
+        return _response(
+            event,
+            result,
+            state,
+            key,
+            ResponseType.MISSING_INFORMATION,
+        )
+
+    state.current_step = "awaiting_intent_routing"
+    return _response(
+        event,
+        result,
+        state,
+        ResponseKey.WORKFLOW_UNAVAILABLE,
+        ResponseType.WORKFLOW_UNAVAILABLE,
+    )
+
+
+def _target_route_for_intent(intent: Intent) -> RouteTarget:
+    return {
+        Intent.GREETING: RouteTarget.GREETING,
+        Intent.KB_QUERY: RouteTarget.KB_QUERY,
+        Intent.PERSONAL_BANKING_QUERY: RouteTarget.PERSONAL_BANKING_QUERY,
+        Intent.BLOCK_CARD: RouteTarget.BLOCK_CARD,
+        Intent.CARD_CONTROL: RouteTarget.CARD_CONTROL,
+        Intent.OTHER_BANKING_ACTION: RouteTarget.OTHER_BANKING_ACTION,
+    }.get(intent, RouteTarget.CLARIFICATION)
+
+
+def _restore_previous_workflow(state: ConversationState) -> None:
+    """Restore the old workflow snapshot without activating the proposed target."""
+    pending_switch = state.pending_switch
+    if pending_switch is None:
+        return
+    state.pending_switch = None
+    state.current_intent = pending_switch.previous_intent.value
+    state.current_step = pending_switch.previous_step
+    state.entities = dict(pending_switch.previous_entities)
+    state.pending_control_request = (
+        pending_switch.previous_pending_control_request.model_copy(deep=True)
+        if pending_switch.previous_pending_control_request is not None
+        else None
+    )
+    state.pending_action = (
+        pending_switch.previous_pending_action.model_copy(deep=True)
+        if pending_switch.previous_pending_action is not None
+        else None
+    )
+
+
+def _workflow_description(intent: Intent | None) -> str:
+    descriptions = {
+        Intent.BLOCK_CARD: "block your debit card",
+        Intent.CARD_CONTROL: "manage your card controls",
+        Intent.PERSONAL_BANKING_QUERY: "check your account balance",
+        Intent.KB_QUERY: "get banking information",
+        Intent.OTHER_BANKING_ACTION: "handle another banking request",
+        Intent.GREETING: "starting a conversation",
+    }
+    return descriptions.get(intent, "your current request")
+
+
+def _complete_workflow(state: ConversationState) -> None:
+    """Clear completed workflow step while preserving history and pending auth requests."""
+    state.current_intent = None
+    state.current_step = "completed"
+    state.entities = {}
+    if state.pending_control_request is None:
+        state.pending_auth_intent = None
+    state.pending_action = None
+    state.pending_switch = None
+    state.card_suffix_turn_ids = []
 
 
 

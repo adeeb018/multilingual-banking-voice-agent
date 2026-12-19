@@ -39,8 +39,19 @@ dist/
 # Jupyter-generated checkpoint directories
 .ipynb_checkpoints/
 
-## Organisers' dummy data, mounted into the Docker seed step
+# Knowledge base source documents
+docs/knowledge_base/*
+# Keep the directory in Git
+!docs/knowledge_base/.gitkeep
+
+# Generated knowledge base outputs
+services/conversation/data/kb_processed
+
+# Knowledge base inputs and outputs, shared outside Git
+services/conversation/data/
+
+# Organisers' dummy data, mounted into the Docker seed step
 services/bank/data/
 
-## Section B test scripting documents
+# Section B test scripting documents
 services/conversation/scripts

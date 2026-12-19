@@ -8,6 +8,7 @@ from pydantic import BaseModel, ValidationError
 
 from contracts import (
     AgentResponseEvent,
+    AuthLevel,
     Decision,
     DtmfEvent,
     ErrorCode,
@@ -15,6 +16,7 @@ from contracts import (
     EventType,
     ResponseType,
     UserTranscriptEvent,
+    VerificationResultEvent,
 )
 
 MESSAGE_ID = "c0a80123-4567-7890-abcd-ef0123456789"
@@ -49,6 +51,15 @@ DTMF = {
     "digits": "4821",
     "complete": True,
 }
+VERIFICATION_RESULT = {
+    **ENVELOPE,
+    "event": "verification_result",
+    "verified": True,
+    "auth_level": "L2",
+    "attempts_left": 3,
+    "verification_locked": False,
+    "reason": None,
+}
 ERROR_EVENT = {
     **ENVELOPE,
     "event": "error",
@@ -62,6 +73,7 @@ def test_event_enum_values_are_exact() -> None:
     assert [event.value for event in EventType] == [
         "user_transcript",
         "agent_response",
+        "verification_result",
         "dtmf",
         "error",
     ]
@@ -104,6 +116,7 @@ def test_response_type_values_are_exact() -> None:
         "confirmation_received",
         "confirmation_clarification",
         "missing_information",
+        "verification_required",
         "workflow_unavailable",
         "kb_query",
         "personal_banking_query",
@@ -290,6 +303,22 @@ def test_error_event_accepts_utc_timestamp_and_normalizes_it() -> None:
             ERROR_EVENT,
             ("event", "schema_version", "message_id", "call_session_id", "occurred_at", "code", "detail", "retryable"),
         ),
+        (
+            VerificationResultEvent,
+            VERIFICATION_RESULT,
+            (
+                "event",
+                "schema_version",
+                "message_id",
+                "call_session_id",
+                "turn_id",
+                "occurred_at",
+                "verified",
+                "auth_level",
+                "attempts_left",
+                "verification_locked",
+            ),
+        ),
     ],
 )
 def test_required_protocol_fields_cannot_be_omitted(
@@ -340,6 +369,7 @@ def test_unknown_error_code_is_rejected() -> None:
     [
         (UserTranscriptEvent, USER_TRANSCRIPT),
         (AgentResponseEvent, AGENT_RESPONSE),
+        (VerificationResultEvent, VERIFICATION_RESULT),
         (ErrorEvent, ERROR_EVENT),
     ],
 )
@@ -349,3 +379,112 @@ def test_unexpected_fields_are_rejected(
 ) -> None:
     with pytest.raises(ValidationError):
         model.model_validate({**payload, "unexpected": "value"})
+
+
+def test_verification_result_valid_success_round_trips() -> None:
+    event = VerificationResultEvent.model_validate(VERIFICATION_RESULT)
+
+    assert event.event is EventType.VERIFICATION_RESULT
+    assert event.verified is True
+    assert event.auth_level is AuthLevel.L2_VERIFIED
+    assert event.attempts_left == 3
+    assert event.verification_locked is False
+    assert event.reason is None
+
+    dumped = event.model_dump(mode="json")
+    assert dumped["event"] == "verification_result"
+    assert dumped["auth_level"] == "L2"
+    assert dumped["turn_id"] == ENVELOPE["turn_id"]
+    assert dumped["schema_version"] == 1
+    assert VerificationResultEvent.model_validate(dumped) == event
+
+
+def test_verification_result_unsuccessful_with_attempts_remaining() -> None:
+    event = VerificationResultEvent.model_validate(
+        {
+            **VERIFICATION_RESULT,
+            "verified": False,
+            "auth_level": "L1",
+            "attempts_left": 2,
+            "verification_locked": False,
+            "reason": "wrong_pin",
+        }
+    )
+
+    assert event.verified is False
+    assert event.auth_level is AuthLevel.L1_IDENTIFIED
+    assert event.attempts_left == 2
+    assert event.verification_locked is False
+    assert event.reason == "wrong_pin"
+    assert event.model_dump(mode="json")["auth_level"] == "L1"
+
+
+def test_verification_result_locked_event() -> None:
+    event = VerificationResultEvent.model_validate(
+        {
+            **VERIFICATION_RESULT,
+            "verified": False,
+            "auth_level": "L1",
+            "attempts_left": 0,
+            "verification_locked": True,
+            "reason": "verification_locked",
+        }
+    )
+
+    assert event.verified is False
+    assert event.auth_level is AuthLevel.L1_IDENTIFIED
+    assert event.attempts_left == 0
+    assert event.verification_locked is True
+    assert event.reason == "verification_locked"
+
+
+@pytest.mark.parametrize("field", ["schema_version", "message_id", "call_session_id", "occurred_at", "turn_id"])
+def test_verification_result_missing_required_envelope_or_turn_id_rejected(field: str) -> None:
+    incomplete = {key: value for key, value in VERIFICATION_RESULT.items() if key != field}
+    with pytest.raises(ValidationError):
+        VerificationResultEvent.model_validate(incomplete)
+
+
+@pytest.mark.parametrize("invalid_turn_id", ["", None])
+def test_verification_result_empty_turn_id_rejected(invalid_turn_id: object) -> None:
+    with pytest.raises(ValidationError):
+        VerificationResultEvent.model_validate({**VERIFICATION_RESULT, "turn_id": invalid_turn_id})
+
+
+def test_verification_result_negative_attempts_left_rejected() -> None:
+    with pytest.raises(ValidationError):
+        VerificationResultEvent.model_validate({**VERIFICATION_RESULT, "attempts_left": -1})
+
+
+@pytest.mark.parametrize(
+    ("secret_field", "secret_value"),
+    [
+        ("digits", "4821"),
+        ("auth_id", "AU-1"),
+        ("pin", "4821"),
+        ("otp", "123456"),
+        ("cvv", "123"),
+    ],
+)
+def test_verification_result_rejects_secret_and_extra_fields(
+    secret_field: str,
+    secret_value: str,
+) -> None:
+    with pytest.raises(ValidationError):
+        VerificationResultEvent.model_validate({**VERIFICATION_RESULT, secret_field: secret_value})
+
+
+@pytest.mark.parametrize("invalid_auth_level", ["L2_VERIFIED", "L4", "", "verified"])
+def test_verification_result_rejects_invalid_auth_level(invalid_auth_level: str) -> None:
+    with pytest.raises(ValidationError):
+        VerificationResultEvent.model_validate({**VERIFICATION_RESULT, "auth_level": invalid_auth_level})
+
+
+@pytest.mark.parametrize("auth_level", list(AuthLevel))
+def test_verification_result_every_auth_level_round_trips(auth_level: AuthLevel) -> None:
+    event = VerificationResultEvent.model_validate(
+        {**VERIFICATION_RESULT, "auth_level": auth_level.value}
+    )
+
+    assert event.auth_level is auth_level
+    assert event.model_dump(mode="json")["auth_level"] == auth_level.value

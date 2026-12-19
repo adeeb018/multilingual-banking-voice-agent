@@ -11,6 +11,10 @@ MIN_INTENT_CONFIDENCE = 0.65
 _INACTIVE_STEPS = {
     "awaiting_transcript",
     "awaiting_intent_routing",
+    "awaiting_control_retry",
+    "control_retry_uncertain",
+    "confirmation_received_pending_section_c",
+    "confirmation_outcome_uncertain",
     "cancelled",
     "completed",
 }
@@ -21,11 +25,13 @@ class RouteTarget(StrEnum):
     CANCEL_WORKFLOW = "cancel_workflow"
     CONTINUE_WORKFLOW = "continue_workflow"
     SWITCH_WORKFLOW_CONFIRMATION = "switch_workflow_confirmation"
+    HANDLE_WORKFLOW_SWITCH_CONFIRMATION = "handle_workflow_switch_confirmation"
     LOW_CONFIDENCE = "low_confidence"
     GREETING = "greeting"
     KB_QUERY = "kb_query"
     PERSONAL_BANKING_QUERY = "personal_banking_query"
     BLOCK_CARD = "block_card"
+    CARD_CONTROL = "card_control"
     OTHER_BANKING_ACTION = "other_banking_action"
     CLARIFICATION = "clarification"
 
@@ -56,6 +62,13 @@ def route_intent(
         )
 
     if result.intent == Intent.CANCELLATION:
+        if state.pending_switch is not None:
+            return RouteDecision(
+                target=RouteTarget.HANDLE_WORKFLOW_SWITCH_CONFIRMATION,
+                intent=result.intent,
+                workflow_intent=_active_intent(state),
+                reason="Cancellation while a switch is pending rejects the proposed switch.",
+            )
         return RouteDecision(
             target=RouteTarget.CANCEL_WORKFLOW,
             intent=result.intent,
@@ -63,10 +76,21 @@ def route_intent(
             reason="Explicit cancellation takes precedence over workflow continuation.",
         )
 
+    if state.pending_switch is not None:
+        return RouteDecision(
+            target=RouteTarget.HANDLE_WORKFLOW_SWITCH_CONFIRMATION,
+            intent=result.intent,
+            workflow_intent=_active_intent(state),
+            reason="Pending workflow-switch confirmation takes precedence.",
+        )
+
     workflow_intent = _active_intent(state)
     confirmation_pending = (
-        state.pending_action is not None
-        or state.current_step == "awaiting_confirmation"
+        not state.action_confirmation_uncertain
+        and (
+            state.pending_action is not None
+            or state.current_step == "awaiting_confirmation"
+        )
     )
     if workflow_intent is not None and confirmation_pending:
         return RouteDecision(
@@ -112,6 +136,7 @@ def route_intent(
         Intent.KB_QUERY: RouteTarget.KB_QUERY,
         Intent.PERSONAL_BANKING_QUERY: RouteTarget.PERSONAL_BANKING_QUERY,
         Intent.BLOCK_CARD: RouteTarget.BLOCK_CARD,
+        Intent.CARD_CONTROL: RouteTarget.CARD_CONTROL,
         Intent.OTHER_BANKING_ACTION: RouteTarget.OTHER_BANKING_ACTION,
     }
     target = target_by_intent.get(result.intent, RouteTarget.CLARIFICATION)
@@ -132,9 +157,16 @@ def _active_intent(state: ConversationState) -> Intent | None:
         intent = Intent(state.current_intent)
     except ValueError:
         return None
+    if state.current_step in {"awaiting_mobile_number", "awaiting_verification"}:
+        return (
+            intent
+            if intent in {Intent.PERSONAL_BANKING_QUERY, Intent.BLOCK_CARD, Intent.CARD_CONTROL}
+            else None
+        )
+    if intent == Intent.KB_QUERY:
+        return Intent.KB_QUERY if state.current_step == "collecting_rate_parameters" else None
     if intent in {
         Intent.GREETING,
-        Intent.KB_QUERY,
         Intent.PERSONAL_BANKING_QUERY,
         Intent.OTHER_BANKING_ACTION,
         Intent.UNKNOWN,

@@ -118,6 +118,12 @@ class ResponseService:
                     defaults = {
                         "action": DEFAULT_ACTION_DESCRIPTIONS,
                         "current_request": DEFAULT_CURRENT_REQUEST_DESCRIPTIONS,
+                        "target_request": {
+                            "en": "another request",
+                            "ml": "മറ്റൊരു അഭ്യർത്ഥന",
+                            "hi": "दूसरा अनुरोध",
+                            "hinglish": "another request",
+                        },
                     }
                     value = defaults.get(field_name, {}).get(language, "")
                 if type(value) not in (str, int, float, bool):

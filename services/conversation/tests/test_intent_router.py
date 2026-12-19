@@ -1,6 +1,7 @@
 """Unit tests for routing priority and active workflow detection."""
 
 import pytest
+from contracts import Operation
 
 from app.nlu.schemas import (
     ConfirmationSignal,
@@ -13,7 +14,15 @@ from app.router.intent_router import (
     RouteTarget,
     route_intent,
 )
-from app.state.conversation_state import ConversationState
+from app.state.conversation_state import ConversationState, PendingAction, PendingWorkflowSwitch
+
+
+def make_pending_action() -> PendingAction:
+    return PendingAction(
+        action_id="AC-1",
+        confirmation_token="tok-1",
+        operation=Operation.REQUEST_CARD_BLOCK,
+    )
 
 
 def make_result(
@@ -44,7 +53,7 @@ def active_card_state(**overrides: object) -> ConversationState:
 def test_human_transfer_has_highest_priority_even_during_pending_confirmation() -> None:
     state = active_card_state(
         current_step="awaiting_confirmation",
-        pending_action={"action": "BLOCK_CARD"},
+        pending_action=make_pending_action(),
     )
 
     decision = route_intent(make_result(Intent.HUMAN_TRANSFER, confidence=0.1), state)
@@ -55,7 +64,7 @@ def test_human_transfer_has_highest_priority_even_during_pending_confirmation() 
 def test_explicit_cancellation_precedes_pending_confirmation() -> None:
     state = active_card_state(
         current_step="awaiting_confirmation",
-        pending_action={"action": "BLOCK_CARD"},
+        pending_action=make_pending_action(),
     )
 
     decision = route_intent(make_result(Intent.CANCELLATION, confidence=0.2), state)
@@ -67,7 +76,7 @@ def test_explicit_cancellation_precedes_pending_confirmation() -> None:
 def test_pending_confirmation_is_delegated_to_active_workflow() -> None:
     state = active_card_state(
         current_step="awaiting_confirmation",
-        pending_action={"action": "BLOCK_CARD"},
+        pending_action=make_pending_action(),
     )
 
     decision = route_intent(
@@ -133,3 +142,34 @@ def test_unknown_or_low_confidence_intent_is_safe() -> None:
     decision = route_intent(make_result(Intent.BLOCK_CARD, confidence=0.1), state)
 
     assert decision.target == RouteTarget.LOW_CONFIDENCE
+
+
+def test_pending_switch_confirmation_takes_precedence_over_old_workflow() -> None:
+    state = active_card_state(
+        current_step="awaiting_workflow_switch_confirmation",
+        pending_switch=PendingWorkflowSwitch(
+            target_intent=Intent.PERSONAL_BANKING_QUERY,
+            previous_intent=Intent.BLOCK_CARD,
+            previous_step="selecting_card",
+            previous_entities={"card_type": "DEBIT"},
+        ),
+    )
+
+    decision = route_intent(
+        make_result(Intent.CONFIRMATION, confirmation=ConfirmationSignal.YES),
+        state,
+    )
+
+    assert decision.target == RouteTarget.HANDLE_WORKFLOW_SWITCH_CONFIRMATION
+
+
+def test_pending_action_prevents_new_switch_and_is_preserved() -> None:
+    state = active_card_state(
+        current_step="awaiting_confirmation",
+        pending_action=make_pending_action(),
+    )
+
+    decision = route_intent(make_result(Intent.PERSONAL_BANKING_QUERY), state)
+
+    assert decision.target == RouteTarget.CONTINUE_WORKFLOW
+    assert state.pending_action is not None

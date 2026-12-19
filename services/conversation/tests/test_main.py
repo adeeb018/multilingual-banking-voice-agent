@@ -3,6 +3,8 @@
 
 from collections.abc import Callable
 from datetime import UTC, datetime
+import logging
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -688,3 +690,287 @@ def test_unexpected_processing_error_returns_safe_error_and_cleans_state(
     assert response["turn_id"] == "turn-1"
     assert "unexpected processing error" not in response["detail"]
     assert state_manager.get_state(call_id) is None
+
+
+@pytest.mark.parametrize(
+    ("http_status", "body", "expected_class", "expected_retryable", "expected_log_status"),
+    [
+        (
+            402,
+            {
+                "error": {
+                    "code": 402,
+                    "message": "Insufficient credits sk-or-v1-secret-12345678",
+                    "metadata": {"reason": "insufficient_credits"},
+                }
+            },
+            "NLUConfigurationError",
+            False,
+            "402",
+        ),
+        (
+            402,
+            {
+                "error": {
+                    "code": 402,
+                    "message": "Retry after in-flight requests settle sk-or-v1-secret-12345678",
+                    "metadata": {"reason": "in_flight_budget_exhausted"},
+                }
+            },
+            "NLURateLimitError",
+            True,
+            "402",
+        ),
+        (429, None, "NLURateLimitError", True, "429"),
+        (None, None, "NLUTimeoutError", True, "none"),
+    ],
+)
+def test_nlu_provider_failures_log_safely_and_preserve_error_contract(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    http_status: int | None,
+    body: dict[str, object] | None,
+    expected_class: str,
+    expected_retryable: bool,
+    expected_log_status: str,
+) -> None:
+    from app.nlu.openrouter_client import OpenRouterClient
+    from app.nlu.service import NLUService
+
+    class _ProviderSDKError(Exception):
+        def __init__(self) -> None:
+            super().__init__("sdk error sk-or-v1-secret-12345678 raw transcript pin 4821")
+            if http_status is not None:
+                self.status_code = http_status
+            if body is not None:
+                self.body = body
+
+    class _TimeoutSDKError(Exception):
+        def __init__(self) -> None:
+            super().__init__("Request timed out sk-or-v1-secret-12345678")
+
+    class _FailingCompletions:
+        async def create(self, **kwargs: object) -> object:
+            if http_status is None:
+                raise _TimeoutSDKError()
+            raise _ProviderSDKError()
+
+    or_client = OpenRouterClient(
+        api_key="sk-or-v1-secret-12345678",
+        sdk_client=SimpleNamespace(chat=SimpleNamespace(completions=_FailingCompletions())),
+    )
+    real_nlu = NLUService(provider_client=or_client)
+    monkeypatch.setattr(nlu_service, "_provider_client", or_client)
+    monkeypatch.setattr(nlu_service, "analyze", real_nlu.analyze)
+
+    call_id = f"call-nlu-log-{expected_class}-{http_status}"
+    raw_transcript = "Check FD rate my secret PIN 4821"
+    with caplog.at_level(logging.WARNING, logger="app.api.websocket"):
+        with client.websocket_connect(f"/ws/call/{call_id}") as websocket:
+            websocket.receive_json()
+            websocket.send_json(
+                {
+                    "event": "user_transcript",
+                    **wire_envelope(),
+                    "call_session_id": call_id,
+                    "turn_id": "turn-fail",
+                    "transcript": raw_transcript,
+                    "stt_confidence": 0.97,
+                    "detected_language": "en",
+                    "barge_in": False,
+                }
+            )
+            response = websocket.receive_json()
+
+    assert_error_event(
+        response,
+        code=ErrorCode.SERVICE_UNAVAILABLE,
+        call_session_id=call_id,
+    )
+    assert response["turn_id"] == "turn-fail"
+    assert response["retryable"] is expected_retryable
+    assert response["detail"] == "Conversation processing is temporarily unavailable."
+
+    relevant_logs = [rec.getMessage() for rec in caplog.records if call_id in rec.getMessage()]
+    assert len(relevant_logs) == 1
+    log_text = relevant_logs[0]
+    assert f"error_class={expected_class}" in log_text
+    assert "provider=openrouter" in log_text
+    assert f"http_status={expected_log_status}" in log_text
+    assert "turn_id=turn-fail" in log_text
+    assert "sk-or-v1-secret-12345678" not in log_text
+    assert raw_transcript not in log_text
+    assert "4821" not in log_text
+
+
+def test_nlu_provider_failure_mid_session_does_not_corrupt_conversation_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contracts import AuthLevel, ControlResponse, ControlStatus
+
+    from app import control_client as control_client_module
+    from app.control_client import ControlClient, SessionStatus
+    from app.handlers import conversation as conversation_handlers
+    from app.nlu.openrouter_client import OpenRouterClient
+    from app.nlu.schemas import NLUEntities, RateProduct
+    from app.nlu.service import NLUService
+
+    call_id = "call-nlu-state-preserved"
+
+    class _TwoStepCompletions:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def create(self, **kwargs: object) -> object:
+            self.calls += 1
+            if self.calls == 1:
+                return SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            message=SimpleNamespace(
+                                content=NLUResult(
+                                    intent=Intent.KB_QUERY,
+                                    entities=NLUEntities(rate_product=RateProduct.FIXED_DEPOSIT),
+                                    language="en",
+                                    sentiment=Sentiment.NEUTRAL,
+                                    confidence=0.95,
+                                    confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
+                                ).model_dump_json()
+                            )
+                        )
+                    ]
+                )
+            if self.calls == 2:
+                err = Exception("Insufficient credits")
+                setattr(err, "status_code", 402)
+                raise err
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content=NLUResult(
+                                intent=Intent.KB_QUERY,
+                                entities=NLUEntities(tenure_months=24),
+                                language="en",
+                                sentiment=Sentiment.NEUTRAL,
+                                confidence=0.95,
+                                confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
+                            ).model_dump_json()
+                        )
+                    )
+                ]
+            )
+
+    class _FakeControlClient(ControlClient):
+        @property
+        def is_configured(self) -> bool:
+            return True
+
+        async def get_session_status(self, call_session_id: str) -> SessionStatus:
+            return SessionStatus(
+                call_session_id=call_session_id,
+                identified=False,
+                auth_level=AuthLevel.L0_ANONYMOUS,
+                attempts_left=3,
+                verification_locked=False,
+            )
+
+        async def submit_control(self, request: object) -> ControlResponse:
+            return ControlResponse(
+                status=ControlStatus.SUCCESS,
+                data={
+                    "product": "fixed_deposit",
+                    "tenure": "18 Months 1 Day to 24 Months",
+                    "rate_pct": 7.0,
+                    "senior_citizen_rate_applied": False,
+                    "senior_citizen_rate_pct": 7.5,
+                    "applies_to": "deposits below 3 crore",
+                    "effective_date": "2026-04-23",
+                    "source_id": "td_domestic_retail_fd_6",
+                },
+            )
+
+    fake_control = _FakeControlClient()
+    or_client = OpenRouterClient(
+        api_key="test-key",
+        sdk_client=SimpleNamespace(chat=SimpleNamespace(completions=_TwoStepCompletions())),
+    )
+    real_nlu = NLUService(provider_client=or_client)
+    monkeypatch.setattr(nlu_service, "_provider_client", or_client)
+    monkeypatch.setattr(nlu_service, "analyze", real_nlu.analyze)
+    monkeypatch.setattr(control_client_module, "control_client", fake_control)
+    monkeypatch.setattr(conversation_handlers.control_client_module, "control_client", fake_control)
+
+    with client.websocket_connect(f"/ws/call/{call_id}") as websocket:
+        websocket.receive_json()
+
+        # Turn 1 succeeds and establishes workflow state.
+        websocket.send_json(
+            {
+                "event": "user_transcript",
+                **wire_envelope(),
+                "call_session_id": call_id,
+                "turn_id": "turn-1",
+                "transcript": "What is the FD rate?",
+                "stt_confidence": 0.97,
+                "detected_language": "en",
+                "barge_in": False,
+            }
+        )
+        turn1 = websocket.receive_json()
+        assert turn1["event"] == "agent_response"
+        assert turn1["response_type"] == "missing_information"
+
+        state_after_t1 = state_manager.get_state(call_id)
+        assert state_after_t1 is not None
+        snapshot_history = list(state_after_t1.conversation_history)
+        snapshot_step = state_after_t1.current_step
+        snapshot_intent = state_after_t1.current_intent
+        snapshot_entities = dict(state_after_t1.entities)
+
+        # Turn 2 hits OpenRouter 402; error returned and prior state must remain intact.
+        websocket.send_json(
+            {
+                "event": "user_transcript",
+                **wire_envelope(),
+                "call_session_id": call_id,
+                "turn_id": "turn-2",
+                "transcript": "For 2 years and 25 crores",
+                "stt_confidence": 0.97,
+                "detected_language": "en",
+                "barge_in": False,
+            }
+        )
+        turn2 = websocket.receive_json()
+        assert_error_event(
+            turn2,
+            code=ErrorCode.SERVICE_UNAVAILABLE,
+            call_session_id=call_id,
+        )
+        assert turn2["retryable"] is False
+
+        state_after_t2 = state_manager.get_state(call_id)
+        assert state_after_t2 is not None
+        assert state_after_t2.conversation_history == snapshot_history
+        assert state_after_t2.current_step == snapshot_step
+        assert state_after_t2.current_intent == snapshot_intent
+        assert state_after_t2.entities == snapshot_entities
+
+        # Turn 3 recovers cleanly in the same session.
+        websocket.send_json(
+            {
+                "event": "user_transcript",
+                **wire_envelope(),
+                "call_session_id": call_id,
+                "turn_id": "turn-3",
+                "transcript": "For 2 years",
+                "stt_confidence": 0.97,
+                "detected_language": "en",
+                "barge_in": False,
+            }
+        )
+        turn3 = websocket.receive_json()
+        assert turn3["event"] == "agent_response"
+        state_after_t3 = state_manager.get_state(call_id)
+        assert state_after_t3 is not None
+        assert len(state_after_t3.conversation_history) == 2

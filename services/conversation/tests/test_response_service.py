@@ -48,25 +48,7 @@ def test_all_supported_catalogs_have_the_initial_response_keys() -> None:
     translations_dir = (
         Path(__file__).resolve().parents[1] / "app" / "response" / "translations"
     )
-    expected_keys = {
-        "greeting",
-        "clarification",
-        "ask_card_last_four",
-        "ask_confirmation",
-        "confirmation_clarification",
-        "ask_card_type_or_last_four",
-        "workflow_switch_confirmation",
-        "confirmation_recorded",
-        "local_cancellation_notice",
-        "action_success",
-        "action_failure",
-        "kb_unavailable",
-        "personal_data_unavailable",
-        "workflow_unavailable",
-        "human_transfer",
-        "unknown_intent",
-        "security_warning",
-    }
+    expected_keys = {key.value for key in ResponseKey}
 
     for language in ("en", "ml", "hi", "hinglish"):
         catalog = json.loads(

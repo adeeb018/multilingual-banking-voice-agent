@@ -6,7 +6,7 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
-from .enums import Decision, DtmfPurpose, EventType, ResponseType
+from .enums import AuthLevel, Decision, DtmfPurpose, EventType, ResponseType
 
 NonEmptyString = Annotated[str, Field(min_length=1)]
 
@@ -79,3 +79,15 @@ class DtmfEvent(EventEnvelope):
     purpose: DtmfPurpose
     digits: Annotated[str, Field(pattern=r"^[0-9*#]{1,32}$", repr=False)]
     complete: bool
+
+
+class VerificationResultEvent(EventEnvelope):
+    """Non-secret outcome of DTMF T-PIN verification sent from Section A to Section B."""
+
+    event: Literal[EventType.VERIFICATION_RESULT]
+    turn_id: NonEmptyString
+    verified: bool
+    auth_level: AuthLevel
+    attempts_left: Annotated[int, Field(ge=0)]
+    verification_locked: bool
+    reason: str | None = None

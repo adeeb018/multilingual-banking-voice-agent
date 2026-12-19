@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 
-from contracts import Decision, ResponseType, UserTranscriptEvent
+from contracts import Decision, Operation, ResponseType, UserTranscriptEvent
 
 from app.handlers.intent_handlers import (
     _DECISION_BY_RESPONSE_TYPE,
@@ -19,7 +19,17 @@ from app.nlu.schemas import (
     Sentiment,
 )
 from app.router.intent_router import RouteDecision, RouteTarget
-from app.state.conversation_state import ConversationState
+from app.state.conversation_state import ConversationState, PendingAction
+
+
+def make_pending_action(
+    operation: Operation = Operation.REQUEST_CARD_BLOCK,
+) -> PendingAction:
+    return PendingAction(
+        action_id="AC-1",
+        confirmation_token="tok-1",
+        operation=operation,
+    )
 
 
 @pytest.mark.parametrize(
@@ -33,6 +43,7 @@ from app.state.conversation_state import ConversationState
         (ResponseType.CONFIRMATION_RECEIVED, Decision.CONFIRMATION_RECEIVED),
         (ResponseType.CONFIRMATION_CLARIFICATION, Decision.CLARIFY),
         (ResponseType.MISSING_INFORMATION, Decision.CLARIFY),
+        (ResponseType.VERIFICATION_REQUIRED, Decision.CLARIFY),
         (ResponseType.WORKFLOW_UNAVAILABLE, Decision.WORKFLOW_UNAVAILABLE),
         (ResponseType.KB_QUERY, Decision.KB_QUERY),
         (ResponseType.PERSONAL_BANKING_QUERY, Decision.PERSONAL_BANKING_QUERY),
@@ -135,7 +146,7 @@ def test_yes_confirmation_is_handled_by_active_workflow_not_authorized() -> None
         call_session_id="call-1",
         current_intent="BLOCK_CARD",
         current_step="awaiting_confirmation",
-        pending_action={"action": "BLOCK_CARD", "status": "PENDING_CONFIRMATION"},
+        pending_action=make_pending_action(),
     )
     decision = RouteDecision(
         target=RouteTarget.CONTINUE_WORKFLOW,
@@ -153,7 +164,8 @@ def test_yes_confirmation_is_handled_by_active_workflow_not_authorized() -> None
 
     assert response.response_type == "confirmation_received"
     assert "no card action has been executed" in response.spoken_response
-    assert state.pending_action is not None
+    assert state.pending_action is None
+    assert state.current_intent is None
     assert state.current_step == "confirmation_received_pending_section_c"
 
 
@@ -163,7 +175,7 @@ def test_confirmation_no_clears_only_local_state_with_section_c_warning() -> Non
         current_intent="BLOCK_CARD",
         current_step="awaiting_confirmation",
         entities={"card_type": "DEBIT"},
-        pending_action={"action": "BLOCK_CARD"},
+        pending_action=make_pending_action(),
     )
     decision = RouteDecision(
         target=RouteTarget.CONTINUE_WORKFLOW,
@@ -193,7 +205,7 @@ def test_explicit_cancellation_resets_local_workflow_only() -> None:
         current_intent="BLOCK_CARD",
         current_step="selecting_card",
         entities={"card_type": "DEBIT"},
-        pending_action={"action": "BLOCK_CARD"},
+        pending_action=make_pending_action(),
     )
     decision = RouteDecision(
         target=RouteTarget.CANCEL_WORKFLOW,
@@ -238,11 +250,13 @@ def test_confident_competing_intent_asks_before_switching_and_preserves_state() 
     )
 
     assert response.response_type == "workflow_switch_confirmation"
-    assert "continue with" in response.spoken_response
-    assert "switch to a different request" in response.spoken_response
+    assert "trying to block your debit card" in response.spoken_response
+    assert "check your account balance" in response.spoken_response
     assert state.current_intent == "BLOCK_CARD"
-    assert state.current_step == "selecting_card"
+    assert state.current_step == "awaiting_workflow_switch_confirmation"
     assert state.entities == {"card_type": "DEBIT"}
+    assert state.pending_switch is not None
+    assert state.pending_switch.target_intent == Intent.PERSONAL_BANKING_QUERY
 
 
 def test_human_transfer_is_placeholder_without_state_reset() -> None:

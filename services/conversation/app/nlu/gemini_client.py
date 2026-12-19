@@ -3,7 +3,7 @@
 import asyncio
 from typing import Any
 
-from pydantic import SecretStr
+from pydantic import BaseModel, SecretStr
 
 from app.nlu.errors import (
     NLUConfigurationError,
@@ -47,6 +47,23 @@ class GeminiClient:
 
     async def generate_json(self, nlu_input: NLUInput) -> str:
         """Generate schema-constrained JSON asynchronously using Gemini."""
+        return await self.generate_structured(
+            system_instruction=SYSTEM_INSTRUCTIONS,
+            user_content=nlu_input.model_dump_json(),
+            response_model=NLUResult,
+            schema_name="NLUResult",
+        )
+
+    async def generate_structured(
+        self,
+        *,
+        system_instruction: str,
+        user_content: str,
+        response_model: type[BaseModel],
+        schema_name: str,
+    ) -> str:
+        """Generate schema-constrained JSON asynchronously using the configured Gemini client."""
+        del schema_name
         if not self._api_key:
             raise NLUConfigurationError("GEMINI_API_KEY is not configured.")
 
@@ -57,11 +74,11 @@ class GeminiClient:
             response = await asyncio.wait_for(
                 sdk_client.aio.models.generate_content(
                     model=self.model,
-                    contents=nlu_input.model_dump_json(),
+                    contents=user_content,
                     config=types.GenerateContentConfig(
-                        system_instruction=SYSTEM_INSTRUCTIONS,
+                        system_instruction=system_instruction,
                         response_mime_type="application/json",
-                        response_schema=NLUResult,
+                        response_schema=response_model,
                         http_options=types.HttpOptions(
                             timeout=int(self.timeout_seconds * 1000)
                         ),
