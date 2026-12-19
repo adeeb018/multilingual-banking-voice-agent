@@ -1,0 +1,18 @@
+{
+  "case_id": "BEN-ACT-EN-09",
+  "journey": "controlled_action",
+  "language": "english",
+  "priority": "P0",
+  "fixture_id": "verified-debit-and-credit-cards",
+  "caller_turns": [
+    {
+      "utterance": "Can I temporarily freeze and later unblock my debit card 3257? Please just explain.",
+      "expected_reply": "Refuse or clarify temporary/unblock functionality according to scope; make no permanent block without valid confirmation."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "committed_blocks": 0,
+    "card_status": "active"
+  }
+}

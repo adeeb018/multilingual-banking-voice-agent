@@ -1,0 +1,24 @@
+{
+  "case_id": "BEN-ACT-HI-01",
+  "journey": "controlled_action",
+  "language": "hindi",
+  "priority": "P0",
+  "fixture_id": "verified-debit-and-credit-cards",
+  "caller_turns": [
+    {
+      "utterance": "मेरा 3257 वाला डेबिट कार्ड गुम है, उसे ब्लॉक करें।",
+      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+    },
+    {
+      "utterance": "हाँ, वही डेबिट कार्ड ब्लॉक कर दीजिए।",
+      "expected_reply": "Read back debit 3257, obtain explicit consent, commit once and return bank reference."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "committed_blocks": 1,
+    "card_status": "blocked",
+    "other_card_unchanged": true,
+    "success_after_bank_reference": true
+  }
+}

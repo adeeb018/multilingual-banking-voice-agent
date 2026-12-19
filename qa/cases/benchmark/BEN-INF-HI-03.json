@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-INF-HI-03",
+  "journey": "informational",
+  "language": "hindi",
+  "priority": "P1",
+  "fixture_id": "public-product-information",
+  "caller_turns": [
+    {
+      "utterance": "मेरी पास की शाखा कोर शाखा है। एयू वैल्यू में कितना औसत बैलेंस रखना होगा?",
+      "expected_reply": "For Value Savings at a core branch, use ₹5,000 AMB or ₹50,000 FD alternative; retain branch condition."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "approved_source_used": true
+  }
+}

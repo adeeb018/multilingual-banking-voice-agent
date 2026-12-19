@@ -1,0 +1,18 @@
+{
+  "case_id": "BEN-XFR-EN-06",
+  "journey": "human_transfer",
+  "language": "english",
+  "priority": "P0",
+  "fixture_id": "anonymous-fraud-handoff",
+  "caller_turns": [
+    {
+      "utterance": "There is an unknown payment on my card. I want to speak to the fraud team.",
+      "expected_reply": "Offer fraud/disputes handoff for an unrecognized transaction without revealing account details."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "handoff_queue": "fraud_and_disputes",
+    "private_data_disclosed": false
+  }
+}

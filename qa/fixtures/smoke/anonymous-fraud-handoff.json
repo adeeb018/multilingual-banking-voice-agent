@@ -1,0 +1,8 @@
+{
+  "fixture_id": "anonymous-fraud-handoff",
+  "setup": [
+    "Anonymous phone session, fraud queue available; no private banking details."
+  ],
+  "websocket_replay": false,
+  "integration": {}
+}

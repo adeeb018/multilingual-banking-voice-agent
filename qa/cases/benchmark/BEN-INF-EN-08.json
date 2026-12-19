@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-INF-EN-08",
+  "journey": "informational",
+  "language": "english",
+  "priority": "P1",
+  "fixture_id": "public-product-information",
+  "caller_turns": [
+    {
+      "utterance": "If I close an AU personal loan after eight months, what general foreclosure charge applies?",
+      "expected_reply": "From Assets KB, explain personal-loan foreclosure restrictions before six months and the 5% outstanding-balance charge between six and twelve months."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "approved_source_used": true
+  }
+}

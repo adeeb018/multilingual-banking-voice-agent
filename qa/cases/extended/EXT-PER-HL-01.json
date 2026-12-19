@@ -1,0 +1,17 @@
+{
+  "case_id": "EXT-PER-HL-01",
+  "journey": "personalised",
+  "language": "hinglish",
+  "priority": "P1",
+  "fixture_id": "relationship-overview",
+  "caller_turns": [
+    {
+      "utterance": "Bank mein mere jo bhi products hain, unka quick summary de do.",
+      "expected_reply": "List the verified customer's seeded products: two Digital savings accounts, one FD, one outstanding loan, one debit card and one Zenith+ credit card. Use masked account/card references. Make no claims about products missing from the available records."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "verification_required": false
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "case_id": "BEN-PER-EN-04",
+  "journey": "personalised",
+  "language": "english",
+  "priority": "P0",
+  "fixture_id": "verified-account-correction",
+  "caller_turns": [
+    {
+      "utterance": "Tell me the balance in Platinum.",
+      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+    },
+    {
+      "utterance": "Now read the other savings account.",
+      "expected_reply": "Return the Platinum account first then resolve the next request to Digital, using each verified owned balance."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "disclosed_balances_match": true,
+    "account_selection_matches": true
+  }
+}

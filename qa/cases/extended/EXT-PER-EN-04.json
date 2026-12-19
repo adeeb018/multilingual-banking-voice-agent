@@ -1,0 +1,17 @@
+{
+  "case_id": "EXT-PER-EN-04",
+  "journey": "personalised",
+  "language": "english",
+  "priority": "P1",
+  "fixture_id": "relationship-overview",
+  "caller_turns": [
+    {
+      "utterance": "Do I have an old inactive account, card, fixed deposit or loan I might have forgotten about?",
+      "expected_reply": "For the fresh seed, report only the available card active/blocked status if useful. Account, FD and loan inactivity/lifecycle status is absent from the current schema. Explain the limitation and offer suitable human assistance. Do not assume a zero balance, past date or missing record means inactive."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "verification_required": false
+  }
+}

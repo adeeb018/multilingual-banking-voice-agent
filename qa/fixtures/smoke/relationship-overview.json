@@ -1,0 +1,11 @@
+{
+  "fixture_id": "relationship-overview",
+  "setup": [
+    "Fresh organizer seed customer CIF100001, verified L2. Two Digital savings accounts ending 0001 and 0002 with INR 946213 and 439895; one FD INR 2337433, one loan INR 246493 outstanding, debit card 3257 and Zenith+ credit card 0106 with outstanding INR 110785.",
+    "Savings total INR 1386108, savings plus FD principal INR 3723541. The schema exposes card active/blocked status, but not account inactivity, FD lifecycle or loan inactivity fields. Do not infer inactivity from a date, balance or absent data."
+  ],
+  "integration": {
+    "customer_id": "CIF100001",
+    "preverified": true
+  }
+}

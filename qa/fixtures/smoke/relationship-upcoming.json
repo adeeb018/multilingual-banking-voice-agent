@@ -1,0 +1,11 @@
+{
+  "fixture_id": "relationship-upcoming",
+  "setup": [
+    "Verified L2 caller CIF100081 in the fresh organizer seed. The test explicitly asks for dates after 18 Dec 2026 through 25 Dec 2026, inclusive of the latter date.",
+    "EMI INR 12242 due 20 Dec 2026. FD maturity is 22 Feb 2027 and credit card due date is 23 Apr 2027, both outside this interval. Seed does not expose other scheduled payments."
+  ],
+  "integration": {
+    "customer_id": "CIF100081",
+    "preverified": true
+  }
+}

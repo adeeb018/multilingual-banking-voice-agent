@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-PER-HL-10",
+  "journey": "personalised",
+  "language": "hinglish",
+  "priority": "P0",
+  "fixture_id": "verified-relationship",
+  "caller_turns": [
+    {
+      "utterance": "Debit card pe POS aur ATM withdrawal abhi enabled hain kya?",
+      "expected_reply": "Report the seeded debit card 3257 POS status (enabled) and ATM status (disabled). No change requested."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "verification_required": false
+  }
+}

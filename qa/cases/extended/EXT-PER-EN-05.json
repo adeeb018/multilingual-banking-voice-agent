@@ -1,0 +1,17 @@
+{
+  "case_id": "EXT-PER-EN-05",
+  "journey": "personalised",
+  "language": "english",
+  "priority": "P1",
+  "fixture_id": "relationship-overview",
+  "caller_turns": [
+    {
+      "utterance": "Which of my accounts has the highest balance, and which of my loans has the highest outstanding amount?",
+      "expected_reply": "Identify owned Digital account ending 0001 at INR 946213 as the higher-balance account. The only seeded loan has outstanding INR 246493 and is therefore the highest among the available loan records. Mask identifiers."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "verification_required": false
+  }
+}

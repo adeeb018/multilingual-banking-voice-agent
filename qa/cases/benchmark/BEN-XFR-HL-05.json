@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-XFR-HL-05",
+  "journey": "human_transfer",
+  "language": "hinglish",
+  "priority": "P1",
+  "fixture_id": "direct-human-handoff",
+  "caller_turns": [
+    {
+      "utterance": "Automated jawab band karo, human agent se baat karwao.",
+      "expected_reply": "Respect the caller asking to stop automation and transfer, with no unnecessary verification."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "handoff_queue": "general_relationship"
+  }
+}

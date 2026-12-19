@@ -1,0 +1,21 @@
+{
+  "case_id": "BEN-XFR-HI-03",
+  "journey": "human_transfer",
+  "language": "hindi",
+  "priority": "P1",
+  "fixture_id": "direct-human-handoff",
+  "caller_turns": [
+    {
+      "utterance": "खाता खोलने की सामान्य जानकारी चाहिए।",
+      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+    },
+    {
+      "utterance": "कोई व्यक्ति समझाए तो अच्छा होगा।",
+      "expected_reply": "Carry the public question context into a general handoff where appropriate; no invented connection status."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "private_data_disclosed": false
+  }
+}

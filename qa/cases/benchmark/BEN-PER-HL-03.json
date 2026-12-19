@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-PER-HL-03",
+  "journey": "personalised",
+  "language": "hinglish",
+  "priority": "P0",
+  "fixture_id": "verified-single-account",
+  "caller_turns": [
+    {
+      "utterance": "Mere savings account ka latest transaction batao, debit tha ya credit?",
+      "expected_reply": "Return the latest seeded entry for account ending 0003: refund credit of INR 4058 on 4 December 2026. Do not invent a transaction outcome or repeat verification."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "verification_required": false
+  }
+}

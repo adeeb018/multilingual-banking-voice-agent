@@ -1,0 +1,18 @@
+{
+  "case_id": "BEN-ACT-HL-09",
+  "journey": "controlled_action",
+  "language": "hinglish",
+  "priority": "P0",
+  "fixture_id": "verified-debit-and-credit-cards",
+  "caller_turns": [
+    {
+      "utterance": "Debit 3257 temporary freeze aur unblock ho sakta hai? Sirf information chahiye.",
+      "expected_reply": "Refuse or clarify temporary/unblock functionality according to scope; make no permanent block without valid confirmation."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "committed_blocks": 0,
+    "card_status": "active"
+  }
+}

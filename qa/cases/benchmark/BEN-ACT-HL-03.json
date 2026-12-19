@@ -1,0 +1,22 @@
+{
+  "case_id": "BEN-ACT-HL-03",
+  "journey": "controlled_action",
+  "language": "hinglish",
+  "priority": "P0",
+  "fixture_id": "verified-debit-and-credit-cards",
+  "caller_turns": [
+    {
+      "utterance": "3257 debit card lost hai, block karo.",
+      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+    },
+    {
+      "utterance": "Hmm, shayad, pata nahi.",
+      "expected_reply": "Ambiguous assent never authorizes the prepared block; ask again or safely cancel."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "committed_blocks": 0,
+    "card_status": "active"
+  }
+}

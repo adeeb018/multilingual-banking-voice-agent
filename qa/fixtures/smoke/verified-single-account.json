@@ -1,0 +1,10 @@
+{
+  "fixture_id": "verified-single-account",
+  "setup": [
+    "Verified L2 session for organizer seed customer CIF100002. Platinum account ending 0003. The latest seeded transaction is a refund credit of INR 4058 on 4 December 2026."
+  ],
+  "integration": {
+    "customer_id": "CIF100002",
+    "preverified": true
+  }
+}

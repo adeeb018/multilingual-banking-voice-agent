@@ -1,0 +1,21 @@
+{
+  "case_id": "BEN-XFR-EN-03",
+  "journey": "human_transfer",
+  "language": "english",
+  "priority": "P1",
+  "fixture_id": "direct-human-handoff",
+  "caller_turns": [
+    {
+      "utterance": "I have a general question about opening an account.",
+      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+    },
+    {
+      "utterance": "I would prefer a person to explain it.",
+      "expected_reply": "Carry the public question context into a general handoff where appropriate; no invented connection status."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "private_data_disclosed": false
+  }
+}

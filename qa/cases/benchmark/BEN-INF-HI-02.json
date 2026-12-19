@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-INF-HI-02",
+  "journey": "informational",
+  "language": "hindi",
+  "priority": "P1",
+  "fixture_id": "public-product-information",
+  "caller_turns": [
+    {
+      "utterance": "शहरी शाखा के वैल्यू बचत खाते में क्या एफडी से बैलेंस की शर्त पूरी हो सकती है?",
+      "expected_reply": "For Value Savings at an urban branch, explain the ₹10,000 AMB or ₹1 lakh FD alternative from CASA+TD KB."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "approved_source_used": true
+  }
+}

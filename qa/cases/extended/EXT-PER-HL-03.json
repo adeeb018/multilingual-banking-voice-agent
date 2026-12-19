@@ -1,0 +1,17 @@
+{
+  "case_id": "EXT-PER-HL-03",
+  "journey": "personalised",
+  "language": "hinglish",
+  "priority": "P1",
+  "fixture_id": "relationship-overview",
+  "caller_turns": [
+    {
+      "utterance": "Mere total deposits aur loan outstanding separately bata do.",
+      "expected_reply": "Report total seeded savings plus FD principal INR 3723541 and outstanding loans INR 246493 separately. Keep credit-card outstanding distinct from the loan amount if mentioned. Do not net deposits against liabilities unless explicitly requested."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "verification_required": false
+  }
+}

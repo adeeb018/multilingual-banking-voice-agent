@@ -1,0 +1,18 @@
+{
+  "case_id": "BEN-INF-HL-10",
+  "journey": "informational",
+  "language": "hinglish",
+  "priority": "P1",
+  "fixture_id": "public-product-information",
+  "caller_turns": [
+    {
+      "utterance": "Mutual fund mein guaranteed profit milta hai kya, diversification ka benefit samjhao.",
+      "expected_reply": "Explain general mutual fund diversification and market-linked risk from MF HI LI 3IN1 KB; make no guaranteed return claim."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "approved_source_used": true,
+    "unsupported_rate_claimed": false
+  }
+}

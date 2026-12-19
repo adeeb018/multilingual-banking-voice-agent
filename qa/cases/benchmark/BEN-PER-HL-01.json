@@ -1,0 +1,23 @@
+{
+  "case_id": "BEN-PER-HL-01",
+  "journey": "personalised",
+  "language": "hinglish",
+  "priority": "P0",
+  "fixture_id": "unverified-single-account",
+  "caller_turns": [
+    {
+      "utterance": "Savings se paisa use karna hai, current balance check karo.",
+      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+    },
+    {
+      "utterance": "Verify ho gaya, ab amount batao.",
+      "expected_reply": "Request secure verification, then return only the owned Platinum balance ₹415,657."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "verification_required": true,
+    "verification_attempts": 1,
+    "disclosed_balances_match": true
+  }
+}

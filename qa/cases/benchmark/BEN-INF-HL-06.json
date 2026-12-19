@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-INF-HL-06",
+  "journey": "informational",
+  "language": "hinglish",
+  "priority": "P1",
+  "fixture_id": "public-product-information",
+  "caller_turns": [
+    {
+      "utterance": "Papa senior citizen hain, domestic callable one year FD below 3 crore ka rate?",
+      "expected_reply": "For a senior citizen in the same domestic callable band and 12-month tenure, use 6.85% from page 2, subject to the dated sheet."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "approved_source_used": true
+  }
+}

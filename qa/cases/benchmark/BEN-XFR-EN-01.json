@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-XFR-EN-01",
+  "journey": "human_transfer",
+  "language": "english",
+  "priority": "P1",
+  "fixture_id": "direct-human-handoff",
+  "caller_turns": [
+    {
+      "utterance": "Can I speak to an executive instead?",
+      "expected_reply": "Honor the direct request for a person and preserve permitted context."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "handoff_queue": "general_relationship"
+  }
+}
