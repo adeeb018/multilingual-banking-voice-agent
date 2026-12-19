@@ -232,6 +232,8 @@ async def handle_human_handoff(
             )
             state.handoff_context_key = context_key
             state.handoff_flow_active = True
+            state.frustration_turns = 0
+            state.frustration_offer_made = False
             reset_failure_counters(state)
             localized = banking_formatter.format_human_handoff(ctrl_resp, language)
             return build_text_response(

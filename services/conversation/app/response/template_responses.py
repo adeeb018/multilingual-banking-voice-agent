@@ -104,6 +104,7 @@ class ResponseKey(StrEnum):
     ESCALATION_OFFER_KB = "escalation_offer_kb"
     ESCALATION_OFFER_BACKEND = "escalation_offer_backend"
     ESCALATION_OFFER_FRUSTRATION = "escalation_offer_frustration"
+    FRUSTRATION_SUPPORT_OFFER_SUFFIX = "frustration_support_offer_suffix"
     ESCALATION_DECLINED_RESUME = "escalation_declined_resume"
     HUMAN_TRANSFER_UNCERTAIN = "human_transfer_uncertain"
     GREETING_RETURNING = "greeting_returning"

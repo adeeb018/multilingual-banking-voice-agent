@@ -1111,6 +1111,61 @@ async def execute_pending_action_confirmation(
     )
 
 
+def _finalize_frustration_state(
+    event: UserTranscriptEvent,
+    state: ConversationState,
+    response: AgentResponseEvent,
+    *,
+    turn_frustrated: bool,
+) -> AgentResponseEvent:
+    """Update multi-turn frustration counter and append an optional offer after repeated frustration."""
+    if response.response_type == ResponseType.HUMAN_TRANSFER:
+        state.frustration_turns = 0
+        state.frustration_offer_made = False
+        return response
+
+    if turn_frustrated:
+        state.frustration_turns += 1
+        if (
+            response.response_type == ResponseType.KB_QUERY
+            and state.kb_failures == 0
+            and state.backend_failures == 0
+            and not state.pending_escalation
+            and not state.frustration_offer_made
+            and state.frustration_turns >= settings.escalation_frustration_threshold
+            and can_offer_proactive_escalation(state)
+            and not response.spoken_response.rstrip().endswith(("?", "？"))
+        ):
+            reason = detect_handoff_reason_from_text(event.transcript) or "complaint"
+            offer_escalation(state, reason=reason)
+            state.frustration_turns = 0
+            state.frustration_offer_made = True
+            suffix = response_service.get_response(
+                ResponseKey.FRUSTRATION_SUPPORT_OFFER_SUFFIX,
+                response.response_language,
+            ).text
+            return response.model_copy(
+                update={"spoken_response": f"{response.spoken_response} {suffix}"}
+            )
+        return response
+
+    if (
+        response.response_type
+        in {
+            ResponseType.KB_QUERY,
+            ResponseType.PERSONAL_BANKING_QUERY,
+            ResponseType.CONFIRMATION_RECEIVED,
+            ResponseType.CANCELLED,
+            ResponseType.GREETING,
+        }
+        and state.kb_failures == 0
+        and state.backend_failures == 0
+    ):
+        state.frustration_turns = 0
+        state.frustration_offer_made = False
+    return response
+
+
 async def process_turn(
     event: UserTranscriptEvent,
     state: ConversationState,
@@ -1395,6 +1450,9 @@ async def _process_turn_inner(
         state=state,
     )
     state.nlu_failures = 0
+    turn_frustrated = detect_frustration_signal(event.transcript) or bool(
+        result.semantic is not None and result.semantic.frustration_detected
+    )
 
     # Proactively offer human support on clear frustration/dissatisfaction ONLY when
     # the turn is not a valid actionable or informational banking request.
@@ -1404,9 +1462,7 @@ async def _process_turn_inner(
         result.intent in {Intent.UNKNOWN, Intent.OTHER_BANKING_ACTION}
         and can_offer_proactive_escalation(state)
     ):
-        has_explicit_frustration = detect_frustration_signal(event.transcript) or bool(
-            result.semantic is not None and result.semantic.frustration_detected
-        )
+        has_explicit_frustration = turn_frustrated
         has_sentiment_frustration = (
             result.sentiment == Sentiment.NEGATIVE
             and (
@@ -1419,6 +1475,7 @@ async def _process_turn_inner(
         if has_explicit_frustration or has_sentiment_frustration:
             reason = detect_handoff_reason_from_text(event.transcript) or "complaint"
             offer_escalation(state, reason=reason)
+            state.frustration_turns = 0
             return build_localized_response(
                 event,
                 state,
@@ -1523,7 +1580,7 @@ async def _process_turn_inner(
             state,
             initial_entities=switch_entities,
         )
-        return await submit_control_for_operation(
+        response = await submit_control_for_operation(
             event,
             result,
             state,
@@ -1534,16 +1591,28 @@ async def _process_turn_inner(
             response_type=ResponseType.PERSONAL_BANKING_QUERY,
             workflow_step="submitting_personal_banking_query",
         )
+        return _finalize_frustration_state(
+            event,
+            state,
+            response,
+            turn_frustrated=turn_frustrated,
+        )
 
     card_intent, card_switch_entities = _active_card_operation_intent(decision, result, state)
     if card_intent is not None and active_control_client.is_configured:
-        return await _handle_card_operation_turn(
+        response = await _handle_card_operation_turn(
             event,
             result,
             state,
             active_control_client,
             origin_intent=card_intent,
             initial_entities=card_switch_entities,
+        )
+        return _finalize_frustration_state(
+            event,
+            state,
+            response,
+            turn_frustrated=turn_frustrated,
         )
 
     step3c_response = await handle_step3c_turn(
@@ -1554,6 +1623,16 @@ async def _process_turn_inner(
         active_control_client,
     )
     if step3c_response is not None:
-        return step3c_response
+        return _finalize_frustration_state(
+            event,
+            state,
+            step3c_response,
+            turn_frustrated=turn_frustrated,
+        )
 
-    return handle_route(decision, event, result, state)
+    return _finalize_frustration_state(
+        event,
+        state,
+        handle_route(decision, event, result, state),
+        turn_frustrated=turn_frustrated,
+    )

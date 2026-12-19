@@ -92,6 +92,7 @@
   "escalation_offer_kb": "Mujhe abhi aapke sawal ki exact detail nahi mil paayi. Aapka time bachane ke liye, kya main customer support ke liye aapka request record kar doon?",
   "escalation_offer_backend": "Sorry, abhi banking service se yeh request complete nahi ho pa raha hai. Kya main aapko customer support ke liye request record kar doon?",
   "escalation_offer_frustration": "Asuvidha ke liye sorry. Aapka time bachane ke liye, kya main aapko customer support ke liye request record kar doon?",
+  "frustration_support_offer_suffix": "Kya main customer support ke liye aapka request bhi record kar doon?",
   "escalation_declined_resume": "Theek hai, koi baat nahi. Bataiye, main aapki aur kaise help kar sakti hoon?",
   "human_transfer_uncertain": "Main yeh confirm nahi kar paayi ki aapka human support request record hua ya nahi. Aap dubara keh sakte hain taaki main phir se try kar sakoon.",
   "greeting_returning": "Hello! Bataiye, main aapki kaise help kar sakti hoon?",

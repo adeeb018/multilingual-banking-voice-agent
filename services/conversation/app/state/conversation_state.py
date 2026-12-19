@@ -347,6 +347,8 @@ class ConversationState(BaseModel):
     nlu_failures: int = Field(default=0, ge=0)
     kb_failures: int = Field(default=0, ge=0)
     backend_failures: int = Field(default=0, ge=0)
+    frustration_turns: int = Field(default=0, ge=0)
+    frustration_offer_made: bool = False
     pending_escalation: bool = False
     escalation_reason: str | None = None
     escalation_declined_cooldown: int = Field(default=0, ge=0)
