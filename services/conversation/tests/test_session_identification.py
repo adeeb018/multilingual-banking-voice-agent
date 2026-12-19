@@ -216,7 +216,7 @@ def test_successful_mobile_identification_flow_without_exposing_raw_number(
         # Turn 1: User requests balance while L0 -> Section B asks for mobile number.
         ws.send_json(_ws_payload("What is my balance?", call_session_id="CS-IDENT", turn_id="t1"))
         turn1 = ws.receive_json()
-        assert turn1["response_type"] == "missing_information"
+        assert turn1["response_type"] == "identification_required"
         assert "10-digit registered mobile number" in turn1["spoken_response"]
 
         mid_state = state_manager.get_state("CS-IDENT")
@@ -333,7 +333,7 @@ def test_auth_state_not_promoted_unless_post_identify_get_session_confirms(
         )
     )
 
-    assert resp.response_type == "missing_information"
+    assert resp.response_type == "identification_required"
     assert state.identified is False
     assert state.auth_status == "L0"
     assert state.current_step == "awaiting_mobile_number"
@@ -517,7 +517,7 @@ def test_unregistered_and_invalid_mobile_numbers_prompt_retry() -> None:
             control_client=client,
         )
     )
-    assert invalid_resp.response_type == "missing_information"
+    assert invalid_resp.response_type == "identification_required"
     assert "valid 10-digit mobile number" in invalid_resp.spoken_response
     assert requests == []
 
@@ -528,7 +528,7 @@ def test_unregistered_and_invalid_mobile_numbers_prompt_retry() -> None:
             control_client=client,
         )
     )
-    assert unreg_resp.response_type == "missing_information"
+    assert unreg_resp.response_type == "identification_required"
     assert "not registered" in unreg_resp.spoken_response
     assert len(requests) == 1
     assert state.current_step == "awaiting_mobile_number"
@@ -646,7 +646,7 @@ def test_cancellation_with_digits_and_workflow_switch_while_awaiting_mobile_do_n
             control_client=client,
         )
     )
-    assert rejected.response_type == "missing_information"
+    assert rejected.response_type == "identification_required"
     assert state.current_step == "awaiting_mobile_number"
 
     # 4. Cancellation utterance containing digits must NOT call identify_customer.

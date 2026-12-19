@@ -244,7 +244,7 @@ def handle_verification_result(
             event,
             state,
             ResponseKey.ASK_MOBILE_NUMBER,
-            ResponseType.MISSING_INFORMATION,
+            ResponseType.IDENTIFICATION_REQUIRED,
         )
 
     state.verification_ready_for_retry = False
@@ -611,7 +611,7 @@ async def _handle_mobile_identification_step(
                 event,
                 state,
                 ResponseKey.INVALID_MOBILE_NUMBER,
-                ResponseType.MISSING_INFORMATION,
+                ResponseType.IDENTIFICATION_REQUIRED,
             )
 
         if not status.identified:
@@ -621,7 +621,7 @@ async def _handle_mobile_identification_step(
                 event,
                 state,
                 ResponseKey.MOBILE_NOT_RECOGNIZED,
-                ResponseType.MISSING_INFORMATION,
+                ResponseType.IDENTIFICATION_REQUIRED,
             )
 
         # Validate authoritative status from Section C before promoting state.
@@ -637,7 +637,7 @@ async def _handle_mobile_identification_step(
                 event,
                 state,
                 ResponseKey.MOBILE_NOT_RECOGNIZED,
-                ResponseType.MISSING_INFORMATION,
+                ResponseType.IDENTIFICATION_REQUIRED,
             )
 
         origin_intent = state.pending_auth_intent
@@ -707,7 +707,7 @@ async def _handle_mobile_identification_step(
             event,
             state,
             ResponseKey.INVALID_MOBILE_NUMBER,
-            ResponseType.MISSING_INFORMATION,
+            ResponseType.IDENTIFICATION_REQUIRED,
         )
 
     return None
@@ -1561,7 +1561,7 @@ async def _process_turn_inner(
                 event,
                 state,
                 ResponseKey.ASK_MOBILE_NUMBER,
-                ResponseType.MISSING_INFORMATION,
+                ResponseType.IDENTIFICATION_REQUIRED,
                 nlu_language=result.language,
             )
 

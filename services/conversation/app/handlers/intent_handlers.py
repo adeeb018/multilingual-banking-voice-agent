@@ -76,6 +76,7 @@ _DECISION_BY_RESPONSE_TYPE: dict[ResponseType, Decision] = {
     ResponseType.CONFIRMATION_RECEIVED: Decision.CONFIRMATION_RECEIVED,
     ResponseType.CONFIRMATION_CLARIFICATION: Decision.CLARIFY,
     ResponseType.MISSING_INFORMATION: Decision.CLARIFY,
+    ResponseType.IDENTIFICATION_REQUIRED: Decision.CLARIFY,
     ResponseType.VERIFICATION_REQUIRED: Decision.CLARIFY,
     ResponseType.WORKFLOW_UNAVAILABLE: Decision.WORKFLOW_UNAVAILABLE,
     ResponseType.KB_QUERY: Decision.KB_QUERY,
@@ -1035,7 +1036,7 @@ def _continue_workflow(
             result,
             state,
             ResponseKey.ASK_MOBILE_NUMBER,
-            ResponseType.MISSING_INFORMATION,
+            ResponseType.IDENTIFICATION_REQUIRED,
         )
     if state.current_step == "awaiting_verification":
         if (
@@ -1501,7 +1502,7 @@ def _resume_previous_workflow(
             result,
             state,
             ResponseKey.ASK_MOBILE_NUMBER,
-            ResponseType.MISSING_INFORMATION,
+            ResponseType.IDENTIFICATION_REQUIRED,
         )
     if state.current_step == "awaiting_verification":
         return _response(

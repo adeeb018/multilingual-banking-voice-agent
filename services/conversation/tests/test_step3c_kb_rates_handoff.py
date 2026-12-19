@@ -746,7 +746,7 @@ def test_security_routing_money_transfer_personal_auth_and_card_block_unchanged(
             control_client=client,
         )
     )
-    assert personal_resp.response_type == "missing_information"
+    assert personal_resp.response_type == "identification_required"
     assert personal_state.current_step == "awaiting_mobile_number"
 
     # 3. Card block still triggers existing identification step when unauthenticated
@@ -758,7 +758,7 @@ def test_security_routing_money_transfer_personal_auth_and_card_block_unchanged(
             control_client=client,
         )
     )
-    assert card_resp.response_type == "missing_information"
+    assert card_resp.response_type == "identification_required"
     assert card_state.current_step == "awaiting_mobile_number"
 
 

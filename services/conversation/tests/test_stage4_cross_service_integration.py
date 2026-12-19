@@ -322,7 +322,7 @@ def test_2_to_5_full_identification_tpin_verification_and_control_retry_flow(
         # 2. Personal banking request at L0 requires identification
         ws.send_json(_transcript_event("Show my account balance", call_session_id=call_id, turn_id="t1"))
         ask_mobile = AgentResponseEvent.model_validate(ws.receive_json())
-        assert ask_mobile.response_type is ResponseType.MISSING_INFORMATION
+        assert ask_mobile.response_type is ResponseType.IDENTIFICATION_REQUIRED
         assert "10-digit registered mobile number" in ask_mobile.spoken_response
 
         # 3a. Caller speaks mobile number -> Section B identifies with real Section C

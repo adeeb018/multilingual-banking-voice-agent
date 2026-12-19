@@ -429,7 +429,7 @@ def test_b1_explicit_new_topic_switch_discards_saved_workflow(
             control_client=client,
         )
     )
-    assert resp.response_type == ResponseType.MISSING_INFORMATION
+    assert resp.response_type == ResponseType.IDENTIFICATION_REQUIRED
     assert state.saved_workflow is None
     assert state.pending_clarification_product is None
     assert state.current_intent == Intent.PERSONAL_BANKING_QUERY.value
