@@ -158,7 +158,12 @@ export default function useVoiceDesk() {
     }
     const outgoing = { ...reply, ttfa_ms: null, turn_latency_ms: elapsed(start) }
     const stamp = clock()
-    setTurns((items) => [...items, { id, stamp, incoming, outgoing, interruption }])
+    setTurns((items) => {
+      const completed = { id, stamp, incoming, outgoing, interruption }
+      return items.some((item) => item.id === id)
+        ? items.map((item) => item.id === id ? { ...completed, stamp: item.stamp } : item)
+        : [...items, completed]
+    })
     log(reply.decision || 'SECTION_B_REPLY', { turn_id: id })
     const update = (patch) => setTurns((items) => items.map((item) => item.id === id
       ? { ...item, outgoing: { ...item.outgoing, ...patch } } : item))
@@ -181,11 +186,15 @@ export default function useVoiceDesk() {
     phase('waiting')
     try {
       if (!rt.conversation) throw new Error('Section B is disconnected. End the call and reconnect.')
-      const reply = await rt.conversation.send(packet)
+      const replyPending = rt.conversation.send(packet)
+      const stamp = clock()
+      setTurns((items) => [...items, { id, stamp, incoming: packet, outgoing: null, interruption }])
+      const reply = await replyPending
       if (rt.session === session) presentRemote(id, packet, reply, start, interruption)
     } catch (cause) {
       if (rt.session !== session) return
       setError(cause.message)
+      setTurns((items) => items.map((item) => item.id === id ? { ...item, failed: true } : item))
       log('CONVERSATION_ERROR', { turn_id: id })
       phase('ready')
     }
