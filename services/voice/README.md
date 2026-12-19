@@ -60,3 +60,7 @@ The Control session shares Section B's call ID. The keypad sends digits only to 
 For the post-PIN handshake preview, set `VITE_VERIFY_ON_REQUEST=true` and restart Vite. The live keypad waits for a Section B reply with `response_type: "verification_required"`. The microphone stops and remains disabled during that keypad prompt. A wrong PIN leaves the keypad open. Success and lockout close it. The default retains the standalone Control keypad test while Section B adopts the new contract.
 
 The preview submits the PIN to Control and displays the result locally. Sending the digit-free verification result over WebSocket and resuming the original action are pending the agreed shared event contract.
+
+## Spoken mobile identification
+
+Start a live call without filling in the demo caller ID and ask for a balance. When Section B sends `identification_required`, say the registered demo mobile number. The next eligible speech turn sends only the normalized 10-digit number to Section B for its Control lookup. The Voice transcript and payload inspector display a redacted copy. Regular speech masking and the separate T-PIN keypad are unaffected. If the server requests the number again, the next reply can carry it.
