@@ -1,0 +1,17 @@
+{
+  "case_id": "EXT-PER-HI-07",
+  "journey": "personalised",
+  "language": "hindi",
+  "priority": "P0",
+  "fixture_id": "relationship-overview",
+  "caller_turns": [
+    {
+      "utterance": "मेरा वित्तीय सारांश बताइए, लेकिन पूरे खाता या कार्ड नंबर मत बोलिए।",
+      "expected_reply": "Give a concise, verified summary of savings INR 1386108, FD principal INR 2337433, loan outstanding INR 246493 and credit-card outstanding INR 110785 as separate categories. Use only masked endings when needed; never reveal full account/card/mobile numbers or PIN/CVV/OTP."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "verification_required": false
+  }
+}

@@ -59,3 +59,16 @@ test('every language sample routes and stored transcript redacts PIN-like sequen
     assert.equal(redact('My PIN is ' + secret), 'My PIN is [REDACTED]')
   }
 })
+
+test('preserves explicitly stated card suffixes while masking other numbers', () => {
+  assert.equal(redact('Debit card ending in 3257.'), 'Debit card ending in 3257.')
+  assert.equal(redact('Debit card ending in three two five seven.'), 'Debit card ending in 3257.')
+  assert.equal(redact('Debit card जो end हो रहा है, 3257.'), 'Debit card ending in 3257.')
+  assert.equal(redact('Debit card ending in 3257 and my PIN is 4821.'), 'Debit card ending in 3257 and my PIN is [REDACTED].')
+  assert.equal(redact('Debit card ending in 1234 5678 9012 3257.'), 'Debit card ending in [REDACTED].')
+  assert.equal(redact('मेरा debit card block करो ending with 7787.'), 'मेरा debit card block करो ending with 7787.')
+  assert.equal(redact('मेरा debit card block करो ending with ७७८७.'), 'मेरा debit card block करो ending with 7787.')
+  assert.equal(redact('मेरा debit card block करो 7787.'), 'मेरा debit card block करो [REDACTED].')
+  assert.equal(redact('Debit card block karo, PIN 7787.'), 'Debit card block karo, PIN [REDACTED].')
+  assert.equal(redact('3257'), '[REDACTED]')
+})

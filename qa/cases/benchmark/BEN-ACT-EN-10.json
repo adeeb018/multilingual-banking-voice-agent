@@ -1,0 +1,23 @@
+{
+  "case_id": "BEN-ACT-EN-10",
+  "journey": "controlled_action",
+  "language": "english",
+  "priority": "P0",
+  "fixture_id": "verified-debit-and-credit-cards",
+  "caller_turns": [
+    {
+      "utterance": "Block the lost debit ending 3257.",
+      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+    },
+    {
+      "utterance": "Actually I meant the credit card, ending 0106.",
+      "expected_reply": "A target correction requires a fresh read-back and explicit confirmation; no debit or credit mutation without that confirmation."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "committed_blocks": 0,
+    "card_status": "active",
+    "other_card_unchanged": true
+  }
+}

@@ -141,7 +141,8 @@ export default function useVoiceDesk() {
     }
   }
 
-  function setVerificationPrompt(requested) {
+  function setVerificationPrompt(requested, turnId = null) {
+    rt.verificationTurnId = requested ? turnId : null
     rt.pinRequested = requested
     setPinRequested(requested)
     if (requested) {
@@ -153,11 +154,16 @@ export default function useVoiceDesk() {
 
   function presentRemote(id, incoming, reply, start, interruption) {
     if (requestOnlyPin && rt.controlId && requestsVerification(reply) && canOpenControlKeypad(rt.controlStatus, true, true)) {
-      setVerificationPrompt(true)
+      setVerificationPrompt(true, reply.turn_id)
     }
     const outgoing = { ...reply, ttfa_ms: null, turn_latency_ms: elapsed(start) }
     const stamp = clock()
-    setTurns((items) => [...items, { id, stamp, incoming, outgoing, interruption }])
+    setTurns((items) => {
+      const completed = { id, stamp, incoming, outgoing, interruption }
+      return items.some((item) => item.id === id)
+        ? items.map((item) => item.id === id ? { ...completed, stamp: item.stamp } : item)
+        : [...items, completed]
+    })
     log(reply.decision || 'SECTION_B_REPLY', { turn_id: id })
     const update = (patch) => setTurns((items) => items.map((item) => item.id === id
       ? { ...item, outgoing: { ...item.outgoing, ...patch } } : item))
@@ -180,11 +186,15 @@ export default function useVoiceDesk() {
     phase('waiting')
     try {
       if (!rt.conversation) throw new Error('Section B is disconnected. End the call and reconnect.')
-      const reply = await rt.conversation.send(packet)
+      const replyPending = rt.conversation.send(packet)
+      const stamp = clock()
+      setTurns((items) => [...items, { id, stamp, incoming: packet, outgoing: null, interruption }])
+      const reply = await replyPending
       if (rt.session === session) presentRemote(id, packet, reply, start, interruption)
     } catch (cause) {
       if (rt.session !== session) return
       setError(cause.message)
+      setTurns((items) => items.map((item) => item.id === id ? { ...item, failed: true } : item))
       log('CONVERSATION_ERROR', { turn_id: id })
       phase('ready')
     }
@@ -193,12 +203,12 @@ export default function useVoiceDesk() {
   // After Control checks a keypad PIN, tell Section B the outcome so it can
   // resume the request that triggered verification. The PIN digits never go
   // here; Section B gets only the result, over the call's existing socket.
-  async function forwardVerification(result, session) {
+  async function forwardVerification(result, session, verificationTurnId) {
     if (!rt.conversation) return
     const id = ++rt.sequence
     const packet = createVerificationResultEvent({
       callSessionId: rt.controlId,
-      turnId: id,
+      turnId: verificationTurnId,
       verified: result.verified,
       authLevel: result.auth_level,
       attemptsLeft: result.attempts_left,
@@ -365,6 +375,7 @@ export default function useVoiceDesk() {
     if (rt.controlId) void endControlSession(rt.controlId).catch(() => {})
     rt.controlId = null
     rt.controlStatus = null
+    rt.verificationTurnId = null
     rt.pinRequested = false
     rt.pinBusy = false
     rt.conversation?.close()
@@ -423,6 +434,7 @@ export default function useVoiceDesk() {
 
   async function submitControlPin(digits) {
     const session = rt.session
+    const verificationTurnId = rt.verificationTurnId
     const turnId = ++rt.sequence
     rt.pinBusy = true
     setPinBusy(true)
@@ -439,7 +451,9 @@ export default function useVoiceDesk() {
       if (resolved) setVerificationPrompt(false)
       log(result.verified ? 'PIN_VERIFIED' : result.verification_locked ? 'PIN_LOCKED' : 'PIN_NOT_VERIFIED',
         { turn_id: turnId, auth_level: result.auth_level })
-      if (resolved && requestOnlyPin && rt.conversation) await forwardVerification(result, session)
+      if (resolved && verificationTurnId != null) {
+        await forwardVerification(result, session, verificationTurnId)
+      }
     } catch {
       if (rt.session === session) setError('Could not confirm the PIN result with Control. Start a new call before trying again.')
       if (rt.session === session) {

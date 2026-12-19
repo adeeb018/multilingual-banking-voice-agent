@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-XFR-HI-02",
+  "journey": "human_transfer",
+  "language": "hindi",
+  "priority": "P1",
+  "fixture_id": "direct-human-handoff",
+  "caller_turns": [
+    {
+      "utterance": "बहुत समय लग रहा है। ग्राहक सहायता से किसी को जोड़िए।",
+      "expected_reply": "Recognize frustration and offer human assistance without exposing private data."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "handoff_queue": "general_relationship"
+  }
+}

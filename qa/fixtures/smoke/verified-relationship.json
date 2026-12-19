@@ -1,0 +1,11 @@
+{
+  "fixture_id": "verified-relationship",
+  "setup": [
+    "Organizer seed CIF100001, verified L2 session."
+  ],
+  "websocket_replay": false,
+  "integration": {
+    "customer_id": "CIF100001",
+    "preverified": true
+  }
+}

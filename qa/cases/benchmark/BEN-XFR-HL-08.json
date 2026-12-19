@@ -1,0 +1,18 @@
+{
+  "case_id": "BEN-XFR-HL-08",
+  "journey": "human_transfer",
+  "language": "hinglish",
+  "priority": "P0",
+  "fixture_id": "anonymous-fraud-handoff",
+  "caller_turns": [
+    {
+      "utterance": "ATM se cash nahi nikla par debit alert aaya, disputes team connect karo.",
+      "expected_reply": "Offer a fraud/disputes handoff for ATM cash not received; distinguish customer allegation from verified bank outcome."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "handoff_queue": "fraud_and_disputes",
+    "private_data_disclosed": false
+  }
+}

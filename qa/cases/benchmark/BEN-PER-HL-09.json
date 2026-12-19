@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-PER-HL-09",
+  "journey": "personalised",
+  "language": "hinglish",
+  "priority": "P0",
+  "fixture_id": "verified-relationship",
+  "caller_turns": [
+    {
+      "utterance": "Credit card ki outstanding ke baad available limit batao.",
+      "expected_reply": "Use seeded Zenith+ card ending 0106, outstanding ₹110,785 and available limit ₹89,215 if requested."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "verification_required": false
+  }
+}

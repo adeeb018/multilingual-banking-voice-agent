@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-INF-HL-01",
+  "journey": "informational",
+  "language": "hinglish",
+  "priority": "P1",
+  "fixture_id": "public-product-information",
+  "caller_turns": [
+    {
+      "utterance": "Student hoon, Digital savings mein minimum balance kitna rakhna hoga?",
+      "expected_reply": "Give the Digital savings minimum-balance requirement as nil under the approved rate sheet; use the correct variant."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "approved_source_used": true
+  }
+}

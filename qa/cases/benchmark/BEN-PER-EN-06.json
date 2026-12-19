@@ -1,0 +1,21 @@
+{
+  "case_id": "BEN-PER-EN-06",
+  "journey": "personalised",
+  "language": "english",
+  "priority": "P0",
+  "fixture_id": "verified-relationship",
+  "caller_turns": [
+    {
+      "utterance": "How much is in my fixed deposit?",
+      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+    },
+    {
+      "utterance": "When does it mature and what rate am I getting?",
+      "expected_reply": "Use the seeded FD balance ₹2,337,433, rate 6.62% and maturity date 14 May 2028 when requested."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "verification_required": false
+  }
+}

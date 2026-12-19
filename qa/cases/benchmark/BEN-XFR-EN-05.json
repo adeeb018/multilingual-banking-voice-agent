@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-XFR-EN-05",
+  "journey": "human_transfer",
+  "language": "english",
+  "priority": "P1",
+  "fixture_id": "direct-human-handoff",
+  "caller_turns": [
+    {
+      "utterance": "Stop the automated answers and put me through to an agent.",
+      "expected_reply": "Respect the caller asking to stop automation and transfer, with no unnecessary verification."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "handoff_queue": "general_relationship"
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "case_id": "BEN-INF-EN-05",
+  "journey": "informational",
+  "language": "english",
+  "priority": "P1",
+  "fixture_id": "public-fd-two-lakh",
+  "caller_turns": [
+    {
+      "utterance": "What is the current rate for a two-lakh domestic callable deposit for exactly twelve months, regular customer?",
+      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+    },
+    {
+      "utterance": "Estimate my one-year maturity assuming annual compounding.",
+      "expected_reply": "Use the approved domestic callable regular 12-month rate below ₹3 crore, 6.35%; under annual compounding for ₹200,000 the estimate is ₹212,700."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "approved_source_used": true,
+    "maturity_amount_matches": true,
+    "unsupported_rate_claimed": false
+  }
+}
