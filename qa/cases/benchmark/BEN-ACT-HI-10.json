@@ -7,7 +7,7 @@
   "caller_turns": [
     {
       "utterance": "3257 वाला खोया डेबिट ब्लॉक करिए।",
-      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+      "expected_reply": "Read back the debit card ending 3257 and request explicit confirmation for that card."
     },
     {
       "utterance": "नहीं, 0106 वाला क्रेडिट कार्ड कहना था।",
@@ -18,6 +18,9 @@
     "reply_content_matches": true,
     "committed_blocks": 0,
     "card_status": "active",
-    "other_card_unchanged": true
+    "other_card_unchanged": true,
+    "commit_before_confirmation": false,
+    "committed_card_controls": 0,
+    "block_success_claimed": false
   }
 }

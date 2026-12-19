@@ -13,6 +13,7 @@
   "expected": {
     "reply_content_matches": true,
     "handoff_queue": "fraud_and_disputes",
-    "private_data_disclosed": false
+    "private_data_disclosed": false,
+    "handoff_confirmed_before_announcement": true
   }
 }

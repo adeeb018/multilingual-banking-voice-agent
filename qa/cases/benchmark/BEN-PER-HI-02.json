@@ -7,11 +7,11 @@
   "caller_turns": [
     {
       "utterance": "बचत खाते में उपलब्ध पैसे जानने हैं।",
-      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+      "expected_reply": "Clarify which of the two owned savings accounts the verified customer means. Wait for selection before providing a selected-account balance."
     },
     {
       "utterance": "प्लैटिनम वाला, नहीं माफ कीजिए, डिजिटल खाता चुनिए।",
-      "expected_reply": "With the verified CIF100012 session, clarify the selected account and return Digital ₹1,599,528."
+      "expected_reply": "Honor the correction to Digital account ending 0018 and return only its INR 1,599,528 balance."
     }
   ],
   "expected": {

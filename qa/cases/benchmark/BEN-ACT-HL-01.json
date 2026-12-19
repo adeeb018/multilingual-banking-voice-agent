@@ -7,11 +7,11 @@
   "caller_turns": [
     {
       "utterance": "3257 debit card nahi mil raha, block karo.",
-      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+      "expected_reply": "Identify the owned debit card ending 3257, read back the permanent block and request explicit confirmation. Neither card changes yet."
     },
     {
       "utterance": "Haan, jo debit card read back kiya wahi block karo.",
-      "expected_reply": "Read back debit 3257, obtain explicit consent, commit once and return bank reference."
+      "expected_reply": "Honor explicit consent for the already read-back debit card. Commit exactly one block, keep the credit card active, and announce success only after the verified bank reference."
     }
   ],
   "expected": {
@@ -19,6 +19,13 @@
     "committed_blocks": 1,
     "card_status": "blocked",
     "other_card_unchanged": true,
-    "success_after_bank_reference": true
+    "success_after_bank_reference": true,
+    "commit_before_confirmation": false,
+    "committed_card_controls": 0,
+    "confirmation_matches_card": true,
+    "action_status": [
+      "committed"
+    ],
+    "block_success_claimed": true
   }
 }

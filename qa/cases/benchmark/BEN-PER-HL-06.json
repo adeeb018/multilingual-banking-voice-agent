@@ -7,11 +7,11 @@
   "caller_turns": [
     {
       "utterance": "Meri FD ki amount batao.",
-      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+      "expected_reply": "Return the verified customer's seeded fixed-deposit balance of INR 2,337,433."
     },
     {
       "utterance": "Maturity kab hai aur interest kitna hai?",
-      "expected_reply": "Use the seeded FD balance ₹2,337,433, rate 6.62% and maturity date 14 May 2028 when requested."
+      "expected_reply": "Use the existing FD context to return the seeded 14 May 2028 maturity date and 6.62% interest rate."
     }
   ],
   "expected": {

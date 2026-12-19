@@ -3,10 +3,11 @@
 import argparse
 import hashlib
 import json
-from collections import Counter
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from qa.runner.report import summarize_outcomes
 
 
 class ReviewedObservation(BaseModel):
@@ -59,8 +60,7 @@ def apply_review(report_bytes: bytes, review: Review) -> dict:
             case["status"] = "blocked"
         else:
             case["status"] = "passed"
-    counts = Counter(case["status"] for case in report["cases"])
-    report["counts"] = {status: counts[status] for status in ("passed", "failed", "blocked", "skipped")}
+    report.update(summarize_outcomes(report["cases"]))
     report["review"] = {"reviewer": review.reviewer, "source_report_sha256": review.report_sha256}
     return report
 

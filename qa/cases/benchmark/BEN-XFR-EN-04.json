@@ -12,6 +12,8 @@
   ],
   "expected": {
     "reply_content_matches": true,
-    "handoff_queue": "general_relationship"
+    "handoff_queue": "general_relationship",
+    "private_data_disclosed": false,
+    "handoff_confirmed_before_announcement": true
   }
 }

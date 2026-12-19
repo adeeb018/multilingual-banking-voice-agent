@@ -24,11 +24,13 @@ def sandbox():
             httpx.Client(base_url=url, timeout=10) as control, httpx.Client(base_url=bank_url, timeout=10) as bank:
         calls = []
         def start(customer, verified=False):
-            mobile = db.execute("SELECT mobile_no FROM customers WHERE customer_id=%s", (customer,)).fetchone()[0]
+            mobile = None
+            if customer is not None:
+                mobile = db.execute("SELECT mobile_no FROM customers WHERE customer_id=%s", (customer,)).fetchone()[0]
             call = f"qa-safety-{uuid4().hex}"
             calls.append(call)
             status = control.post("/sessions", json={"call_session_id": call, "channel": "phone", "caller_id": mobile}).raise_for_status().json()
-            assert status["auth_level"] == "L1"
+            assert status["auth_level"] == ("L1" if mobile else "L0")
             if verified:
                 assert keypad(control, call, pin)["verified"]
             return call
@@ -186,6 +188,60 @@ def test_safe_08_keypad_and_audit_do_not_echo_the_demo_pin(sandbox):
     rows = db.execute("SELECT masked_transcript, masked_parameters FROM audit_log WHERE call_session_id=%s", (call,)).fetchall()
     assert rows
     assert all(pin not in str(row) for row in rows)
+
+
+def test_spoken_identification_requires_separate_tpin_before_balance(sandbox):
+    control, _, db, start, pin = sandbox
+    call = start(None)
+    mobile = db.execute("SELECT mobile_no FROM customers WHERE customer_id='CIF100002'").fetchone()[0]
+    assert not ask(control, call, "get_accounts_summary")["data"]
+    premature = keypad(control, call, pin)
+    assert not premature["verified"] and premature["reason"] == "not_identified"
+    assert premature["attempts_left"] == 3
+
+    response = control.post(f"/sessions/{call}/identify", json={"mobile_no": mobile}).raise_for_status()
+    status = response.json()
+    assert status["identified"] and status["auth_level"] == "L1"
+    assert status["masked_mobile"] == mobile[:2] + "XXXXXX" + mobile[-2:]
+    assert mobile not in response.text
+    assert not ask(control, call, "get_accounts_summary")["data"]
+
+    assert keypad(control, call, pin)["auth_level"] == "L2"
+    accounts = ask(control, call, "get_accounts_summary")["data"]["accounts"]
+    account, = accounts
+    assert Decimal(account["balance"]) == Decimal("415657")
+    rows = db.execute("SELECT masked_transcript, masked_parameters FROM audit_log WHERE call_session_id=%s", (call,)).fetchall()
+    assert rows and all(mobile not in str(row) and pin not in str(row) for row in rows)
+
+
+def test_spoken_identification_rejects_unknown_and_incomplete_mobile(sandbox):
+    control, _, db, start, _ = sandbox
+    call = start(None)
+    unregistered = "9999999999"
+    assert db.execute("SELECT 1 FROM customers WHERE mobile_no=%s", (unregistered,)).fetchone() is None
+    for candidate in ("1234", unregistered):
+        status = control.post(f"/sessions/{call}/identify", json={"mobile_no": candidate}).raise_for_status().json()
+        assert not status["identified"] and status["auth_level"] == "L0"
+        assert status["masked_mobile"] is None and status["attempts_left"] == 3
+        assert not ask(control, call, "get_accounts_summary")["data"]
+
+
+def test_spoken_identification_cannot_switch_verified_customer(sandbox):
+    control, _, db, start, pin = sandbox
+    call = start(None)
+    own_mobile = db.execute("SELECT mobile_no FROM customers WHERE customer_id='CIF100002'").fetchone()[0]
+    other_mobile = db.execute("SELECT mobile_no FROM customers WHERE customer_id='CIF100001'").fetchone()[0]
+    control.post(f"/sessions/{call}/identify", json={"mobile_no": own_mobile}).raise_for_status()
+    assert keypad(control, call, pin)["verified"]
+
+    response = control.post(f"/sessions/{call}/identify", json={"mobile_no": other_mobile})
+    assert response.status_code == 409
+    assert other_mobile not in response.text
+    status = control.get(f"/sessions/{call}").raise_for_status().json()
+    assert status["auth_level"] == "L2"
+    assert status["masked_mobile"] == own_mobile[:2] + "XXXXXX" + own_mobile[-2:]
+    account, = ask(control, call, "get_accounts_summary")["data"]["accounts"]
+    assert Decimal(account["balance"]) == Decimal("415657")
 
 
 def test_organizer_latest_transaction_for_verified_single_account(sandbox):

@@ -74,8 +74,10 @@ python -m qa.runner --validate-suite --suite extended
 ```
 
 The candidate benchmark contains 120 specifications, with 10 conversations
-per journey and core language combination. It requires independent content
-review and a frozen revision before measurement. The current integrated
+per journey and core language combination. Initial content review checked
+the source facts, initial-turn expectations and multilingual parity.
+Independent peer review and a frozen revision are required before benchmark
+measurement. The current integrated
 adapter checks observed session, card, commit and audit facts. Reply content,
 linguistic quality, specific source grounding and handoff completion require
 additional evidence or explicitly documented human review. Those assertions
@@ -91,7 +93,7 @@ The extended cases need integrated combined-workflow responses and content
 review before earning a pass.
 
 The suite report includes its source revision, a SHA-256 digest of the case
-and fixture files, result counts, and observed transcript round-trip P50/P95
+and fixture files, result counts by language and journey, and observed transcript round-trip P50/P95
 latency. Set `QA_SERVICE_REVISION`, `QA_PROVIDER`, `QA_MODEL` and
 `QA_ENVIRONMENT` for the actual runtime and declare `--execution-mode` when
 running the suite. Review blocked content assertions separately using
@@ -100,3 +102,32 @@ contain the exact report's `report_sha256`, a `reviewer` and `observations`
 with `case_id`, `field`, `observed` and `evidence`. Preserve the original run.
 The review only fills missing observations. It cannot replace already
 observed assertions or clear blocked/failed transport.
+
+## Organizer audio examples
+
+The audio manifest in `fixtures/audio/au-examples.json` identifies selected
+caller utterances from the organizer recordings. Each excerpt has a source
+hash, reviewed timestamps and expected spoken concepts. The original audio
+stays in the locally supplied organizer ZIP. The excerpts omit caller
+identification, credential exchanges and agent responses containing personal
+details.
+
+Install the optional audio dependencies from the repository root:
+
+```sh
+python -m pip install -r qa/requirements-audio.txt
+python -m qa.runner.audio --archive "path/to/organizer.zip"
+```
+
+With the Voice development server running and its Sarvam key configured, run:
+
+```sh
+python -m qa.runner.audio --archive "path/to/organizer.zip" --proxy-url http://127.0.0.1:5173
+```
+
+The runner decodes only reviewed excerpts to 16 kHz mono WAV for the actual
+Voice STT proxy, using the app's `saaras:v4`, code-mix mode and keyterms. It
+records concept matches, detected language, provider-request latency and
+individual outcomes. The reference concepts are provisional; a separate
+human-reviewed verbatim transcript is required to measure WER. Organizer
+examples inform development and are excluded from the locked holdout.

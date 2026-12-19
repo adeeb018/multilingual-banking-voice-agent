@@ -7,11 +7,11 @@
   "caller_turns": [
     {
       "utterance": "मेरे लोन की कितनी किस्तें चुक चुकी हैं?",
-      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+      "expected_reply": "Return the seeded count of 15 paid loan instalments."
     },
     {
       "utterance": "और कितनी बाकी हैं?",
-      "expected_reply": "Use seeded loan 15 EMIs paid and 37 remaining; clarify if needed and disclose only requested data."
+      "expected_reply": "Return the 37 remaining instalments using the same owned loan context."
     }
   ],
   "expected": {

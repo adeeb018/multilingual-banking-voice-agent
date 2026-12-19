@@ -7,7 +7,7 @@
   "caller_turns": [
     {
       "utterance": "What is the current rate for a two-lakh domestic callable deposit for exactly twelve months, regular customer?",
-      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+      "expected_reply": "Use the published 23 April 2026 rate sheet for the exact domestic callable regular 12-month deposit under INR 3 crore: 6.35% p.a. Preserve the INR 200,000 amount and stated tenure."
     },
     {
       "utterance": "Estimate my one-year maturity assuming annual compounding.",
