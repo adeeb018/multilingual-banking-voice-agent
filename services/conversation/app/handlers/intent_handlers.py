@@ -39,7 +39,7 @@ from app.handlers.escalation import (
 from app.nlu.schemas import ConfirmationSignal, Intent, NLUResult
 from app.response import ResponseKey, SupportedLanguage, banking_formatter, response_service
 from app.response.spoken_numbers import format_spoken_text
-from app.router.intent_router import RouteDecision, RouteTarget
+from app.router.intent_router import RouteDecision, RouteTarget, is_unblock_card_request
 from app.settings import settings
 from app.sanitization import (
     _ASCII_TRANSLATION,
@@ -1154,11 +1154,16 @@ def _handle_new_intent(
             state,
         )
     if decision.target == RouteTarget.OTHER_BANKING_ACTION:
+        unsupported_key = (
+            ResponseKey.CARD_UNBLOCK_UNSUPPORTED
+            if is_unblock_card_request(event.transcript)
+            else ResponseKey.WORKFLOW_UNAVAILABLE
+        )
         response = _response(
             event,
             result,
             state,
-            ResponseKey.WORKFLOW_UNAVAILABLE,
+            unsupported_key,
             ResponseType.OTHER_BANKING_ACTION,
         )
         _complete_workflow(state)

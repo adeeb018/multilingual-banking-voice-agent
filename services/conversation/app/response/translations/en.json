@@ -94,6 +94,7 @@
   "escalation_offer_frustration": "I'm sorry for the inconvenience. To save your time, would you like me to record a request for customer support?",
   "frustration_support_offer_suffix": "Would you like me to record a request for customer support as well?",
   "technical_unavailable": "I'm sorry, I'm having trouble processing your request right now. Please try again in a moment.",
+  "card_unblock_unsupported": "Unblocking or reactivating a blocked card is not supported right now. No changes have been made to your card.",
   "escalation_declined_resume": "Okay, no problem. How else can I help you?",
   "human_transfer_uncertain": "I could not confirm whether your human support request was recorded. Please do not worry—you can ask again to try recording it once more.",
   "greeting_returning": "Hello! How can I help you?",

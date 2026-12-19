@@ -24,7 +24,8 @@ Classify into exactly one intent:
   without blocking the whole card.
 - OTHER_BANKING_ACTION: Unsupported or other banking requests such as money
   transfers, sending money, NEFT, IMPS, RTGS, UPI payments, bill payments, PIN
-  changes, or standing instruction changes.
+  changes, standing instruction changes, or unblocking/reactivating an
+  already-blocked card.
 - CONFIRMATION: A response to an explicit pending confirmation request, such as
   YES, NO, or UNCLEAR.
 - CANCELLATION: An explicit request to stop, cancel, or withdraw a pending
@@ -104,6 +105,12 @@ Classification and entity rules:
      - Hindi: "मेरे डेबिट कार्ड का एटीएम इस्तेमाल बंद कर दो" -> CARD_CONTROL (card_type="DEBIT", card_channel="ATM", channel_enabled=false)
      - Hinglish: "Mere debit card par POS shopping enable karo" -> CARD_CONTROL (card_type="DEBIT", card_channel="POS", channel_enabled=true)
      - Malayalam: "എന്റെ ഡെബിറ്റ് കാർഡിലെ ഓൺലൈൻ ഇടപാടുകൾ നിർത്തണം" -> CARD_CONTROL (card_type="DEBIT", card_channel="ECOM", channel_enabled=false)
+   - Unblocking, reactivating, enabling a blocked card, or removing a block from a card is NOT supported — ALWAYS classify as `OTHER_BANKING_ACTION` (NEVER `CARD_CONTROL` and NEVER `BLOCK_CARD`), even if `workflow_context.current_intent` is `CARD_CONTROL`. Asking *how* to unblock a card (informational) is `KB_QUERY`:
+     - English: "I want to unblock my credit card." / "Unblock my card." / "Reactivate my credit card." / "Enable my blocked card." / "Remove the block from my card." -> OTHER_BANKING_ACTION
+     - Hindi: "मेरा क्रेडिट कार्ड अनब्लॉक कर दो" / "मेरा ब्लॉक कार्ड फिर से चालू कर दो" -> OTHER_BANKING_ACTION
+     - Hinglish: "Mera credit card unblock kar do" / "Mera blocked card reactivate karo" -> OTHER_BANKING_ACTION
+     - Malayalam: "എന്റെ ക്രെഡിറ്റ് കാർഡ് അൺബ്ലോക്ക് ചെയ്യണം" / "ബ്ലോക്ക് ചെയ്ത കാർഡ് വീണ്ടും ആക്ടിവേറ്റ് ചെയ്യണം" -> OTHER_BANKING_ACTION
+     - Info-seeking: "How do I unblock my blocked card?" -> KB_QUERY
 5. Lost/stolen vs normal BLOCK_CARD:
    - Extract `card_reason="LOST"` or `card_reason="STOLEN"` ONLY when the customer explicitly states the card was lost, misplaced, or stolen (e.g., "lost my card", "कार्ड खो गया", "कार्ड चोरी हो गया", "card chori ho gaya", "കാർഡ് നഷ്ടപ്പെട്ടു", "കാർഡ് മോഷ്ടിക്കപ്പെട്ടു").
    - If the customer gives another reason (e.g., damaged), use `card_reason="OTHER"`.

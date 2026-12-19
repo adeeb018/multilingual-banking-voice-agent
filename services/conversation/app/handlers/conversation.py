@@ -74,7 +74,12 @@ from app.handlers.step3c_handlers import (
 from app.nlu import nlu_service
 from app.nlu.schemas import ConfirmationSignal, Intent, NLUEntities, NLUResult, Sentiment
 from app.response import ResponseKey, banking_formatter, response_service
-from app.router.intent_router import RouteDecision, RouteTarget, route_intent
+from app.router.intent_router import (
+    RouteDecision,
+    RouteTarget,
+    is_unblock_card_request,
+    route_intent,
+)
 from app.sanitization import (
     _ASCII_TRANSLATION,
     contains_credential_keyword,
@@ -1492,6 +1497,7 @@ async def _process_turn_inner(
         result,
         state,
         allow_specialist_info_route=allow_specialist_info_route,
+        is_unblock_request=is_unblock_card_request(event.transcript),
     )
 
     # An explicit new non-KB topic switch or cancellation supersedes any suspended KB side-turn workflow.

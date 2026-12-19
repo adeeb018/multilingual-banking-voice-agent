@@ -1,11 +1,38 @@
 """Pure deterministic routing rules for NLU results and call state."""
 
 from enum import StrEnum
+import re
 
 from pydantic import BaseModel, ConfigDict
 
 from app.nlu.schemas import Intent, NLUResult
 from app.state.conversation_state import ConversationState
+
+_INFO_QUESTION_RE = re.compile(
+    r"(?:\b(?:how\s+(?:do|can|to)|what\s+is\s+the\s+process|kaise|kya\s+process)\b|कैसे|പ്രക്രിയ|എങ്ങനെ)",
+    flags=re.IGNORECASE,
+)
+_UNBLOCK_CARD_REQUEST_RE = re.compile(
+    r"(?:"
+    r"\b(?:unblock|unfreeze|unlock|reactivate|re-activate)\b.{0,30}\b(?:card|debit|credit)\b"
+    r"|\b(?:enable|activate)\s+(?:my\s+|the\s+)?(?:blocked|frozen|locked|deactivated)\s+(?:card|debit|credit)\b"
+    r"|\bremove\s+(?:the\s+)?block\s+(?:from|on)\s+(?:my\s+)?(?:card|debit|credit)\b"
+    r"|\b(?:card|debit|credit)\b.{0,20}\b(?:unblock|unfreeze|reactivate|re-activate)\b"
+    r"|\b(?:block\s+(?:hata|hatado|hatao)|unblock\s+kar|reactivate\s+kar)\b"
+    r"|(?:कार्ड|डेबिट|क्रेडिट).{0,25}(?:अनब्लॉक|अनलॉक|फिर\s*से\s*चालू|ब्लॉक\s*हटा)"
+    r"|(?:കാർഡ്|ഡെബിറ്റ്|ക്രെഡിറ്റ്).{0,25}(?:അൺബ്ലോക്ക്|ആക്ടിവേറ്റ്|ബ്ലോക്ക്\s*മാറ്റ)"
+    r")",
+    flags=re.IGNORECASE,
+)
+
+
+def is_unblock_card_request(transcript: str) -> bool:
+    """Return True for explicit action requests to unblock/reactivate a blocked card."""
+    if not isinstance(transcript, str) or not transcript.strip():
+        return False
+    if _INFO_QUESTION_RE.search(transcript):
+        return False
+    return bool(_UNBLOCK_CARD_REQUEST_RE.search(transcript))
 
 MIN_INTENT_CONFIDENCE = 0.65
 _INACTIVE_STEPS = {
@@ -53,6 +80,7 @@ def route_intent(
     *,
     confidence_threshold: float = MIN_INTENT_CONFIDENCE,
     allow_specialist_info_route: bool = True,
+    is_unblock_request: bool = False,
 ) -> RouteDecision:
     """Choose a deterministic route using the approved priority order."""
     confirmation_pending = (
@@ -115,6 +143,23 @@ def route_intent(
         )
 
     if workflow_intent is not None:
+        if (
+            workflow_intent == Intent.CARD_CONTROL
+            and state.current_step in {"collecting_control_details", "selecting_card"}
+            and (
+                (
+                    result.intent == Intent.OTHER_BANKING_ACTION
+                    and result.confidence >= confidence_threshold
+                )
+                or is_unblock_request
+            )
+        ):
+            return RouteDecision(
+                target=RouteTarget.OTHER_BANKING_ACTION,
+                intent=Intent.OTHER_BANKING_ACTION,
+                workflow_intent=workflow_intent,
+                reason="Unsupported unblock/other banking action during card control collection.",
+            )
         if result.intent not in {workflow_intent, Intent.UNKNOWN, Intent.CONFIRMATION}:
             if result.confidence < confidence_threshold:
                 return RouteDecision(
@@ -136,6 +181,13 @@ def route_intent(
             intent=result.intent,
             workflow_intent=workflow_intent,
             reason="Active workflow state takes precedence over new-intent routing.",
+        )
+
+    if is_unblock_request:
+        return RouteDecision(
+            target=RouteTarget.OTHER_BANKING_ACTION,
+            intent=Intent.OTHER_BANKING_ACTION,
+            reason="Explicit card unblock/reactivation request is unsupported.",
         )
 
     if result.confidence < confidence_threshold:
