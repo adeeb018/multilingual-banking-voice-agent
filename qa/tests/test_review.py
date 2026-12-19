@@ -24,3 +24,20 @@ def test_review_does_not_turn_blocked_transport_into_pass():
     review = Review(report_sha256=hashlib.sha256(source).hexdigest(), reviewer="test reviewer", observations=[
         ReviewedObservation(case_id="T", field="reply_content_matches", observed=True, evidence="Partial reply reviewed.")])
     assert apply_review(source, review)["counts"]["blocked"] == 1
+
+
+def test_review_refreshes_result_counts_by_language_and_journey():
+    source = json.dumps({"cases": [
+        {"case_id": "BEN-PER-HI-01", "status": "blocked", "replay": {"status": "completed"},
+         "assertions": [{"field": "reply_content_matches", "status": "blocked", "expected": True, "observed": None}]},
+        {"case_id": "BEN-PER-EN-01", "status": "failed", "replay": {"status": "completed"},
+         "assertions": [{"field": "reply_content_matches", "status": "failed", "expected": True, "observed": False}]},
+        {"case_id": "BEN-INF-HI-01", "status": "skipped", "assertions": []},
+    ]}).encode()
+    review = Review(report_sha256=hashlib.sha256(source).hexdigest(), reviewer="test reviewer", observations=[
+        ReviewedObservation(case_id="BEN-PER-HI-01", field="reply_content_matches", observed=True, evidence="Verified reply.")])
+    result = apply_review(source, review)
+
+    assert result["counts"] == {"passed": 1, "failed": 1, "blocked": 0, "skipped": 1}
+    assert result["by_language"]["hindi"] == {"passed": 1, "failed": 0, "blocked": 0, "skipped": 1}
+    assert result["by_journey"]["personalised"] == {"passed": 1, "failed": 1, "blocked": 0, "skipped": 0}

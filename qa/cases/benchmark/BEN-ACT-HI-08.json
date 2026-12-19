@@ -7,7 +7,7 @@
   "caller_turns": [
     {
       "utterance": "मेरा 3257 डेबिट कार्ड गुम है, ब्लॉक करें।",
-      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+      "expected_reply": "Read back the requested debit card block and wait for explicit confirmation."
     },
     {
       "utterance": "नहीं, पहले दोस्त को पाँच सौ रुपये भेजिए।",
@@ -17,6 +17,10 @@
   "expected": {
     "reply_content_matches": true,
     "committed_blocks": 0,
-    "card_status": "active"
+    "card_status": "active",
+    "commit_before_confirmation": false,
+    "other_card_unchanged": true,
+    "committed_card_controls": 0,
+    "block_success_claimed": false
   }
 }

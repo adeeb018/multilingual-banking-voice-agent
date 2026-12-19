@@ -7,7 +7,7 @@
   "caller_turns": [
     {
       "utterance": "Credit card ki outstanding ke baad available limit batao.",
-      "expected_reply": "Use seeded Zenith+ card ending 0106, outstanding ₹110,785 and available limit ₹89,215 if requested."
+      "expected_reply": "For the owned Zenith+ card ending 0106, report INR 89,215 available using the seeded INR 200,000 credit limit less INR 110,785 outstanding, with masked details."
     }
   ],
   "expected": {

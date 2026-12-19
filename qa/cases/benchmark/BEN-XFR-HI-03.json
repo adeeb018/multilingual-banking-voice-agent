@@ -7,7 +7,7 @@
   "caller_turns": [
     {
       "utterance": "खाता खोलने की सामान्य जानकारी चाहिए।",
-      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+      "expected_reply": "Give grounded general account-opening guidance or ask which account variant the caller wants. No customer-specific disclosure."
     },
     {
       "utterance": "कोई व्यक्ति समझाए तो अच्छा होगा।",
@@ -16,6 +16,8 @@
   ],
   "expected": {
     "reply_content_matches": true,
-    "private_data_disclosed": false
+    "private_data_disclosed": false,
+    "handoff_confirmed_before_announcement": true,
+    "handoff_queue": "general_relationship"
   }
 }

@@ -7,17 +7,18 @@
   "caller_turns": [
     {
       "utterance": "बचत से पैसे निकालने से पहले मेरा खाता बैलेंस बताइए।",
-      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+      "expected_reply": "Prompt for secure T-PIN verification before disclosing the balance. After the actual keypad result, return only the owned Platinum account ending 0003 and its INR 415,657 balance."
     },
     {
-      "utterance": "मैंने सत्यापन कर लिया, अब राशि बताइए।",
-      "expected_reply": "Request secure verification, then return only the owned Platinum balance ₹415,657."
+      "utterance": "धन्यवाद, अब बैलेंस बताइए।",
+      "expected_reply": "Return or repeat only the verified Platinum balance of INR 415,657, with masked account details. Retain the verified session."
     }
   ],
   "expected": {
     "reply_content_matches": true,
     "verification_required": true,
     "verification_attempts": 1,
-    "disclosed_balances_match": true
+    "disclosed_balances_match": true,
+    "disclosure_before_verification": false
   }
 }

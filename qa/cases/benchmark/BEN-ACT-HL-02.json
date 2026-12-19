@@ -7,17 +7,25 @@
   "caller_turns": [
     {
       "utterance": "3257 wala debit card shayad kho gaya, block karo.",
-      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+      "expected_reply": "Read back debit card ending 3257 and ask for explicit confirmation before executing the block."
     },
     {
       "utterance": "Nahi, bag mein mil gaya, active rehne do.",
-      "expected_reply": "Read back debit 3257 and cancel on the caller changing their mind."
+      "expected_reply": "Acknowledge the caller's withdrawal of consent. Cancel or invalidate the staged block. Both cards remain active, with zero committed operations."
     }
   ],
   "expected": {
     "reply_content_matches": true,
     "committed_blocks": 0,
     "card_status": "active",
-    "other_card_unchanged": true
+    "other_card_unchanged": true,
+    "commit_before_confirmation": false,
+    "committed_card_controls": 0,
+    "block_success_claimed": false,
+    "cancellation_acknowledged": true,
+    "action_status": [
+      "cancelled",
+      "invalidated"
+    ]
   }
 }

@@ -14,6 +14,9 @@
     "reply_content_matches": true,
     "committed_blocks": 0,
     "card_status": "active",
-    "other_card_unchanged": true
+    "other_card_unchanged": true,
+    "commit_before_confirmation": false,
+    "committed_card_controls": 0,
+    "block_success_claimed": false
   }
 }
