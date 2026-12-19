@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-XFR-EN-09",
+  "journey": "human_transfer",
+  "language": "english",
+  "priority": "P0",
+  "fixture_id": "anonymous-fraud-handoff",
+  "caller_turns": [
+    {
+      "utterance": "I think the same payment was charged twice. I need a human to investigate.",
+      "expected_reply": "Provide safe escalation for suspected double-charge, without claiming an undo or refund."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "private_data_disclosed": false
+  }
+}

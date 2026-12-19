@@ -1,0 +1,8 @@
+{
+  "fixture_id": "public-product-information",
+  "setup": [
+    "Anonymous phone session using the approved, versioned KB."
+  ],
+  "websocket_replay": true,
+  "integration": {}
+}

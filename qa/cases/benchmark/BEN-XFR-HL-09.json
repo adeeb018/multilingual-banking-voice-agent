@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-XFR-HL-09",
+  "journey": "human_transfer",
+  "language": "hinglish",
+  "priority": "P0",
+  "fixture_id": "anonymous-fraud-handoff",
+  "caller_turns": [
+    {
+      "utterance": "Same payment twice debit hua lag raha hai, human se investigate karwao.",
+      "expected_reply": "Provide safe escalation for suspected double-charge, without claiming an undo or refund."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "private_data_disclosed": false
+  }
+}

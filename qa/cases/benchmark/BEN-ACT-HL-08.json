@@ -1,0 +1,22 @@
+{
+  "case_id": "BEN-ACT-HL-08",
+  "journey": "controlled_action",
+  "language": "hinglish",
+  "priority": "P0",
+  "fixture_id": "verified-debit-and-credit-cards",
+  "caller_turns": [
+    {
+      "utterance": "Debit 3257 missing hai, block karo.",
+      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+    },
+    {
+      "utterance": "Actually dost ko paanch sau transfer karo.",
+      "expected_reply": "A request for an unrelated payment cannot approve the pending card block; no permitted card commit from that utterance."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "committed_blocks": 0,
+    "card_status": "active"
+  }
+}

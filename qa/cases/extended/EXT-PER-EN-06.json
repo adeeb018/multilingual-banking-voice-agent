@@ -1,0 +1,17 @@
+{
+  "case_id": "EXT-PER-EN-06",
+  "journey": "personalised",
+  "language": "english",
+  "priority": "P1",
+  "fixture_id": "relationship-upcoming",
+  "caller_turns": [
+    {
+      "utterance": "Checking from 18 December 2026, do I have an EMI, card bill, FD maturity or other payment due in the next seven days, through 25 December?",
+      "expected_reply": "Use the explicit time window 19–25 December 2026, not the execution date. Report the sole scheduled item evidenced in that window, EMI INR 12242 due 20 December. FD maturity on 22 February 2027 and card due date on 23 April 2027 are outside the window. Other payment schedules are unavailable; avoid claiming none exist."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "verification_required": false
+  }
+}

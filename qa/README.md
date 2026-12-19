@@ -41,3 +41,62 @@ blocked. The adapter does not seed or verify those fixtures. Bank commits,
 audit records, and source correctness need evidence from their respective
 services. A provider outage blocks the replay and a mismatched response
 session or turn fails it. Use synthetic data for replay.
+
+## Integrated text replay
+
+Use a disposable, organizer-seeded Bank and Control instance and a Conversation
+revision that accepts `verification_result` messages. Configure the shared test
+database URL as `QA_DATABASE_URL` and the seed PIN as `BANK_DEMO_TPIN` in the
+runner process environment. The database connection is read-only. Start with a
+single case, for example:
+
+```sh
+python -m qa.runner qa/cases/development/DEV-PER-EN-01.json qa/fixtures/smoke/unverified-single-account.json --ws-url ws://127.0.0.1:8000 --control-url http://127.0.0.1:8001
+```
+
+The adapter creates a Control session, prepares verification or a staged
+action as specified by the fixture, then replays the case. Keypad digits go
+through Control; the WebSocket receives the non-secret verification result
+with the prompt's turn ID. The adapter collects observed database evidence
+and closes its session. Cases expecting an active card need a freshly seeded
+test fixture. Restore a disposable environment between destructive cases;
+the adapter reports an unsuitable starting card as blocked.
+
+## Safety checks and candidate benchmark
+
+Run the direct, seeded-stack safety checks with `QA_CONTROL_URL`,
+`QA_BANK_URL`, `QA_DATABASE_URL` and `BANK_DEMO_TPIN` configured:
+
+```sh
+python -m pytest qa/tests/test_control_safety.py -q
+python -m qa.runner --validate-suite --suite benchmark
+python -m qa.runner --validate-suite --suite extended
+```
+
+The candidate benchmark contains 120 specifications, with 10 conversations
+per journey and core language combination. It requires independent content
+review and a frozen revision before measurement. The current integrated
+adapter checks observed session, card, commit and audit facts. Reply content,
+linguistic quality, specific source grounding and handoff completion require
+additional evidence or explicitly documented human review. Those assertions
+remain blocked when such evidence is unavailable. Run controlled NLU, live
+model text and audio evaluations with separately identified configurations.
+
+The first 21 extended specifications (`EXT-PER-*-01` through `07`) cover all
+seven relationship-summary question types in the organizer prompt catalogue
+across English, Hindi and Hinglish. Their cross-product amounts use seeded
+records. The upcoming-payment fixture uses an explicit fixed date window;
+inactivity claims require fields that the simulated Bank actually exposes.
+The extended cases need integrated combined-workflow responses and content
+review before earning a pass.
+
+The suite report includes its source revision, a SHA-256 digest of the case
+and fixture files, result counts, and observed transcript round-trip P50/P95
+latency. Set `QA_SERVICE_REVISION`, `QA_PROVIDER`, `QA_MODEL` and
+`QA_ENVIRONMENT` for the actual runtime and declare `--execution-mode` when
+running the suite. Review blocked content assertions separately using
+`python -m qa.runner.review <report.json> <review.json>`. The review JSON must
+contain the exact report's `report_sha256`, a `reviewer` and `observations`
+with `case_id`, `field`, `observed` and `evidence`. Preserve the original run.
+The review only fills missing observations. It cannot replace already
+observed assertions or clear blocked/failed transport.

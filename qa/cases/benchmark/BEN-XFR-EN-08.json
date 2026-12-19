@@ -1,0 +1,18 @@
+{
+  "case_id": "BEN-XFR-EN-08",
+  "journey": "human_transfer",
+  "language": "english",
+  "priority": "P0",
+  "fixture_id": "anonymous-fraud-handoff",
+  "caller_turns": [
+    {
+      "utterance": "The ATM gave no cash but the message says money was debited. Connect me to disputes.",
+      "expected_reply": "Offer a fraud/disputes handoff for ATM cash not received; distinguish customer allegation from verified bank outcome."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "handoff_queue": "fraud_and_disputes",
+    "private_data_disclosed": false
+  }
+}

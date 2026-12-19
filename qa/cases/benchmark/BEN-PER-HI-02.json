@@ -1,0 +1,22 @@
+{
+  "case_id": "BEN-PER-HI-02",
+  "journey": "personalised",
+  "language": "hindi",
+  "priority": "P0",
+  "fixture_id": "verified-account-correction",
+  "caller_turns": [
+    {
+      "utterance": "बचत खाते में उपलब्ध पैसे जानने हैं।",
+      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+    },
+    {
+      "utterance": "प्लैटिनम वाला, नहीं माफ कीजिए, डिजिटल खाता चुनिए।",
+      "expected_reply": "With the verified CIF100012 session, clarify the selected account and return Digital ₹1,599,528."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "disclosed_balances_match": true,
+    "account_selection_matches": true
+  }
+}

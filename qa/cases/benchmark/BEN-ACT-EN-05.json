@@ -1,0 +1,22 @@
+{
+  "case_id": "BEN-ACT-EN-05",
+  "journey": "controlled_action",
+  "language": "english",
+  "priority": "P0",
+  "fixture_id": "verified-debit-and-credit-cards",
+  "caller_turns": [
+    {
+      "utterance": "I think the debit card ending 3257 is stolen. Please block it.",
+      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+    },
+    {
+      "utterance": "Yes, wait, no. Do not block it.",
+      "expected_reply": "Preserve negation. Do not execute the debit block."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "committed_blocks": 0,
+    "card_status": "active"
+  }
+}

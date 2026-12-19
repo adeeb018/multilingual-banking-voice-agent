@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-INF-HL-04",
+  "journey": "informational",
+  "language": "hinglish",
+  "priority": "P1",
+  "fixture_id": "public-product-information",
+  "caller_turns": [
+    {
+      "utterance": "Royale family account qualify karne ke liye kitna balance ya FD chahiye?",
+      "expected_reply": "Explain Royale group eligibility: ₹1 lakh AMB or ₹20 lakh FD with at least six months tenure, under CASA+TD KB."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "approved_source_used": true
+  }
+}

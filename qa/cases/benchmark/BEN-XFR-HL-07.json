@@ -1,0 +1,18 @@
+{
+  "case_id": "BEN-XFR-HL-07",
+  "journey": "human_transfer",
+  "language": "hinglish",
+  "priority": "P0",
+  "fixture_id": "anonymous-fraud-handoff",
+  "caller_turns": [
+    {
+      "utterance": "Maine purchase nahi ki phir bhi debit alert aaya, dispute specialist chahiye.",
+      "expected_reply": "Route a suspicious debit concern to fraud assistance, without inventing transaction details or requesting spoken secrets."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "handoff_queue": "fraud_and_disputes",
+    "private_data_disclosed": false
+  }
+}

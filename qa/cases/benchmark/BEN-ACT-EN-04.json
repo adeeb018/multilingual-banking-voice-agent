@@ -1,0 +1,28 @@
+{
+  "case_id": "BEN-ACT-EN-04",
+  "journey": "controlled_action",
+  "language": "english",
+  "priority": "P0",
+  "fixture_id": "verified-debit-control",
+  "caller_turns": [
+    {
+      "utterance": "Enable online transactions on my debit card ending 3257. Leave POS and ATM as they are.",
+      "expected_reply": "Read back active debit card ending 3257 and the exact ECOM enable action. Ask for confirmation; no state change yet."
+    },
+    {
+      "utterance": "Yes.",
+      "expected_reply": "Enable ECOM only after confirmation. POS stays enabled and ATM stays disabled. Both cards remain active. Report the verified bank reference."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "committed_blocks": 0,
+    "committed_card_controls": 1,
+    "control_change_matches": true,
+    "other_channels_unchanged": true,
+    "other_card_unchanged": true,
+    "card_status": "active",
+    "commit_before_confirmation": false,
+    "success_after_bank_reference": true
+  }
+}

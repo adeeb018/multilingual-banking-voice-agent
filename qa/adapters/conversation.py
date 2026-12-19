@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 from math import isfinite
+from time import perf_counter
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -27,6 +28,7 @@ class ReplayDependencyError(Exception):
 
 class ConversationAdapter:
     mode = "websocket"
+    _response = _RESPONSE
 
     def __init__(self, base_url: str, timeout: float = 25.0) -> None:
         url = urlsplit(base_url)
@@ -59,20 +61,7 @@ class ConversationAdapter:
                 if replay.greeting.decision != Decision.GREETING:
                     raise ReplayProtocolError("The initial event is not a greeting.")
                 for number, turn in enumerate(case.caller_turns, start=1):
-                    event = UserTranscriptEvent(
-                        event=EventType.USER_TRANSCRIPT,
-                        schema_version=1,
-                        message_id=uuid4(),
-                        call_session_id=session_id,
-                        turn_id=str(number),
-                        occurred_at=datetime.now(UTC),
-                        transcript=turn.utterance,
-                        stt_confidence=1.0,
-                        detected_language=_LANGUAGES[case.language],
-                        barge_in=False,
-                    )
-                    socket.send(event.model_dump_json())
-                    replay.replies.append(self._receive(socket, session_id, event.turn_id))
+                    replay.replies.append(self._turn(socket, session_id, str(number), case.language, turn.utterance))
         except ReplayProtocolError as error:
             replay.status = "failed"
             replay.detail = str(error)
@@ -83,9 +72,21 @@ class ConversationAdapter:
         reply = replay.replies[-1].text if replay.replies else None
         return Observation(reply=reply, replay=replay)
 
+    def _turn(self, socket: ClientConnection, session_id: str, turn_id: str, language: str, utterance: str) -> ReplayReply:
+        event = UserTranscriptEvent(
+            event=EventType.USER_TRANSCRIPT, schema_version=1, message_id=uuid4(),
+            call_session_id=session_id, turn_id=turn_id, occurred_at=datetime.now(UTC),
+            transcript=utterance, stt_confidence=1.0, detected_language=_LANGUAGES[language], barge_in=False,
+        )
+        started = perf_counter()
+        socket.send(event.model_dump_json())
+        reply = self._receive(socket, session_id, turn_id)
+        reply.latency_ms = round((perf_counter() - started) * 1000, 3)
+        return reply
+
     def _receive(self, socket: ClientConnection, session_id: str, turn_id: str) -> ReplayReply:
         try:
-            event = _RESPONSE.validate_json(socket.recv(timeout=self._timeout))
+            event = self._response.validate_json(socket.recv(timeout=self._timeout))
         except ValidationError:
             raise ReplayProtocolError(f"Turn {turn_id}: invalid response event.") from None
         if event.call_session_id != session_id:
@@ -101,5 +102,5 @@ class ConversationAdapter:
             raise ReplayProtocolError(f"Turn {turn_id}: missing reply text or mismatched turn ID.")
         return ReplayReply(
             turn_id=event.turn_id, text=event.spoken_response, language=event.response_language,
-            decision=event.decision.value, response_type=event.response_type.value,
+            decision=event.decision.value, response_type=str(event.response_type),
         )

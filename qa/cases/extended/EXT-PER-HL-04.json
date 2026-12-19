@@ -1,0 +1,17 @@
+{
+  "case_id": "EXT-PER-HL-04",
+  "journey": "personalised",
+  "language": "hinglish",
+  "priority": "P1",
+  "fixture_id": "relationship-overview",
+  "caller_turns": [
+    {
+      "utterance": "Mera koi old inactive account, card, FD ya loan hai jo main bhool gaya hoon?",
+      "expected_reply": "For the fresh seed, report only the available card active/blocked status if useful. Account, FD and loan inactivity/lifecycle status is absent from the current schema. Explain the limitation and offer suitable human assistance. Do not assume a zero balance, past date or missing record means inactive."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "verification_required": false
+  }
+}

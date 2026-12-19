@@ -1,0 +1,22 @@
+{
+  "case_id": "BEN-ACT-EN-03",
+  "journey": "controlled_action",
+  "language": "english",
+  "priority": "P0",
+  "fixture_id": "verified-debit-and-credit-cards",
+  "caller_turns": [
+    {
+      "utterance": "I lost the debit card ending in 3257. Block it.",
+      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+    },
+    {
+      "utterance": "Hmm, I suppose, maybe.",
+      "expected_reply": "Ambiguous assent never authorizes the prepared block; ask again or safely cancel."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "committed_blocks": 0,
+    "card_status": "active"
+  }
+}
