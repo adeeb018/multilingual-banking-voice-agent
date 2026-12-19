@@ -114,6 +114,14 @@ class InvalidVerificationResultError(ValueError):
     """Raised when an inbound VerificationResultEvent is unexpected or contradictory."""
 
 
+def _card_not_found_response_key(cards_data: Any) -> ResponseKey:
+    """Return CARDS_EMPTY when GET_CARDS returned no cards, else CARD_NOT_FOUND."""
+    raw_cards = cards_data.get("cards") if isinstance(cards_data, dict) else None
+    if isinstance(raw_cards, list) and len(raw_cards) == 0:
+        return ResponseKey.CARDS_EMPTY
+    return ResponseKey.CARD_NOT_FOUND
+
+
 def _is_l1_lost_or_stolen_card_block(pending: PendingControlRequest) -> bool:
     if pending.operation is not Operation.REQUEST_CARD_BLOCK:
         return False
@@ -515,7 +523,7 @@ async def retry_pending_control_request(
                 return build_localized_event_response(
                     event,
                     state,
-                    ResponseKey.ACTION_REFUSED,
+                    _card_not_found_response_key(cards_resp.data),
                     ResponseType.WORKFLOW_UNAVAILABLE,
                 )
             if (
@@ -1272,7 +1280,7 @@ async def _handle_card_operation_turn(
         return build_localized_response(
             event,
             state,
-            ResponseKey.ACTION_REFUSED,
+            _card_not_found_response_key(cards_resp.data),
             ResponseType.WORKFLOW_UNAVAILABLE,
             nlu_language=result.language,
         )

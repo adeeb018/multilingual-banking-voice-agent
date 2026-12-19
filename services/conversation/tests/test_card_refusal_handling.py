@@ -461,3 +461,301 @@ def test_card_refusal_templates_localized_in_all_languages(lang: str) -> None:
         rendered = response_service.get_response(key, lang)
         assert rendered.language == lang
         assert rendered.text.strip()
+
+
+def test_l2_card_block_zero_cards_returns_cards_empty_without_block_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _run() -> None:
+        state = _make_state("CALL-BLK-ZERO")
+        client = _FakeCardControlClient(cards=[], auth_level=AuthLevel.L2_VERIFIED)
+        _stub_nlu(
+            monkeypatch,
+            [
+                NLUResult(
+                    intent=Intent.BLOCK_CARD,
+                    entities=NLUEntities(
+                        card_type=CardType.DEBIT,
+                        card_reason=CardBlockReason.OTHER,
+                        card_last4="4821",
+                    ),
+                    language="en",
+                    sentiment=Sentiment.NEUTRAL,
+                    confidence=0.95,
+                    confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
+                )
+            ],
+        )
+
+        resp = await process_turn(
+            _transcript("Block my debit card ending in 4821", call_id="CALL-BLK-ZERO", turn_id="t1"),
+            state,
+            control_client=client,
+        )
+        assert resp.response_type is ResponseType.WORKFLOW_UNAVAILABLE
+        assert resp.spoken_response == response_service.get_response(
+            ResponseKey.CARDS_EMPTY, "en"
+        ).text
+        assert [r.operation for r in client.requests] == [Operation.GET_CARDS]
+        assert state.current_step == "completed"
+
+    asyncio.run(_run())
+
+
+def test_l2_card_block_no_matching_card_returns_card_not_found_without_block_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _run() -> None:
+        state = _make_state("CALL-BLK-NOMATCH")
+        client = _FakeCardControlClient(
+            cards=[
+                {
+                    "card_ref": "card-db-1",
+                    "card_type": "debit",
+                    "last4": "1111",
+                    "status": "active",
+                }
+            ],
+            auth_level=AuthLevel.L2_VERIFIED,
+        )
+        _stub_nlu(
+            monkeypatch,
+            [
+                NLUResult(
+                    intent=Intent.BLOCK_CARD,
+                    entities=NLUEntities(
+                        card_type=CardType.DEBIT,
+                        card_reason=CardBlockReason.OTHER,
+                        card_last4="9999",
+                    ),
+                    language="en",
+                    sentiment=Sentiment.NEUTRAL,
+                    confidence=0.95,
+                    confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
+                )
+            ],
+        )
+
+        resp = await process_turn(
+            _transcript("Block my debit card ending in 9999", call_id="CALL-BLK-NOMATCH", turn_id="t1"),
+            state,
+            control_client=client,
+        )
+        assert resp.response_type is ResponseType.WORKFLOW_UNAVAILABLE
+        assert resp.spoken_response == response_service.get_response(
+            ResponseKey.CARD_NOT_FOUND, "en"
+        ).text
+        assert [r.operation for r in client.requests] == [Operation.GET_CARDS]
+        assert state.current_step == "completed"
+
+    asyncio.run(_run())
+
+
+def test_l2_card_control_zero_cards_returns_cards_empty_without_control_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _run() -> None:
+        state = _make_state("CALL-CTL-ZERO")
+        client = _FakeCardControlClient(cards=[], auth_level=AuthLevel.L2_VERIFIED)
+        _stub_nlu(
+            monkeypatch,
+            [
+                NLUResult(
+                    intent=Intent.CARD_CONTROL,
+                    entities=NLUEntities(
+                        card_type=CardType.DEBIT,
+                        card_channel=CardChannel.ATM,
+                        channel_enabled=False,
+                        card_last4="4821",
+                    ),
+                    language="en",
+                    sentiment=Sentiment.NEUTRAL,
+                    confidence=0.95,
+                    confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
+                )
+            ],
+        )
+
+        resp = await process_turn(
+            _transcript("Turn off ATM withdrawals on debit card 4821", call_id="CALL-CTL-ZERO", turn_id="t1"),
+            state,
+            control_client=client,
+        )
+        assert resp.response_type is ResponseType.WORKFLOW_UNAVAILABLE
+        assert resp.spoken_response == response_service.get_response(
+            ResponseKey.CARDS_EMPTY, "en"
+        ).text
+        assert [r.operation for r in client.requests] == [Operation.GET_CARDS]
+        assert state.current_step == "completed"
+
+    asyncio.run(_run())
+
+
+def test_l2_card_control_no_matching_card_returns_card_not_found_without_control_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _run() -> None:
+        state = _make_state("CALL-CTL-NOMATCH")
+        client = _FakeCardControlClient(
+            cards=[
+                {
+                    "card_ref": "card-db-1",
+                    "card_type": "debit",
+                    "last4": "1111",
+                    "status": "active",
+                }
+            ],
+            auth_level=AuthLevel.L2_VERIFIED,
+        )
+        _stub_nlu(
+            monkeypatch,
+            [
+                NLUResult(
+                    intent=Intent.CARD_CONTROL,
+                    entities=NLUEntities(
+                        card_type=CardType.DEBIT,
+                        card_channel=CardChannel.POS,
+                        channel_enabled=True,
+                        card_last4="9999",
+                    ),
+                    language="en",
+                    sentiment=Sentiment.NEUTRAL,
+                    confidence=0.95,
+                    confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
+                )
+            ],
+        )
+
+        resp = await process_turn(
+            _transcript("Enable POS payments on debit card 9999", call_id="CALL-CTL-NOMATCH", turn_id="t1"),
+            state,
+            control_client=client,
+        )
+        assert resp.response_type is ResponseType.WORKFLOW_UNAVAILABLE
+        assert resp.spoken_response == response_service.get_response(
+            ResponseKey.CARD_NOT_FOUND, "en"
+        ).text
+        assert [r.operation for r in client.requests] == [Operation.GET_CARDS]
+        assert state.current_step == "completed"
+
+    asyncio.run(_run())
+
+
+async def _assert_card_control_channel_flow(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    call_id: str,
+    channel: CardChannel,
+    enabled: bool,
+    utterance: str,
+) -> None:
+    state = _make_state(call_id)
+    client = _FakeCardControlClient(
+        cards=[
+            {
+                "card_ref": "card-db-4821",
+                "card_type": "debit",
+                "last4": "4821",
+                "status": "active",
+            }
+        ],
+        auth_level=AuthLevel.L2_VERIFIED,
+    )
+    _stub_nlu(
+        monkeypatch,
+        [
+            NLUResult(
+                intent=Intent.CARD_CONTROL,
+                entities=NLUEntities(
+                    card_type=CardType.DEBIT,
+                    card_channel=channel,
+                    channel_enabled=enabled,
+                    card_last4="4821",
+                ),
+                language="en",
+                sentiment=Sentiment.NEUTRAL,
+                confidence=0.95,
+                confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
+            )
+        ],
+    )
+
+    stage_resp = await process_turn(
+        _transcript(utterance, call_id=call_id, turn_id="t1"),
+        state,
+        control_client=client,
+    )
+    assert stage_resp.response_type is ResponseType.MISSING_INFORMATION
+    assert "REF-CARD-999" not in stage_resp.spoken_response
+    assert "tok-123" not in stage_resp.spoken_response
+    assert state.pending_action is not None
+    assert state.pending_action.operation is Operation.REQUEST_CARD_CONTROL
+
+    exec_resp = await process_turn(
+        _transcript("Yes", call_id=call_id, turn_id="t2"),
+        state,
+        control_client=client,
+    )
+    assert exec_resp.response_type is ResponseType.OTHER_BANKING_ACTION
+    assert "REF-CARD-999" in exec_resp.spoken_response
+    assert "tok-123" not in exec_resp.spoken_response
+    control_calls = [
+        r for r in client.requests if r.operation is Operation.REQUEST_CARD_CONTROL
+    ]
+    assert len(control_calls) == 2
+    assert control_calls[0].arguments == {
+        "card_ref": "card-db-4821",
+        "channel": channel.value,
+        "enabled": enabled,
+    }
+    assert control_calls[1].arguments == control_calls[0].arguments
+    assert control_calls[1].action_id == "AC-1"
+    assert control_calls[1].confirmation_token == "tok-123"
+
+
+def test_l2_card_control_atm_enable(monkeypatch: pytest.MonkeyPatch) -> None:
+    asyncio.run(
+        _assert_card_control_channel_flow(
+            monkeypatch,
+            call_id="CALL-ATM-ON",
+            channel=CardChannel.ATM,
+            enabled=True,
+            utterance="Enable ATM withdrawals on debit card ending in 4821",
+        )
+    )
+
+
+def test_l2_card_control_atm_disable(monkeypatch: pytest.MonkeyPatch) -> None:
+    asyncio.run(
+        _assert_card_control_channel_flow(
+            monkeypatch,
+            call_id="CALL-ATM-OFF",
+            channel=CardChannel.ATM,
+            enabled=False,
+            utterance="Disable ATM withdrawals on debit card ending in 4821",
+        )
+    )
+
+
+def test_l2_card_control_pos_enable(monkeypatch: pytest.MonkeyPatch) -> None:
+    asyncio.run(
+        _assert_card_control_channel_flow(
+            monkeypatch,
+            call_id="CALL-POS-ON",
+            channel=CardChannel.POS,
+            enabled=True,
+            utterance="Enable POS payments on debit card ending in 4821",
+        )
+    )
+
+
+def test_l2_card_control_pos_disable(monkeypatch: pytest.MonkeyPatch) -> None:
+    asyncio.run(
+        _assert_card_control_channel_flow(
+            monkeypatch,
+            call_id="CALL-POS-OFF",
+            channel=CardChannel.POS,
+            enabled=False,
+            utterance="Disable POS payments on debit card ending in 4821",
+        )
+    )
