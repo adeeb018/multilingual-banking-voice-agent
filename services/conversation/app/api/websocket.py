@@ -200,6 +200,8 @@ async def call_websocket(websocket: WebSocket, call_session_id: str) -> None:
             return
 
         await websocket.send_json(greeting.model_dump(mode="json"))
+        state.greeting_sent = True
+        state_manager.update_state(state, owner_token=owner_token)
 
         while True:
             try:

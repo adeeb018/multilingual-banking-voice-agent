@@ -121,6 +121,12 @@ class NLUWorkflowContext(BaseModel):
     confirmation_pending: bool = False
     pending_switch: bool = False
     proposed_switch_intent: str | None = None
+    active_topic: str | None = None
+    active_product: str | None = None
+    mentioned_options: list[str] = Field(default_factory=list)
+    comparison_set: list[str] = Field(default_factory=list)
+    pending_clarification: bool = False
+    pending_escalation: bool = False
 
 
 class NLUInput(BaseModel):

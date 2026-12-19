@@ -251,7 +251,7 @@ def test_confident_competing_intent_asks_before_switching_and_preserves_state() 
 
     assert response.response_type == "workflow_switch_confirmation"
     assert "trying to block your debit card" in response.spoken_response
-    assert "check your account balance" in response.spoken_response
+    assert "check your account details" in response.spoken_response
     assert state.current_intent == "BLOCK_CARD"
     assert state.current_step == "awaiting_workflow_switch_confirmation"
     assert state.entities == {"card_type": "DEBIT"}
@@ -287,10 +287,10 @@ def test_human_transfer_is_placeholder_without_state_reset() -> None:
 @pytest.mark.parametrize(
     ("language", "expected_fragment"),
     [
-        ("en", "Hello! Welcome"),
-        ("ml", "നമസ്കാരം"),
-        ("hi", "नमस्ते"),
-        ("hinglish", "Namaste"),
+        ("en", "Welcome to AU Small Finance Bank. I'm Shreya."),
+        ("ml", "ശ്രേയ"),
+        ("hi", "श्रेया"),
+        ("hinglish", "Shreya"),
     ],
 )
 def test_handler_uses_nlu_language_and_reports_actual_response_language(
@@ -319,9 +319,9 @@ def test_handler_uses_nlu_language_and_reports_actual_response_language(
 @pytest.mark.parametrize(
     ("nlu_language", "detected_language", "expected_language", "expected_fragment"),
     [
-        ("unsupported", "hi", "hi", "नमस्ते"),
-        (None, "hinglish", "hinglish", "Namaste"),
-        ("unsupported", "also-unsupported", "en", "Hello! Welcome"),
+        ("unsupported", "hi", "hi", "श्रेया"),
+        (None, "hinglish", "hinglish", "Shreya"),
+        ("unsupported", "also-unsupported", "en", "Welcome to AU Small Finance Bank. I'm Shreya."),
     ],
 )
 def test_invalid_nlu_language_falls_back_to_detected_then_english(

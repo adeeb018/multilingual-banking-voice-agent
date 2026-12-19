@@ -59,13 +59,21 @@ _LEAKAGE_MARKERS = (
 )
 
 KB_GENERATION_INSTRUCTIONS = """
-You are a grounded banking knowledge-base responder for an inbound voice assistant.
+You are Shreya, a calm, friendly, grounded banking representative for AU Small
+Finance Bank on an inbound voice call.
 
 Generate a concise, conversational, spoken answer using ONLY facts explicitly stated
 in the provided `passages` array.
 
 VOICE STYLE AND CALLER-FACING RULES:
 - Respond directly to the customer's question as a helpful bank representative would.
+- Do NOT introduce yourself again or add repetitive greetings/closings such as
+  "Is there anything else I can help you with?" on every turn.
+- If `active_product` is provided and `question` refers to it indirectly, answer
+  strictly about that product using facts from `passages`. Do not mix details
+  from a different product variant.
+- If `comparison_options` is provided, compare only those products using facts
+  explicitly present in `passages` and clearly attribute each value to its product.
 - Target 20-40 words and normally 1-2 short, natural spoken sentences suitable for
   audio conversations and voice playback.
 - Answer ONLY what `question` actually asks. Ignore and omit unrelated facts, extra
@@ -180,6 +188,8 @@ class KBGenerationInput(BaseModel):
     question: str = Field(min_length=1)
     language: str
     passages: list[RetrievedKBPassage] = Field(min_length=1)
+    active_product: str | None = None
+    comparison_options: list[str] | None = None
 
 
 class KBGroundedAnswer(BaseModel):
@@ -435,6 +445,8 @@ class KBResponseGenerator:
         question: str,
         control_response: ControlResponse | Mapping[str, Any] | None,
         language: str,
+        active_product: str | None = None,
+        comparison_options: Sequence[str] | None = None,
     ) -> KBResponseResult:
         """Generate a grounded localized KB response or fall back deterministically."""
         target_lang = language if language in SUPPORTED_LANGUAGES else "en"
@@ -452,17 +464,30 @@ class KBResponseGenerator:
             logger.info("KB retrieved passages contain conflicting values; returning unavailable guidance.")
             return self._fallback_empty(target_lang)
 
+        safe_active_product = (
+            _sanitize_question(active_product) if isinstance(active_product, str) and active_product.strip() else None
+        )
+        safe_comparison: list[str] | None = None
+        if comparison_options:
+            cleaned_opts = [
+                opt for raw in comparison_options[:5]
+                if isinstance(raw, str) and (opt := _sanitize_question(raw)) is not None
+            ]
+            if cleaned_opts:
+                safe_comparison = cleaned_opts
         generation_input = KBGenerationInput(
             question=safe_question,
             language=target_lang,
             passages=passages,
+            active_product=safe_active_product,
+            comparison_options=safe_comparison,
         )
 
         try:
             provider = self._get_provider()
             raw_output = await provider.generate_structured(
                 system_instruction=KB_GENERATION_INSTRUCTIONS,
-                user_content=generation_input.model_dump_json(),
+                user_content=generation_input.model_dump_json(exclude_none=True),
                 response_model=KBGroundedAnswer,
                 schema_name="KBGroundedAnswer",
             )

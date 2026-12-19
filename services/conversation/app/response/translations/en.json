@@ -1,12 +1,12 @@
 {
-  "greeting": "Hello! Welcome to AU Bank. How can I help you today?",
+  "greeting": "Welcome to AU Small Finance Bank. I'm Shreya. How may I help you today?",
   "clarification": "Sorry, I didn't quite understand. Could you please tell me how I can help?",
   "ask_card_type_or_last_four": "Which card would you like help with? You can say debit or credit and, if helpful, its last four digits. Never share the full card number or CVV.",
   "ask_card_last_four": "Which card do you mean? Please share only its last four digits, never the full card number or CVV.",
   "ask_confirmation": "Would you like me to continue with {action}?",
   "confirmation_clarification": "Please answer yes or no so I can record your confirmation.",
   "workflow_switch_confirmation": "You're currently trying to {current_request}. Would you like to switch to {target_request}?",
-  "workflow_switch_clarification": "Please answer yes or no to confirm whether you want to switch workflows.",
+  "workflow_switch_clarification": "Please answer yes or no to confirm whether you want to switch requests.",
   "workflow_switch_accepted": "I'll switch to {target_request}.",
   "workflow_switch_rejected": "I'll continue with {current_request}.",
   "confirmation_recorded": "I recorded your confirmation, but no card action has been executed. The banking service must validate and process it.",
@@ -67,7 +67,7 @@
   "action_unknown_outcome": "I could not confirm whether your request went through. Please do not repeat it, and let me connect you with a human specialist to check.",
   "human_handoff_confirmed": "Your request has been recorded for human support with {queue_name}.",
   "human_handoff_confirmed_with_ref": "Your request has been recorded for human support with {queue_name}. Your handoff reference ID is {handoff_id}.",
-  "kb_result": "According to our banking information: {answer}",
+  "kb_result": "{answer}",
   "kb_grounded_source": "{answer} (Source: {sources})",
   "kb_empty": "I could not find specific details about that in our banking information. Would you like me to connect you with a support agent?",
   "ask_fd_tenure": "For how long would you like the fixed deposit? Please share the tenure in months or days.",
@@ -91,5 +91,12 @@
   "escalation_offer_backend": "I'm sorry, I'm unable to complete that with the banking service right now. Would you like me to connect you with customer support?",
   "escalation_offer_frustration": "I'm sorry for the inconvenience. To save your time, would you like me to connect you with customer support?",
   "escalation_declined_resume": "Okay, no problem. How else can I help you?",
-  "human_transfer_uncertain": "I could not confirm whether your human support request was recorded. Please do not worry—you can ask again to try recording it once more."
+  "human_transfer_uncertain": "I could not confirm whether your human support request was recorded. Please do not worry—you can ask again to try recording it once more.",
+  "greeting_returning": "Hello! How can I help you?",
+  "clarification_topic_options": "Sure. Are you asking about a savings account, fixed deposit, credit card, or something else?",
+  "clarification_which_product": "Which product are you referring to? For example, a savings account, credit card, fixed deposit, or loan?",
+  "confirm_product_correction": "Sorry, did you mean {suggested_product}?",
+  "resume_pending_workflow_note": "Whenever you're ready, we can continue with {pending_request}.",
+  "clarification_choose_option": "I mentioned {options}. Which one would you like to know about?",
+  "clarification_descriptor_unverified": "I don't have confirmation on which of those is the {descriptor} option. Would you like details about {options}?"
 }

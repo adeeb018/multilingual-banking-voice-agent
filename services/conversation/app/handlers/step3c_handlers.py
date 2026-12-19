@@ -16,6 +16,13 @@ from contracts import (
 )
 
 from app.control_client import ControlClient, ControlClientError
+from app.handlers.context_manager import (
+    ResolutionStatus,
+    apply_contextual_rate_defaults,
+    record_kb_turn_context,
+    resolve_followup_query,
+    update_topic_context,
+)
 from app.handlers.escalation import (
     can_offer_proactive_escalation,
     clear_pending_escalation,
@@ -30,6 +37,7 @@ from app.handlers.intent_handlers import (
     _restore_previous_workflow,
     build_localized_response,
     build_text_response,
+    restore_saved_workflow,
 )
 from app.nlu.schemas import ConfirmationSignal, Intent, NLUResult
 from app.response import ResponseKey, banking_formatter, kb_responder
@@ -379,6 +387,26 @@ async def _execute_rate_lookup(
 
     if ctrl_resp.status is ControlStatus.SUCCESS:
         reset_failure_counters(state)
+        rate_product_label = {
+            "fixed_deposit": "Fixed Deposit",
+            "nre_fd": "NRE Fixed Deposit",
+            "nro_fd": "NRO Fixed Deposit",
+            "savings": "Savings Account",
+            "loan": str(arguments.get("loan") or "Loan").replace("_", " ").title(),
+        }.get(product, product)
+        rate_topic = (
+            "savings"
+            if product == "savings"
+            else "loan"
+            if product == "loan"
+            else "fixed_deposit"
+        )
+        update_topic_context(
+            state,
+            topic=rate_topic,
+            product=rate_product_label,
+            entities={"rate_product": product, **arguments},
+        )
     localized = banking_formatter.format_control_response(
         Operation.GET_RATE,
         ctrl_resp,
@@ -395,37 +423,114 @@ async def _execute_rate_lookup(
 
 async def _execute_kb_search(
     event: UserTranscriptEvent,
-    result: NLUResult,
+    result: NLUResult | None,
     state: ConversationState,
     client: ControlClient,
     *,
     query_override: str | None = None,
+    skip_clarification: bool = False,
 ) -> AgentResponseEvent:
+    nlu_lang = result.language if result is not None else None
     language = _preferred_language(
-        result.language,
+        nlu_lang,
         event.detected_language,
         state.current_language,
     )
-    sanitized_query = (
-        _sanitize_kb_query(query_override)
-        if query_override is not None
-        else _sanitize_kb_query(event.transcript)
-    )
+    raw_query = query_override if query_override is not None else event.transcript
+    sanitized_raw = _sanitize_kb_query(raw_query)
     _complete_workflow(state)
-    if sanitized_query is None:
+    if sanitized_raw is None:
         return build_localized_response(
             event,
             state,
             ResponseKey.CLARIFICATION,
             ResponseType.CLARIFICATION,
-            nlu_language=result.language,
+            nlu_language=nlu_lang,
+        )
+
+    if skip_clarification:
+        sanitized_query = sanitized_raw
+        active_product_hint = state.dialogue_context.active_product or state.active_product
+        comparison_options: list[str] | None = None
+        kb_limit = _KB_LIMIT
+        inferred_topic: str | None = state.dialogue_context.topic or state.current_topic
+        inferred_product: str | None = active_product_hint
+        is_comparison = False
+    else:
+        resolution = resolve_followup_query(sanitized_raw, state)
+        if resolution.incomplete_fragment:
+            state.dialogue_context.ambiguity_reason = "incomplete_fragment"
+            state.dialogue_context.context_confidence = resolution.confidence
+            return build_localized_response(
+                event,
+                state,
+                ResponseKey.CLARIFICATION_TOPIC_OPTIONS,
+                ResponseType.CLARIFICATION,
+                nlu_language=nlu_lang,
+            )
+        if resolution.suggested_product_correction is not None:
+            state.pending_clarification_product = resolution.suggested_product_correction
+            state.pending_clarification_query = sanitized_raw
+            state.dialogue_context.ambiguity_reason = resolution.ambiguity_reason
+            state.dialogue_context.context_confidence = resolution.confidence
+            return build_localized_response(
+                event,
+                state,
+                ResponseKey.CONFIRM_PRODUCT_CORRECTION,
+                ResponseType.MISSING_INFORMATION,
+                nlu_language=nlu_lang,
+                suggested_product=resolution.suggested_product_correction,
+            )
+        if resolution.status is ResolutionStatus.AMBIGUOUS or resolution.ambiguous:
+            state.dialogue_context.ambiguity_reason = resolution.ambiguity_reason
+            state.dialogue_context.context_confidence = resolution.confidence
+            if (
+                resolution.ambiguity_reason == "descriptor_unverified"
+                and resolution.requested_descriptor
+                and resolution.available_options
+            ):
+                return build_localized_response(
+                    event,
+                    state,
+                    ResponseKey.CLARIFICATION_DESCRIPTOR_UNVERIFIED,
+                    ResponseType.CLARIFICATION,
+                    nlu_language=nlu_lang,
+                    descriptor=resolution.requested_descriptor,
+                    options=", ".join(resolution.available_options),
+                )
+            if resolution.available_options:
+                return build_localized_response(
+                    event,
+                    state,
+                    ResponseKey.CLARIFICATION_CHOOSE_OPTION,
+                    ResponseType.CLARIFICATION,
+                    nlu_language=nlu_lang,
+                    options=", ".join(resolution.available_options),
+                )
+            return build_localized_response(
+                event,
+                state,
+                ResponseKey.CLARIFICATION_WHICH_PRODUCT,
+                ResponseType.CLARIFICATION,
+                nlu_language=nlu_lang,
+            )
+        sanitized_query = _sanitize_kb_query(resolution.resolved_query) or sanitized_raw
+        is_comparison = resolution.is_comparison
+        comparison_options = list(resolution.comparison_options) or None
+        kb_limit = min(5, max(_KB_LIMIT, len(comparison_options))) if comparison_options else _KB_LIMIT
+        inferred_topic = resolution.inferred_topic
+        inferred_product = resolution.inferred_product
+        active_product_hint = (
+            None
+            if is_comparison
+            else (resolution.inferred_product or state.dialogue_context.active_product or state.active_product)
         )
 
     request = ControlRequest(
         call_session_id=state.call_session_id,
         turn_id=event.turn_id,
         operation=Operation.SEARCH_KNOWLEDGE,
-        arguments={"query": sanitized_query, "limit": _KB_LIMIT},
+        arguments={"query": sanitized_query, "limit": kb_limit},
     )
     try:
         ctrl_resp = await client.submit_control(request)
@@ -442,20 +547,22 @@ async def _execute_kb_search(
                 state,
                 ResponseKey.ESCALATION_OFFER_BACKEND,
                 ResponseType.KB_QUERY,
-                nlu_language=result.language,
+                nlu_language=nlu_lang,
             )
         return build_localized_response(
             event,
             state,
             ResponseKey.KB_UNAVAILABLE,
             ResponseType.KB_QUERY,
-            nlu_language=result.language,
+            nlu_language=nlu_lang,
         )
 
     kb_result = await kb_responder.generate_answer(
         question=sanitized_query,
         control_response=ctrl_resp,
         language=language,
+        active_product=active_product_hint,
+        comparison_options=comparison_options,
     )
     if kb_result.insufficient_evidence:
         state.kb_failures += 1
@@ -470,7 +577,7 @@ async def _execute_kb_search(
                 state,
                 ResponseKey.ESCALATION_OFFER_KB,
                 ResponseType.KB_QUERY,
-                nlu_language=result.language,
+                nlu_language=nlu_lang,
             )
         if can_offer_proactive_escalation(state):
             offer_escalation(state, reason="customer_request")
@@ -488,10 +595,24 @@ async def _execute_kb_search(
                     state,
                     ResponseKey.ESCALATION_OFFER_BACKEND,
                     ResponseType.KB_QUERY,
-                    nlu_language=result.language,
+                    nlu_language=nlu_lang,
                 )
     else:
         reset_failure_counters(state)
+        raw_passages = (
+            ctrl_resp.data.get("passages")
+            if isinstance(ctrl_resp.data, Mapping) and isinstance(ctrl_resp.data.get("passages"), list)
+            else None
+        )
+        record_kb_turn_context(
+            state,
+            resolved_query=sanitized_query,
+            answer_text=kb_result.text,
+            passages=raw_passages,
+            inferred_topic=inferred_topic,
+            inferred_product=inferred_product,
+            is_comparison=is_comparison,
+        )
 
     return build_text_response(
         event,
@@ -511,6 +632,7 @@ async def _handle_kb_or_rate_turn(
     continuing: bool,
     initial_entities: dict[str, Any] | None = None,
     query_override: str | None = None,
+    skip_clarification: bool = False,
 ) -> AgentResponseEvent:
     if continuing:
         incoming_product = result.entities.rate_product
@@ -531,12 +653,20 @@ async def _handle_kb_or_rate_turn(
                 merged[key] = value
         state.entities = merged
 
-    rate_product = state.entities.get("rate_product")
     effective_query = query_override if query_override is not None else event.transcript
+    inferred_rate_followup = False
+    if not continuing:
+        had_rate_product = bool(state.entities.get("rate_product"))
+        state.entities = apply_contextual_rate_defaults(state, state.entities, effective_query)
+        inferred_rate_followup = not had_rate_product and bool(state.entities.get("rate_product"))
+    rate_product = state.entities.get("rate_product")
     if (
         isinstance(rate_product, str)
         and rate_product.strip()
-        and _should_route_to_rate_lookup(effective_query, continuing=continuing)
+        and _should_route_to_rate_lookup(
+            effective_query,
+            continuing=continuing or inferred_rate_followup,
+        )
     ):
         return await _execute_rate_lookup(
             event,
@@ -553,6 +683,7 @@ async def _handle_kb_or_rate_turn(
         state,
         client,
         query_override=query_override,
+        skip_clarification=skip_clarification,
     )
 
 
@@ -583,13 +714,19 @@ async def handle_step3c_turn(
         decision.target == RouteTarget.CONTINUE_WORKFLOW
         and decision.workflow_intent == Intent.KB_QUERY
     ):
-        return await _handle_kb_or_rate_turn(
+        kb_response = await _handle_kb_or_rate_turn(
             event,
             result,
             state,
             client,
             continuing=True,
         )
+        resumed_note = restore_saved_workflow(state, language=kb_response.response_language)
+        if resumed_note:
+            return kb_response.model_copy(
+                update={"spoken_response": f"{kb_response.spoken_response} {resumed_note}"}
+            )
+        return kb_response
 
     if (
         decision.target == RouteTarget.HANDLE_WORKFLOW_SWITCH_CONFIRMATION
@@ -599,20 +736,83 @@ async def handle_step3c_turn(
         and result.confirmation_signal == ConfirmationSignal.YES
     ):
         pending_switch = state.pending_switch
+        should_preserve = pending_switch.previous_intent in {
+            Intent.BLOCK_CARD,
+            Intent.CARD_CONTROL,
+            Intent.PERSONAL_BANKING_QUERY,
+        } or pending_switch.previous_pending_action is not None or (
+            pending_switch.previous_pending_control_request is not None
+        )
+        saved_auth_intent = (
+            pending_switch.previous_pending_auth_intent
+            if pending_switch.previous_pending_auth_intent is not None
+            else state.pending_auth_intent
+        )
+        saved_suffix_turns = (
+            pending_switch.previous_card_suffix_turn_ids
+            if pending_switch.previous_card_suffix_turn_ids
+            else tuple(state.card_suffix_turn_ids)
+        )
         state.pending_switch = None
+        state.current_intent = None
         state.entities = {}
         state.pending_auth_intent = None
         state.pending_control_request = None
         state.pending_action = None
         state.card_suffix_turn_ids = []
-        return await _handle_kb_or_rate_turn(
-            event,
-            result,
-            state,
-            client,
-            continuing=False,
-            initial_entities=pending_switch.target_entities,
-            query_override=pending_switch.target_query or "",
-        )
+        if should_preserve:
+            state.saved_workflow = pending_switch.model_copy(
+                update={
+                    "previous_pending_auth_intent": saved_auth_intent,
+                    "previous_card_suffix_turn_ids": saved_suffix_turns,
+                },
+                deep=True,
+            )
+
+        raw_rate_product = pending_switch.target_entities.get("rate_product")
+        rate_product = raw_rate_product.strip() if isinstance(raw_rate_product, str) else ""
+        if not pending_switch.target_query:
+            if rate_product in {"savings", "fixed_deposit", "nre_fd", "nro_fd", "loan"}:
+                state.current_intent = Intent.KB_QUERY.value
+                merged = dict(pending_switch.target_entities)
+                for key, value in result.entities.model_dump(
+                    mode="json",
+                    exclude_none=True,
+                ).items():
+                    if value != "UNKNOWN":
+                        merged[key] = value
+                state.entities = merged
+                kb_response = await _execute_rate_lookup(
+                    event,
+                    result,
+                    state,
+                    client,
+                    product=rate_product,
+                )
+            else:
+                kb_response = build_localized_response(
+                    event,
+                    state,
+                    ResponseKey.CLARIFICATION,
+                    ResponseType.CLARIFICATION,
+                    nlu_language=result.language,
+                )
+        else:
+            kb_response = await _handle_kb_or_rate_turn(
+                event,
+                result,
+                state,
+                client,
+                continuing=False,
+                initial_entities=pending_switch.target_entities,
+                query_override=pending_switch.target_query,
+            )
+
+        resumed_note = restore_saved_workflow(state, language=kb_response.response_language)
+        if resumed_note:
+            return kb_response.model_copy(
+                update={"spoken_response": f"{kb_response.spoken_response} {resumed_note}"}
+            )
+        return kb_response
 
     return None

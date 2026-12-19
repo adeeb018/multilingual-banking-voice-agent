@@ -153,7 +153,7 @@ def test_new_websocket_creates_state_and_sends_initial_greeting() -> None:
     assert response["turn_id"] == "initial"
     assert response["decision"] == "greeting"
     assert response["response_type"] == "greeting"
-    assert response["spoken_response"] == "Hello! Welcome to AU Bank. How can I help you today?"
+    assert response["spoken_response"] == "Welcome to AU Small Finance Bank. I'm Shreya. How may I help you today?"
     assert response["response_language"] == "en"
     assert response["schema_version"] == 1
     assert state_manager.get_state(call_id) is None

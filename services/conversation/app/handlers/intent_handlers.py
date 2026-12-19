@@ -5,6 +5,7 @@ call Section C, authorize, prepare, or execute banking operations.
 """
 
 import re
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -27,6 +28,7 @@ from contracts import (
 from pydantic import ValidationError
 
 from app.control_client import ControlClient, ControlClientError, SessionStatus
+from app.handlers.context_manager import is_incomplete_fragment
 from app.handlers.escalation import (
     can_offer_proactive_escalation,
     clear_pending_escalation,
@@ -976,16 +978,25 @@ def handle_route(
                     if state.pending_control_request is not None
                     else None
                 ),
+                previous_pending_auth_intent=state.pending_auth_intent,
+                previous_card_suffix_turn_ids=tuple(state.card_suffix_turn_ids),
             )
         state.current_step = "awaiting_workflow_switch_confirmation"
+        switch_lang = _preferred_language(result.language, event.detected_language, state.current_language)
         return _response(
             event,
             result,
             state,
             ResponseKey.WORKFLOW_SWITCH_CONFIRMATION,
             ResponseType.WORKFLOW_SWITCH_CONFIRMATION,
-            current_request=_workflow_description(previous_intent),
-            target_request=_workflow_description(result.intent),
+            current_request=_workflow_description(
+                previous_intent, switch_lang, entities=state.entities
+            ),
+            target_request=_workflow_description(
+                result.intent,
+                switch_lang,
+                entities=result.entities.model_dump(mode="json", exclude_none=True),
+            ),
         )
 
     if decision.target == RouteTarget.HANDLE_WORKFLOW_SWITCH_CONFIRMATION:
@@ -1087,11 +1098,15 @@ def _handle_new_intent(
     state.current_step = "awaiting_intent_routing"
 
     if decision.target == RouteTarget.GREETING:
+        greeting_key = (
+            ResponseKey.GREETING_RETURNING if state.greeting_sent else ResponseKey.GREETING
+        )
+        state.greeting_sent = True
         response = _response(
             event,
             result,
             state,
-            ResponseKey.GREETING,
+            greeting_key,
             ResponseType.GREETING,
         )
         _complete_workflow(state)
@@ -1295,6 +1310,14 @@ def build_understanding_failure_response(
             ResponseType.CLARIFICATION,
             nlu_language=nlu_language,
         )
+    if state.understanding_failures == 1 and is_incomplete_fragment(event.transcript):
+        return build_localized_response(
+            event,
+            state,
+            ResponseKey.CLARIFICATION_TOPIC_OPTIONS,
+            ResponseType.CLARIFICATION,
+            nlu_language=nlu_language,
+        )
     return build_localized_response(
         event,
         state,
@@ -1435,10 +1458,15 @@ def _resume_previous_workflow(
 
     if pending_switch.previous_intent in {Intent.BLOCK_CARD, Intent.CARD_CONTROL}:
         if state.current_step == "awaiting_confirmation" or state.pending_action is not None:
-            action_text = (
-                "blocking this card"
-                if pending_switch.previous_intent == Intent.BLOCK_CARD
-                else "updating your card controls"
+            resume_lang = _preferred_language(
+                result.language,
+                event.detected_language,
+                state.current_language,
+            )
+            action_text = _resume_action_text(
+                pending_switch.previous_intent,
+                resume_lang,
+                entities=pending_switch.previous_entities,
             )
             return _response(
                 event,
@@ -1513,18 +1541,305 @@ def _restore_previous_workflow(state: ConversationState) -> None:
         if pending_switch.previous_pending_action is not None
         else None
     )
+    if pending_switch.previous_pending_auth_intent is not None:
+        state.pending_auth_intent = pending_switch.previous_pending_auth_intent
+    if pending_switch.previous_card_suffix_turn_ids:
+        state.card_suffix_turn_ids = list(pending_switch.previous_card_suffix_turn_ids)
 
 
-def _workflow_description(intent: Intent | None) -> str:
-    descriptions = {
-        Intent.BLOCK_CARD: "block your debit card",
-        Intent.CARD_CONTROL: "manage your card controls",
-        Intent.PERSONAL_BANKING_QUERY: "check your account balance",
-        Intent.KB_QUERY: "get banking information",
-        Intent.OTHER_BANKING_ACTION: "handle another banking request",
-        Intent.GREETING: "starting a conversation",
+_TRANSIENT_PROMPT_STEPS = frozenset(
+    {
+        "awaiting_workflow_switch_confirmation",
+        "collecting_rate_parameters",
     }
-    return descriptions.get(intent, "your current request")
+)
+
+
+def has_active_subturn_prompt(state: ConversationState) -> bool:
+    """True while a KB side-turn still awaits clarification, escalation, or rate params."""
+    return (
+        state.pending_clarification_product is not None
+        or state.pending_escalation
+        or state.pending_switch is not None
+        or state.current_step == "collecting_rate_parameters"
+    )
+
+
+def restore_saved_workflow(
+    state: ConversationState,
+    *,
+    language: str,
+) -> str | None:
+    """Restore a suspended workflow after its KB side-turn has fully resolved.
+
+    Never restores over an active prompt, never overwrites a newer explicit workflow,
+    and never executes or replays any pending banking action.
+    Returns a localized reminder string when restored, else ``None``.
+    """
+    saved = state.saved_workflow
+    if saved is None or has_active_subturn_prompt(state):
+        return None
+    if state.current_intent not in {None, Intent.KB_QUERY.value}:
+        state.saved_workflow = None
+        return None
+
+    state.saved_workflow = None
+    restored_step = saved.previous_step
+    if saved.previous_pending_action is not None:
+        restored_step = "awaiting_confirmation"
+    elif restored_step in _TRANSIENT_PROMPT_STEPS or not restored_step:
+        restored_step = (
+            "awaiting_verification"
+            if saved.previous_pending_control_request is not None
+            else "awaiting_intent_routing"
+        )
+
+    state.current_intent = saved.previous_intent.value
+    state.current_step = restored_step
+    state.entities = dict(saved.previous_entities)
+    state.pending_action = (
+        saved.previous_pending_action.model_copy(deep=True)
+        if saved.previous_pending_action is not None
+        else None
+    )
+    state.pending_control_request = (
+        saved.previous_pending_control_request.model_copy(deep=True)
+        if saved.previous_pending_control_request is not None
+        else None
+    )
+    state.pending_auth_intent = saved.previous_pending_auth_intent
+    state.card_suffix_turn_ids = list(saved.previous_card_suffix_turn_ids)
+
+    from app.response import response_service
+
+    reminder = response_service.get_response(
+        ResponseKey.RESUME_PENDING_WORKFLOW_NOTE,
+        language,
+        pending_request=_workflow_description(
+            saved.previous_intent,
+            language,
+            entities=saved.previous_entities,
+        ),
+    )
+    return reminder.text
+
+
+_WORKFLOW_DESCRIPTIONS: dict[Intent, dict[str, str]] = {
+    Intent.BLOCK_CARD: {
+        "en": "block your card",
+        "hi": "अपना कार्ड ब्लॉक करने",
+        "hinglish": "apna card block karne",
+        "ml": "കാർഡ് ബ്ലോക്ക് ചെയ്യാൻ",
+    },
+    Intent.CARD_CONTROL: {
+        "en": "manage your card controls",
+        "hi": "अपने कार्ड कंट्रोल बदलने",
+        "hinglish": "apne card controls change karne",
+        "ml": "കാർഡ് നിയന്ത്രണങ്ങൾ മാറ്റാൻ",
+    },
+    Intent.PERSONAL_BANKING_QUERY: {
+        "en": "check your account details",
+        "hi": "अपने खाते की जानकारी देखने",
+        "hinglish": "apne account details check karne",
+        "ml": "അക്കൗണ്ട് വിവരങ്ങൾ പരിശോധിക്കാൻ",
+    },
+    Intent.KB_QUERY: {
+        "en": "get banking information",
+        "hi": "बैंकिंग जानकारी लेने",
+        "hinglish": "banking information lene",
+        "ml": "ബാങ്കിംഗ് വിവരങ്ങൾ അറിയാൻ",
+    },
+    Intent.OTHER_BANKING_ACTION: {
+        "en": "handle another banking request",
+        "hi": "दूसरा बैंकिंग अनुरोध करने",
+        "hinglish": "doosra banking request karne",
+        "ml": "മറ്റൊരു ബാങ്കിംഗ് അഭ്യർത്ഥന നടത്താൻ",
+    },
+    Intent.GREETING: {
+        "en": "start a conversation",
+        "hi": "बातचीत शुरू करने",
+        "hinglish": "baat shuru karne",
+        "ml": "സംഭാഷണം തുടങ്ങാൻ",
+    },
+}
+
+_CARD_BLOCK_DESCRIPTIONS: dict[str, dict[str, str]] = {
+    "DEBIT": {
+        "en": "block your debit card",
+        "hi": "अपना डेबिट कार्ड ब्लॉक करने",
+        "hinglish": "apna debit card block karne",
+        "ml": "ഡെബിറ്റ് കാർഡ് ബ്ലോക്ക് ചെയ്യാൻ",
+    },
+    "CREDIT": {
+        "en": "block your credit card",
+        "hi": "अपना क्रेडिट कार्ड ब्लॉक करने",
+        "hinglish": "apna credit card block karne",
+        "ml": "ക്രെഡിറ്റ് കാർഡ് ബ്ലോക്ക് ചെയ്യാൻ",
+    },
+    "PREPAID": {
+        "en": "block your prepaid card",
+        "hi": "अपना प्रीपेड कार्ड ब्लॉक करने",
+        "hinglish": "apna prepaid card block karne",
+        "ml": "പ്രീപെയ്ഡ് കാർഡ് ബ്ലോക്ക് ചെയ്യാൻ",
+    },
+}
+
+_CARD_CONTROL_DESCRIPTIONS: dict[str, dict[str, str]] = {
+    "DEBIT": {
+        "en": "manage your debit card controls",
+        "hi": "अपने डेबिट कार्ड कंट्रोल बदलने",
+        "hinglish": "apne debit card controls change karne",
+        "ml": "ഡെബിറ്റ് കാർഡ് നിയന്ത്രണങ്ങൾ മാറ്റാൻ",
+    },
+    "CREDIT": {
+        "en": "manage your credit card controls",
+        "hi": "अपने क्रेडिट कार्ड कंट्रोल बदलने",
+        "hinglish": "apne credit card controls change karne",
+        "ml": "ക്രെഡിറ്റ് കാർഡ് നിയന്ത്രണങ്ങൾ മാറ്റാൻ",
+    },
+    "PREPAID": {
+        "en": "manage your prepaid card controls",
+        "hi": "अपने प्रीपेड कार्ड कंट्रोल बदलने",
+        "hinglish": "apne prepaid card controls change karne",
+        "ml": "പ്രീപെയ്ഡ് കാർഡ് നിയന്ത്രണങ്ങൾ മാറ്റാൻ",
+    },
+}
+
+_PERSONAL_QUERY_DESCRIPTIONS: dict[str, dict[str, str]] = {
+    "ACCOUNTS_SUMMARY": {
+        "en": "check your account summary",
+        "hi": "अपने खाते का सारांश देखने",
+        "hinglish": "apne account summary check karne",
+        "ml": "അക്കൗണ്ട് സംഗ്രഹം പരിശോധിക്കാൻ",
+    },
+    "CARDS": {
+        "en": "check your card details",
+        "hi": "अपने कार्ड की जानकारी देखने",
+        "hinglish": "apne card details check karne",
+        "ml": "കാർഡ് വിവരങ്ങൾ പരിശോധിക്കാൻ",
+    },
+    "FDS": {
+        "en": "check your fixed deposits",
+        "hi": "अपनी फिक्स्ड डिपॉजिट जानकारी देखने",
+        "hinglish": "apni fixed deposit details check karne",
+        "ml": "ഫിക്സഡ് ഡിപ്പോസിറ്റ് വിവരങ്ങൾ പരിശോധിക്കാൻ",
+    },
+    "LOANS": {
+        "en": "check your loan details",
+        "hi": "अपने लोन की जानकारी देखने",
+        "hinglish": "apne loan details check karne",
+        "ml": "ലോൺ വിവരങ്ങൾ പരിശോധിക്കാൻ",
+    },
+    "TRANSACTIONS": {
+        "en": "check your recent transactions",
+        "hi": "अपने हाल के लेन-देन देखने",
+        "hinglish": "apne recent transactions check karne",
+        "ml": "സമീപകാല ഇടപാടുകൾ പരിശോധിക്കാൻ",
+    },
+}
+
+_RESUME_ACTION_DESCRIPTIONS: dict[Intent, dict[str, str]] = {
+    Intent.BLOCK_CARD: {
+        "en": "blocking this card",
+        "hi": "यह कार्ड ब्लॉक करना",
+        "hinglish": "yeh card block karna",
+        "ml": "ഈ കാർഡ് ബ്ലോക്ക് ചെയ്യുന്നത്",
+    },
+    Intent.CARD_CONTROL: {
+        "en": "updating your card controls",
+        "hi": "आपके कार्ड कंट्रोल बदलना",
+        "hinglish": "aapke card controls update karna",
+        "ml": "കാർഡ് നിയന്ത്രണങ്ങൾ മാറ്റുന്നത്",
+    },
+}
+
+_CARD_BLOCK_RESUME_DESCRIPTIONS: dict[str, dict[str, str]] = {
+    "DEBIT": {
+        "en": "blocking your debit card",
+        "hi": "आपका डेबिट कार्ड ब्लॉक करना",
+        "hinglish": "aapka debit card block karna",
+        "ml": "ഡെബിറ്റ് കാർഡ് ബ്ലോക്ക് ചെയ്യുന്നത്",
+    },
+    "CREDIT": {
+        "en": "blocking your credit card",
+        "hi": "आपका क्रेडिट कार्ड ब्लॉक करना",
+        "hinglish": "aapka credit card block karna",
+        "ml": "ക്രെഡിറ്റ് കാർഡ് ബ്ലോക്ക് ചെയ്യുന്നത്",
+    },
+    "PREPAID": {
+        "en": "blocking your prepaid card",
+        "hi": "आपका प्रीपेड कार्ड ब्लॉक करना",
+        "hinglish": "aapka prepaid card block karna",
+        "ml": "പ്രീപെയ്ഡ് കാർഡ് ബ്ലോക്ക് ചെയ്യുന്നത്",
+    },
+}
+
+_DEFAULT_WORKFLOW_DESCRIPTION: dict[str, str] = {
+    "en": "your current request",
+    "hi": "अपना मौजूदा अनुरोध",
+    "hinglish": "apna current request",
+    "ml": "താങ്കളുടെ നിലവിലെ അഭ്യർത്ഥന",
+}
+
+
+def _entity_key(entities: Mapping[str, Any] | None, name: str) -> str | None:
+    if not entities:
+        return None
+    raw = entities.get(name)
+    if raw is None:
+        return None
+    value = raw.value if hasattr(raw, "value") else raw
+    if not isinstance(value, str):
+        return None
+    normalized = value.strip().upper()
+    return None if not normalized or normalized == "UNKNOWN" else normalized
+
+
+def _workflow_description(
+    intent: Intent | None,
+    language: str = "en",
+    entities: Mapping[str, Any] | None = None,
+) -> str:
+    lang = language if language in {"en", "hi", "hinglish", "ml"} else "en"
+    if intent is None:
+        return _DEFAULT_WORKFLOW_DESCRIPTION[lang]
+    if intent is Intent.BLOCK_CARD:
+        card_type = _entity_key(entities, "card_type")
+        if card_type in _CARD_BLOCK_DESCRIPTIONS:
+            return _CARD_BLOCK_DESCRIPTIONS[card_type].get(lang, _CARD_BLOCK_DESCRIPTIONS[card_type]["en"])
+    elif intent is Intent.CARD_CONTROL:
+        card_type = _entity_key(entities, "card_type")
+        if card_type in _CARD_CONTROL_DESCRIPTIONS:
+            return _CARD_CONTROL_DESCRIPTIONS[card_type].get(
+                lang, _CARD_CONTROL_DESCRIPTIONS[card_type]["en"]
+            )
+    elif intent is Intent.PERSONAL_BANKING_QUERY:
+        pq_type = _entity_key(entities, "personal_query_type")
+        if pq_type in _PERSONAL_QUERY_DESCRIPTIONS:
+            return _PERSONAL_QUERY_DESCRIPTIONS[pq_type].get(
+                lang, _PERSONAL_QUERY_DESCRIPTIONS[pq_type]["en"]
+            )
+    return _WORKFLOW_DESCRIPTIONS.get(intent, _DEFAULT_WORKFLOW_DESCRIPTION).get(
+        lang, _DEFAULT_WORKFLOW_DESCRIPTION["en"]
+    )
+
+
+def _resume_action_text(
+    intent: Intent,
+    language: str = "en",
+    entities: Mapping[str, Any] | None = None,
+) -> str:
+    lang = language if language in {"en", "hi", "hinglish", "ml"} else "en"
+    if intent is Intent.BLOCK_CARD:
+        card_type = _entity_key(entities, "card_type")
+        if card_type in _CARD_BLOCK_RESUME_DESCRIPTIONS:
+            return _CARD_BLOCK_RESUME_DESCRIPTIONS[card_type].get(
+                lang, _CARD_BLOCK_RESUME_DESCRIPTIONS[card_type]["en"]
+            )
+    entry = _RESUME_ACTION_DESCRIPTIONS.get(intent)
+    if entry is None:
+        return _workflow_description(intent, lang, entities=entities)
+    return entry.get(lang, entry["en"])
 
 
 def _complete_workflow(state: ConversationState) -> None:

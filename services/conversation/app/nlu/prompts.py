@@ -132,8 +132,14 @@ Classification and entity rules:
      card suffix (e.g., "ending in 4821", "4821 wala card", "अंतिम चार अंक 4821",
      "അവസാന നാല് അക്കം 4821").
    - Do not infer a card suffix from redacted placeholders or unrelated numbers.
-9. Use conversation history to interpret short replies and ongoing workflows.
-10. Never infer missing entities or invent information.
+9. Use conversation history and `workflow_context.active_topic` /
+   `workflow_context.active_product` to interpret short follow-up replies,
+   pronouns ("its charges", "that account", "what about one year?", "tell me
+   more"), and ongoing workflows. Treat clear new banking topics (e.g., asking
+   how to block a debit card after a savings rate question) as the new intent
+   rather than forcing the previous topic.
+10. Never infer missing entities or invent a product when a reference is genuinely
+    ambiguous; leave uncertain entities null.
 11. A confirmation signal is not authorization to execute an operation.
 
 LANGUAGE DETECTION RULES:

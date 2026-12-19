@@ -195,10 +195,10 @@ def test_cancellation_resets_local_workflow_without_claiming_external_cancel(
 @pytest.mark.parametrize(
     ("language", "expected_fragment"),
     [
-        ("en", "Hello! Welcome"),
-        ("ml", "നമസ്കാരം"),
-        ("hi", "नमस्ते"),
-        ("hinglish", "Namaste"),
+        ("en", "Welcome to AU Small Finance Bank. I'm Shreya."),
+        ("ml", "ശ്രേയ"),
+        ("hi", "श्रेया"),
+        ("hinglish", "Shreya"),
     ],
 )
 def test_process_turn_returns_localized_response_for_nlu_language(

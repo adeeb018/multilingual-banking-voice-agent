@@ -115,6 +115,16 @@ class NLUService:
                     if state.pending_switch is not None
                     else None
                 ),
+                active_topic=state.dialogue_context.topic or state.current_topic,
+                active_product=state.dialogue_context.active_product or state.active_product,
+                mentioned_options=(
+                    [opt.name for opt in state.dialogue_context.mentioned_options[:6]]
+                    if state.dialogue_context.mentioned_options
+                    else list(state.recent_options[:6])
+                ),
+                comparison_set=list(state.dialogue_context.comparison_set[:5]),
+                pending_clarification=state.pending_clarification_product is not None,
+                pending_escalation=state.pending_escalation,
             ),
         )
 

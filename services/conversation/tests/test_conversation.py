@@ -92,4 +92,4 @@ def test_greeting_transcript_does_not_trigger_initial_greeting(
     assert response.event == "agent_response"
     assert response.decision == "greeting"
     assert response.response_type == "greeting"
-    assert response.spoken_response == "Hello! Welcome to AU Bank. How can I help you today?"
+    assert response.spoken_response == "Welcome to AU Small Finance Bank. I'm Shreya. How may I help you today?"

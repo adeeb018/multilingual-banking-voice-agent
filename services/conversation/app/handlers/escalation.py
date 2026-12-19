@@ -119,6 +119,25 @@ _ML_HUMAN_REQUEST_RE = re.compile(
     rf")"
 )
 
+# Distinguish unambiguous live-transfer commands from polite info-seeking questions
+# such as "Can I speak with a specialist about home loans?".
+_DIRECT_TRANSFER_VERB_RE = re.compile(
+    r"\b(?:connect|transfer|route|forward|escalate|patch|put\s+(?:me|my\s+call|this\s+call|us)\s+through|hand\s*(?:me\s+)?over|hand\s*off)\b",
+    flags=re.IGNORECASE,
+)
+_EXPLICIT_HUMAN_ONLY_RE = re.compile(
+    r"\b(?:human|real\s+person|real\s+agent|live\s+agent|customer\s+(?:care|support|service|executive|representative|agent))\b",
+    flags=re.IGNORECASE,
+)
+_INFO_TOPIC_QUALIFIED_RE = re.compile(
+    r"\b(?:about|regarding|for|on|concerning)\s+(?:a\s+|an\s+|the\s+|my\s+|our\s+)?"
+    r"(?:(?:home|personal|gold|car|auto|vehicle|education|educational|business)\s+)?"
+    r"(?:loans?|credit\s+cards?|debit\s+cards?|cards?|savings?\s+accounts?|current\s+accounts?|accounts?"
+    r"|fixed\s+deposits?|recurring\s+deposits?|fds?|rds?|deposits?|interest\s+rates?|rates?"
+    r"|fees?|charges?|eligibility|benefits?|features?|products?|schemes?|plans?|mortgage|insurance|investments?|mutual\s+funds?)\b",
+    flags=re.IGNORECASE,
+)
+
 # High-priority handoff reason detectors matching Section C TRANSFER_REASONS.
 _UNAUTHORISED_TXN_RE = re.compile(
     r"(?:"
@@ -175,6 +194,8 @@ def detect_explicit_human_request(transcript: str) -> bool:
     """Return True when the caller explicitly asks to speak with a human executive.
 
     Deterministic and LLM-independent across English, Hindi, Hinglish, and Malayalam.
+    Leaves polite topic-qualified info-seeking questions (e.g., "Can I speak with a
+    specialist about home loans?") to NLU instead of triggering an immediate transfer.
     """
     cleaned = _normalize_text(transcript)
     if not cleaned:
@@ -183,8 +204,17 @@ def detect_explicit_human_request(transcript: str) -> bool:
         return True
     if _NEGATED_TRANSFER_RE.search(cleaned):
         return False
+    en_match = bool(_EN_TALK_OR_CONNECT_RE.search(cleaned))
+    if (
+        en_match
+        and _INFO_TOPIC_QUALIFIED_RE.search(cleaned)
+        and not _DIRECT_TRANSFER_VERB_RE.search(cleaned)
+        and not _EXPLICIT_HUMAN_ONLY_RE.search(cleaned)
+        and detect_handoff_reason_from_text(cleaned) is None
+    ):
+        return False
     return bool(
-        _EN_TALK_OR_CONNECT_RE.search(cleaned)
+        en_match
         or _HINGLISH_HUMAN_REQUEST_RE.search(cleaned)
         or _HI_HUMAN_REQUEST_RE.search(cleaned)
         or _ML_HUMAN_REQUEST_RE.search(cleaned)

@@ -104,6 +104,13 @@ class ResponseKey(StrEnum):
     ESCALATION_OFFER_FRUSTRATION = "escalation_offer_frustration"
     ESCALATION_DECLINED_RESUME = "escalation_declined_resume"
     HUMAN_TRANSFER_UNCERTAIN = "human_transfer_uncertain"
+    GREETING_RETURNING = "greeting_returning"
+    CLARIFICATION_TOPIC_OPTIONS = "clarification_topic_options"
+    CLARIFICATION_WHICH_PRODUCT = "clarification_which_product"
+    CONFIRM_PRODUCT_CORRECTION = "confirm_product_correction"
+    RESUME_PENDING_WORKFLOW_NOTE = "resume_pending_workflow_note"
+    CLARIFICATION_CHOOSE_OPTION = "clarification_choose_option"
+    CLARIFICATION_DESCRIPTOR_UNVERIFIED = "clarification_descriptor_unverified"
 
 SUPPORTED_LANGUAGES = tuple(language.value for language in SupportedLanguage)
 EMERGENCY_RESPONSE = "I'm sorry, I can't provide that response right now."
