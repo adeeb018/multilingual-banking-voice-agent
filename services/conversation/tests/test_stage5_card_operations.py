@@ -699,13 +699,13 @@ def test_13_l0_mobile_identification_resumes_block_card_with_missing_details(
         # Turn 1 (L0): ask to block debit card without last4 -> Section B asks for mobile
         ws.send_json(_transcript("Block my debit card", call_session_id=call_id, turn_id="t1"))
         ask_mobile = AgentResponseEvent.model_validate(ws.receive_json())
-        assert ask_mobile.response_type is ResponseType.MISSING_INFORMATION
+        assert ask_mobile.response_type is ResponseType.IDENTIFICATION_REQUIRED
         assert "10-digit registered mobile number" in ask_mobile.spoken_response
 
         # Turn 2: unregistered mobile rejected while keeping pending_auth_intent & entities
         ws.send_json(_transcript("9999999999", call_session_id=call_id, turn_id="t2"))
         unreg = AgentResponseEvent.model_validate(ws.receive_json())
-        assert unreg.response_type is ResponseType.MISSING_INFORMATION
+        assert unreg.response_type is ResponseType.IDENTIFICATION_REQUIRED
         assert "not registered" in unreg.spoken_response.lower()
 
         # Turn 3: registered mobile -> L1 achieved -> immediately asks missing card last4
@@ -757,7 +757,7 @@ def test_14_l0_mobile_identification_resumes_block_card_to_verification_required
         # Turn 1 (L0): sufficient card details -> asks for mobile
         ws.send_json(_transcript("Block my debit card ending in 3257", call_session_id=call_id, turn_id="t1"))
         ask_mobile = AgentResponseEvent.model_validate(ws.receive_json())
-        assert ask_mobile.response_type is ResponseType.MISSING_INFORMATION
+        assert ask_mobile.response_type is ResponseType.IDENTIFICATION_REQUIRED
         assert "mobile number" in ask_mobile.spoken_response.lower()
 
         # Turn 2: registered mobile -> Section C GET_CARDS returns REQUIRES(AUTH_LEVEL) -> VERIFICATION_REQUIRED
@@ -825,7 +825,7 @@ def test_15_l0_mobile_identification_resumes_lost_stolen_block_to_confirmation_r
         # Turn 1 (L0): stolen debit card -> asks for mobile
         ws.send_json(_transcript("My debit card is stolen, block it", call_session_id=call_id, turn_id="t1"))
         ask_mobile = AgentResponseEvent.model_validate(ws.receive_json())
-        assert ask_mobile.response_type is ResponseType.MISSING_INFORMATION
+        assert ask_mobile.response_type is ResponseType.IDENTIFICATION_REQUIRED
         assert "mobile number" in ask_mobile.spoken_response.lower()
 
         # Turn 2: registered mobile -> L1 allowed for stolen card -> Section C stages REQUIRES(CONFIRMATION)

@@ -116,6 +116,7 @@ def test_response_type_values_are_exact() -> None:
         "confirmation_received",
         "confirmation_clarification",
         "missing_information",
+        "identification_required",
         "verification_required",
         "workflow_unavailable",
         "kb_query",

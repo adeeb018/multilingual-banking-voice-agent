@@ -418,7 +418,20 @@ def test_6_repeated_yes_same_and_different_message_ids_never_execute_twice(
     assert len(executed) == 1
 
 
-def test_7_concurrent_yes_requests_do_not_execute_twice() -> None:
+def test_7_concurrent_yes_requests_do_not_execute_twice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_yes_nlu(*args: Any, **kwargs: Any) -> NLUResult:
+        return NLUResult(
+            intent=Intent.CONFIRMATION,
+            confidence=0.98,
+            language="en",
+            entities=NLUEntities(),
+            sentiment=Sentiment.NEUTRAL,
+            confirmation_signal=ConfirmationSignal.YES,
+        )
+
+    monkeypatch.setattr(nlu_service, "analyze", fake_yes_nlu)
     call_id = "CALL-STAGE6-CONCURRENT-YES"
     assert state_manager.create_state(call_id, owner_token="owner") is not None
     st = state_manager.get_state(call_id, owner_token="owner")

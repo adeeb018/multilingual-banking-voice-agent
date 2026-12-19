@@ -77,6 +77,24 @@ _FOUR_DIGITS_PATTERN = re.compile(r"^\d{4}$")
 
 _DEFAULT_SUFFIX_KEYS = frozenset({"last4"})
 _ENTITY_SUFFIX_KEYS = frozenset({"last4", "card_last4"})
+_ALLOWED_HANDOFF_REASONS = frozenset(
+    {
+        "fraud",
+        "lost_or_stolen",
+        "unauthorised_transaction",
+        "dispute",
+        "card_issue",
+        "account_issue",
+        "loan",
+        "investment",
+        "insurance",
+        "customer_request",
+        "complaint",
+        "unsupported_request",
+        "not_understood",
+    }
+)
+_ALLOWED_HANDOFF_STATUSES = frozenset({"queued", "failed", "uncertain", "unavailable"})
 
 
 def _validate_non_sensitive_value(
@@ -219,7 +237,76 @@ class PendingWorkflowSwitch(BaseModel):
     previous_entities: dict[str, Any] = Field(default_factory=dict)
     previous_pending_action: PendingAction | None = None
     previous_pending_control_request: PendingControlRequest | None = None
+    previous_pending_auth_intent: str | None = None
+    previous_card_suffix_turn_ids: tuple[str, ...] = ()
     target_query: str | None = None
+
+
+class MentionedOption(BaseModel):
+    """A product/option actually presented to the caller with evidence-backed descriptors."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(min_length=1, max_length=80)
+    topic: str | None = None
+    source_order: int = Field(default=0, ge=0)
+    descriptors: tuple[str, ...] = ()
+
+    @field_validator("name", "topic")
+    @classmethod
+    def validate_option_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        _validate_non_sensitive_value(value)
+        return value
+
+    @field_validator("descriptors")
+    @classmethod
+    def validate_descriptors(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        bounded = value[:12]
+        _validate_non_sensitive_value(bounded)
+        return bounded
+
+
+class DialogueContext(BaseModel):
+    """Bounded, privacy-validated structured context for continuous follow-up resolution."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    topic: str | None = None
+    active_product: str | None = None
+    mentioned_options: list[MentionedOption] = Field(default_factory=list)
+    comparison_set: list[str] = Field(default_factory=list)
+    attributes: dict[str, Any] = Field(default_factory=dict)
+    last_resolved_question: str | None = Field(default=None, max_length=300)
+    last_answer_was_list: bool = False
+    context_confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+    ambiguity_reason: str | None = None
+
+    @field_validator("topic", "active_product", "last_resolved_question", "ambiguity_reason")
+    @classmethod
+    def validate_dialogue_strings(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        _validate_non_sensitive_value(value)
+        return value
+
+    @field_validator("mentioned_options")
+    @classmethod
+    def validate_mentioned_options(cls, value: list[MentionedOption]) -> list[MentionedOption]:
+        return value[:6]
+
+    @field_validator("comparison_set")
+    @classmethod
+    def validate_comparison_set(cls, value: list[str]) -> list[str]:
+        bounded = value[:5]
+        _validate_non_sensitive_value(bounded)
+        return bounded
+
+    @field_validator("attributes")
+    @classmethod
+    def validate_attributes(cls, value: dict[str, Any]) -> dict[str, Any]:
+        return _validate_non_sensitive_mapping(value)
 
 
 class ConversationState(BaseModel):
@@ -233,6 +320,15 @@ class ConversationState(BaseModel):
     current_intent: str | None = None
     current_step: str = "awaiting_transcript"
     entities: dict[str, Any] = Field(default_factory=dict)
+    greeting_sent: bool = False
+    current_topic: str | None = None
+    active_product: str | None = None
+    active_context_entities: dict[str, Any] = Field(default_factory=dict)
+    recent_options: list[str] = Field(default_factory=list)
+    pending_clarification_product: str | None = None
+    pending_clarification_query: str | None = None
+    dialogue_context: DialogueContext = Field(default_factory=DialogueContext)
+    saved_workflow: PendingWorkflowSwitch | None = None
     auth_status: str = "not_started"
     identified: bool = False
     masked_mobile: str | None = None
@@ -247,9 +343,59 @@ class ConversationState(BaseModel):
     pending_control_request: PendingControlRequest | None = None
     pending_action: PendingAction | None = None
     failed_turns: int = Field(default=0, ge=0)
+    understanding_failures: int = Field(default=0, ge=0)
+    nlu_failures: int = Field(default=0, ge=0)
+    kb_failures: int = Field(default=0, ge=0)
+    backend_failures: int = Field(default=0, ge=0)
+    frustration_turns: int = Field(default=0, ge=0)
+    frustration_offer_made: bool = False
+    pending_escalation: bool = False
+    escalation_reason: str | None = None
+    escalation_declined_cooldown: int = Field(default=0, ge=0)
     pending_switch: PendingWorkflowSwitch | None = None
     card_suffix_turn_ids: list[str] = Field(default_factory=list)
     handoff_completed: bool = False
     handoff_id: str | None = None
     handoff_queue: str | None = None
     handoff_context_key: str | None = None
+    handoff_status: str | None = None
+    handoff_reason: str | None = None
+    handoff_flow_active: bool = False
+
+    @field_validator("active_context_entities")
+    @classmethod
+    def validate_active_context_entities_privacy(cls, value: dict[str, Any]) -> dict[str, Any]:
+        return _validate_non_sensitive_mapping(value)
+
+    @field_validator("active_product", "pending_clarification_product", "pending_clarification_query", "current_topic")
+    @classmethod
+    def validate_context_strings_privacy(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        _validate_non_sensitive_value(value)
+        return value
+
+    @field_validator("recent_options")
+    @classmethod
+    def validate_recent_options_privacy(cls, value: list[str]) -> list[str]:
+        bounded = value[:4]
+        _validate_non_sensitive_value(bounded)
+        return bounded
+
+    @field_validator("escalation_reason", "handoff_reason")
+    @classmethod
+    def validate_handoff_reason(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if value not in _ALLOWED_HANDOFF_REASONS:
+            raise ValueError(f"Unsupported handoff reason: {value!r}")
+        return value
+
+    @field_validator("handoff_status")
+    @classmethod
+    def validate_handoff_status(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if value not in _ALLOWED_HANDOFF_STATUSES:
+            raise ValueError(f"Unsupported handoff status: {value!r}")
+        return value

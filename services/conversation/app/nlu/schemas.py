@@ -70,6 +70,43 @@ class RateProduct(StrEnum):
     LOAN = "loan"
 
 
+class ReferenceStatus(StrEnum):
+    """Resolution status for contextual references in the caller's utterance."""
+
+    NONE = "NONE"
+    RESOLVED = "RESOLVED"
+    AMBIGUOUS = "AMBIGUOUS"
+    UNRESOLVED = "UNRESOLVED"
+
+
+class NLUOptionSummary(BaseModel):
+    """Compact sanitized product summary supplied to NLU for descriptor resolution."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=80)
+    descriptors: list[str] = Field(default_factory=list, max_length=8)
+
+
+class SemanticContextHints(BaseModel):
+    """Optional semantic context understanding extracted during the existing NLU call."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    resolved_query: str | None = Field(default=None, max_length=300)
+    english_retrieval_query: str | None = Field(default=None, max_length=300)
+    referenced_options: list[str] = Field(default_factory=list, max_length=5)
+    reference_status: ReferenceStatus = ReferenceStatus.NONE
+    is_comparison: bool = False
+    is_correction: bool = False
+    is_topic_switch: bool = False
+    is_rate_query: bool = False
+    frustration_detected: bool = False
+    is_incomplete_fragment: bool = False
+    requested_descriptor: str | None = Field(default=None, max_length=60)
+    is_info_seeking_specialist: bool = False
+
+
 class NLUEntities(BaseModel):
     """Banking-related values explicitly present or inferable from context."""
 
@@ -109,6 +146,7 @@ class NLUResult(BaseModel):
     sentiment: Sentiment
     confidence: Annotated[float, Field(ge=0.0, le=1.0)]
     confirmation_signal: ConfirmationSignal
+    semantic: SemanticContextHints | None = None
 
 
 class NLUWorkflowContext(BaseModel):
@@ -121,6 +159,13 @@ class NLUWorkflowContext(BaseModel):
     confirmation_pending: bool = False
     pending_switch: bool = False
     proposed_switch_intent: str | None = None
+    active_topic: str | None = None
+    active_product: str | None = None
+    mentioned_options: list[str] = Field(default_factory=list)
+    option_summaries: list[NLUOptionSummary] = Field(default_factory=list)
+    comparison_set: list[str] = Field(default_factory=list)
+    pending_clarification: bool = False
+    pending_escalation: bool = False
 
 
 class NLUInput(BaseModel):

@@ -42,6 +42,7 @@ class ResponseType(StrEnum):
     CONFIRMATION_RECEIVED = "confirmation_received"
     CONFIRMATION_CLARIFICATION = "confirmation_clarification"
     MISSING_INFORMATION = "missing_information"
+    IDENTIFICATION_REQUIRED = "identification_required"
     VERIFICATION_REQUIRED = "verification_required"
     WORKFLOW_UNAVAILABLE = "workflow_unavailable"
     KB_QUERY = "kb_query"

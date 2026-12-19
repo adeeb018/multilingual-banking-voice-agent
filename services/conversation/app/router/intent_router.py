@@ -52,9 +52,30 @@ def route_intent(
     state: ConversationState,
     *,
     confidence_threshold: float = MIN_INTENT_CONFIDENCE,
+    allow_specialist_info_route: bool = True,
 ) -> RouteDecision:
     """Choose a deterministic route using the approved priority order."""
+    confirmation_pending = (
+        not state.action_confirmation_uncertain
+        and (
+            state.pending_action is not None
+            or state.current_step == "awaiting_confirmation"
+        )
+    )
     if result.intent == Intent.HUMAN_TRANSFER:
+        if (
+            allow_specialist_info_route
+            and not confirmation_pending
+            and not state.pending_escalation
+            and state.pending_switch is None
+            and result.semantic is not None
+            and result.semantic.is_info_seeking_specialist
+        ):
+            return RouteDecision(
+                target=RouteTarget.KB_QUERY,
+                intent=Intent.KB_QUERY,
+                reason="Informational specialist question routed to KB instead of live handoff.",
+            )
         return RouteDecision(
             target=RouteTarget.HUMAN_TRANSFER,
             intent=result.intent,
@@ -85,13 +106,6 @@ def route_intent(
         )
 
     workflow_intent = _active_intent(state)
-    confirmation_pending = (
-        not state.action_confirmation_uncertain
-        and (
-            state.pending_action is not None
-            or state.current_step == "awaiting_confirmation"
-        )
-    )
     if workflow_intent is not None and confirmation_pending:
         return RouteDecision(
             target=RouteTarget.CONTINUE_WORKFLOW,

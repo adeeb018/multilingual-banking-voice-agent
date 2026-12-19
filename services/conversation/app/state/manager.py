@@ -41,6 +41,26 @@ def _copy_and_sanitize_state(state: ConversationState) -> ConversationState:
         for turn_id in stored_state.card_suffix_turn_ids
         if turn_id in retained_turn_ids
     ]
+    if stored_state.pending_switch is not None:
+        stored_state.pending_switch = stored_state.pending_switch.model_copy(
+            update={
+                "previous_card_suffix_turn_ids": tuple(
+                    turn_id
+                    for turn_id in stored_state.pending_switch.previous_card_suffix_turn_ids
+                    if turn_id in retained_turn_ids
+                )
+            }
+        )
+    if stored_state.saved_workflow is not None:
+        stored_state.saved_workflow = stored_state.saved_workflow.model_copy(
+            update={
+                "previous_card_suffix_turn_ids": tuple(
+                    turn_id
+                    for turn_id in stored_state.saved_workflow.previous_card_suffix_turn_ids
+                    if turn_id in retained_turn_ids
+                )
+            }
+        )
     allowed_suffix_turns = set(stored_state.card_suffix_turn_ids)
 
     safe_history: list[dict[str, str]] = []

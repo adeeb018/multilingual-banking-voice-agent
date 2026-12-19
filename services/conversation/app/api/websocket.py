@@ -14,6 +14,7 @@ from contracts import (
     ErrorCode,
     ErrorEvent,
     EventType,
+    ResponseType,
     UserTranscriptEvent,
     VerificationResultEvent,
 )
@@ -27,9 +28,14 @@ from app.handlers.conversation import (
     process_turn,
     retry_pending_control_request,
 )
-from app.handlers.intent_handlers import apply_session_status
+from app.handlers.escalation import (
+    can_offer_proactive_escalation,
+    offer_escalation,
+)
+from app.handlers.intent_handlers import apply_session_status, build_localized_response
 from app.nlu import nlu_service
 from app.nlu.errors import NLUConfigurationError, NLUServiceError
+from app.response import ResponseKey
 from app.sanitization import redact_mobile_numbers
 from app.settings import settings
 from app.state import state_manager
@@ -194,6 +200,8 @@ async def call_websocket(websocket: WebSocket, call_session_id: str) -> None:
             return
 
         await websocket.send_json(greeting.model_dump(mode="json"))
+        state.greeting_sent = True
+        state_manager.update_state(state, owner_token=owner_token)
 
         while True:
             try:
@@ -404,6 +412,33 @@ async def call_websocket(websocket: WebSocket, call_session_id: str) -> None:
                         call_session_id,
                         event.turn_id,
                     )
+                    nlu_fail_state = pre_turn_state.model_copy(deep=True)
+                    nlu_fail_state.nlu_failures += 1
+                    nlu_fail_state.failed_turns += 1
+                    if nlu_fail_state.nlu_failures >= settings.escalation_nlu_failure_threshold:
+                        if can_offer_proactive_escalation(nlu_fail_state):
+                            offer_escalation(nlu_fail_state, reason="not_understood")
+                            fallback_key = ResponseKey.ESCALATION_OFFER_TECHNICAL
+                        else:
+                            fallback_key = ResponseKey.TECHNICAL_UNAVAILABLE
+                        fallback_response = build_localized_response(
+                            event,
+                            nlu_fail_state,
+                            fallback_key,
+                            ResponseType.WORKFLOW_UNAVAILABLE,
+                        )
+                        if state_manager.update_state(nlu_fail_state, owner_token=owner_token):
+                            await _deliver_and_cache_response(
+                                websocket,
+                                call_session_id=call_session_id,
+                                message_id=event.message_id,
+                                event_type=event.event.value,
+                                response=fallback_response,
+                                rollback_state=pre_turn_state,
+                                owner_token=owner_token,
+                            )
+                            continue
+                    state_manager.update_state(nlu_fail_state, owner_token=owner_token)
                     await _send_error(
                         websocket,
                         call_session_id=call_session_id,

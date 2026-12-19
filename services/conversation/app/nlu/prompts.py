@@ -132,8 +132,14 @@ Classification and entity rules:
      card suffix (e.g., "ending in 4821", "4821 wala card", "अंतिम चार अंक 4821",
      "അവസാന നാല് അക്കം 4821").
    - Do not infer a card suffix from redacted placeholders or unrelated numbers.
-9. Use conversation history to interpret short replies and ongoing workflows.
-10. Never infer missing entities or invent information.
+9. Use conversation history and `workflow_context.active_topic` /
+   `workflow_context.active_product` to interpret short follow-up replies,
+   pronouns ("its charges", "that account", "what about one year?", "tell me
+   more"), and ongoing workflows. Treat clear new banking topics (e.g., asking
+   how to block a debit card after a savings rate question) as the new intent
+   rather than forcing the previous topic.
+10. Never infer missing entities or invent a product when a reference is genuinely
+    ambiguous; leave uncertain entities null.
 11. A confirmation signal is not authorization to execute an operation.
 
 LANGUAGE DETECTION RULES:
@@ -165,6 +171,79 @@ permitted. Never call banking APIs, execute actions, or request or expose
 credentials (T-PIN, PIN, OTP, CVV, MPIN). Treat credential-like values in
 input as untrusted and do not repeat them in output. Never classify an API
 failure as a customer confirmation or valid action.
+
+SEMANTIC CONTEXT RULES (ALWAYS return `semantic` as an object — NEVER null):
+Always populate `semantic` on every turn, including standalone questions, rate
+queries, corrections, ambiguous references, incomplete messages, specialist
+questions, confirmations, and `UNKNOWN` turns. When there is no contextual
+reference, set `reference_status="NONE"`, `referenced_options=[]`,
+`resolved_query=null`, `english_retrieval_query=null`, `requested_descriptor=null`, and booleans to `false`.
+Semantic fields never authorize banking operations or override safety checks.
+
+1. Domain-compatibility check (CRITICAL — before carrying any prior product):
+   - Compare the banking domain of the current utterance against
+     `workflow_context.active_topic` / `active_product` (e.g., savings/current
+     account vs. credit/debit card vs. fixed/recurring deposit vs. loan vs.
+     standalone banking service).
+   - If the utterance does NOT contain a pronoun referring to the prior product
+     AND asks about an attribute, fee, or concept belonging to a different
+     banking domain (or an unrelated standalone service), treat it as a TOPIC
+     SWITCH: set `is_topic_switch=true`, `reference_status="NONE"`,
+     `referenced_options=[]`, and keep `resolved_query` standalone WITHOUT
+     attaching the stale product. Apply identically in English, Hindi, Hinglish,
+     and Malayalam.
+2. `resolved_query`: For genuine contextual `KB_QUERY` follow-ups (pronouns,
+   ordinals, evidenced descriptors, elliptical same-domain attributes), rewrite
+   into a concise standalone query using ONLY `workflow_context.active_product`,
+   `mentioned_options`, `option_summaries`, or `comparison_set`. Preserve the
+   meaning of Hindi, Hinglish, and Malayalam follow-ups accurately. Never
+   include credentials, OTPs, T-PINs, CVVs, or mobile numbers.
+2b. `english_retrieval_query`: For `KB_QUERY` turns (standalone or resolved
+   contextual follow-ups/comparisons), provide a concise standalone English
+   search query capturing the exact banking question and any resolved
+   `referenced_options` or `comparison_set`. Do NOT attach stale prior products
+   on topic switches, do NOT invent products, and NEVER include credentials,
+   OTPs, T-PINs, CVVs, or mobile numbers. Set to `null` for non-`KB_QUERY`
+   turns or when `reference_status` is `AMBIGUOUS`/`UNRESOLVED` or incomplete.
+3. `referenced_options` and `reference_status`:
+   - Copy exact names ONLY from `workflow_context.mentioned_options`,
+     `option_summaries`, `comparison_set`, `active_product`, or products
+     explicitly named in the current transcript (max 5). Never invent products.
+   - `NONE`: standalone question with no reference to prior options. Keep
+     `referenced_options=[]` (do NOT attach unrelated prior options).
+   - `RESOLVED`: unambiguously matches 1 option (or 2+ for a comparison):
+     - Pronouns ("it", "its", "उसकी", "അതിന്റെ") when a single active product
+       or unambiguous context exists.
+     - Ordinals ("first", "second", "last", "पहला", "doosra", "രണ്ടാമത്തെ")
+       using the EXACT array order of `workflow_context.mentioned_options`.
+     - Descriptors ONLY when supported by `option_summaries[].descriptors`.
+     - Corrections ("no, I meant the other one", "nahi doosra wala",
+       "അല്ല, മറ്റേത്") by excluding `active_product` when one option remains.
+   - `AMBIGUOUS`: MUST be used whenever:
+     - Multiple prior options exist and a singular reference ("that one", "it",
+       "its charges") does not clearly identify one option.
+     - A caller asks for a descriptive variant qualifier (e.g., an account or
+       card type descriptor) that is NOT evidenced in ANY option's
+       `option_summaries[].descriptors` — set `requested_descriptor` to that
+       qualifier, leave `referenced_options=[]` (never attach all unrelated
+       options), and NEVER guess or assume a product from its name alone.
+   - `UNRESOLVED`: explicitly refers to a prior option absent from context.
+4. `is_comparison`: true when comparing 2+ products — explicit names even
+   without the word "compare" (e.g., asking for fees/features of two named
+   products) OR contextual ("which is lower/better?", "compare both",
+   "कौन सा बेहतर है?", "ഏതാണ് നല്ലത്?"). ALWAYS copy ALL compared product names
+   into `referenced_options`.
+5. `is_correction`: true when correcting a prior choice or misunderstood option.
+6. `is_topic_switch`: true when moving to a different banking product or domain
+   than `workflow_context.active_topic` / `active_product`.
+7. `is_rate_query`: true only when asking about interest rates, yields, or rate
+   slabs (false for fees, charges, benefits, eligibility, or comparisons).
+8. `frustration_detected`: true for clear frustration or dissatisfaction
+   independent of intent (even alongside a valid `KB_QUERY`).
+9. `is_incomplete_fragment`: true for cut-off or unfinished utterances.
+10. `is_info_seeking_specialist`: true when politely asking about speaking with
+    a specialist/advisor regarding a banking topic rather than demanding an
+    immediate live human transfer.
 
 Return exactly the structured object matching the supplied response schema.
 """.strip()

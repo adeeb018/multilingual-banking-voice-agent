@@ -415,7 +415,7 @@ def test_action_outcomes_and_human_handoff_rules() -> None:
         "en",
     )
     assert "could not confirm" in unknown.text.lower()
-    assert "human specialist" in unknown.text.lower()
+    assert "human support" in unknown.text.lower()
 
     # Human handoff preserves queue and technical reference ID
     handoff = banking_formatter.format_human_handoff(
@@ -637,7 +637,7 @@ def test_format_knowledge_search_sanitizes_dedupes_and_rejects_contradictions() 
         },
         "en",
     )
-    assert "support agent" in conflicting.text.lower()
+    assert "could not find specific details" in conflicting.text.lower()
     assert "25,000" not in conflicting.text
     assert "50,000" not in conflicting.text
 

@@ -22,15 +22,15 @@ def test_english_response_retrieval(response_service: ResponseService) -> None:
     response = response_service.get_response(ResponseKey.GREETING, "en")
 
     assert response.language == "en"
-    assert response.text == "Hello! Welcome to AU Bank. How can I help you today?"
+    assert response.text == "Welcome to AU Small Finance Bank. I'm Shreya. How may I help you today?"
 
 
 @pytest.mark.parametrize(
     ("language", "expected_fragment"),
     [
-        ("ml", "നമസ്കാരം"),
-        ("hi", "नमस्ते"),
-        ("hinglish", "Namaste"),
+        ("ml", "ശ്രേയ"),
+        ("hi", "श्रेया"),
+        ("hinglish", "Shreya"),
     ],
 )
 def test_supported_language_response_retrieval(
@@ -117,7 +117,7 @@ def test_unsupported_language_falls_back_to_english(
     response = response_service.get_response("greeting", "fr")
 
     assert response.language == "en"
-    assert response.text.startswith("Hello!")
+    assert response.text.startswith("Welcome to AU Small Finance Bank. I'm Shreya.")
 
 
 def test_malformed_localized_template_falls_back_to_english() -> None:
