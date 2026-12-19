@@ -5,6 +5,7 @@ const formatTime = (stamp) => new Date(stamp).toLocaleTimeString([], { hour: '2-
 const ms = (value) => value == null ? '—' : value + ' ms'
 
 function callerText(packet) {
+  if (packet.event === 'verification_result') return packet.verified ? 'T-PIN verified on keypad' : 'Keypad verification failed'
   if (packet.type === 'dtmf_verification') return packet.verified ? 'T-PIN verified on keypad' : 'Keypad verification failed'
   if (packet.type === 'app_approval') return packet.approved ? 'Mobile approval accepted' : 'Mobile approval denied'
   return packet.transcript || 'No speech detected'
@@ -25,8 +26,8 @@ export default function Transcript({ turns, active }) {
     <section className="panel transcript">
       <h2 className="panel-title"><MessageSquareText size={18} /> Live transcript <span className="pill quiet">Redacted</span></h2>
       <div className="telemetry">
-        <div><span>TTFA</span><strong>{ms(audioTurn?.outgoing.ttfa_ms)}</strong></div>
-        <div><span>Turn latency</span><strong>{ms(audioTurn?.outgoing.turn_latency_ms)}</strong></div>
+        <div><span>TTFA</span><strong>{ms(audioTurn?.outgoing?.ttfa_ms)}</strong></div>
+        <div><span>Turn latency</span><strong>{ms(audioTurn?.outgoing?.turn_latency_ms)}</strong></div>
         <div><span>Turns</span><strong>{turns.length}</strong></div>
       </div>
       <div className="messages" ref={feed} role="log" aria-label="Redacted transcript">
@@ -35,7 +36,7 @@ export default function Transcript({ turns, active }) {
           <h3>{active ? 'Ready for your first turn' : 'Waiting for a call'}</h3>
           <p>{active ? 'Use the mic or select a test utterance.' : 'Start a call to open the caller console.'}</p>
         </div>}
-        {turns.map(({ id, incoming, outgoing, stamp }) => (
+        {turns.map(({ id, incoming, outgoing, stamp, failed }) => (
           <div className="exchange" key={id}>
             {incoming && <div className="message">
               <div className="avatar caller-avatar"><UserRound size={16} /></div>
@@ -51,14 +52,14 @@ export default function Transcript({ turns, active }) {
                 </div>}
               </div>
             </div>}
-            <div className="message">
+            {outgoing ? <div className="message">
               <div className="avatar agent-avatar"><Headset size={17} /></div>
               <div className="message-content">
                 <div className="message-meta"><strong>Agent</strong><time dateTime={stamp}>{formatTime(stamp)}</time></div>
                 <div className="bubble agent-bubble">{outgoing.spoken_response}</div>
                 <div className="tags"><span className="pill green">{outgoing.decision || outgoing.action}</span></div>
               </div>
-            </div>
+            </div> : <p className="muted small">{failed ? 'Section B did not return a reply.' : 'Waiting for Section B…'}</p>}
           </div>
         ))}
       </div>

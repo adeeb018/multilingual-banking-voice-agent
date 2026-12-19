@@ -15,10 +15,24 @@ export const initialBank = () => ({
   after_pin: null, pending: null, transfer: null,
 })
 
+const cardSuffixCue = /\bcard\s+(?:(?:block|ब्लॉक)\s+(?:करो|करें|kar\s+do)\s+)?(?:ending(?:\s+(?:in|with))?|last\s+(?:four|4)(?:\s+digits?)?(?:\s+(?:is|are))?|(?:जो\s+)?end\s+हो\s+रहा\s+है)[\s,:-]*$/iu
+const englishDigits = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine']
+
+function redactNumber(match, offset, transcript) {
+  if (!cardSuffixCue.test(transcript.slice(0, offset))) return '[REDACTED]'
+  const numeric = match.replace(/[\s.,-]+/g, '')
+    .replace(/[०-९]/g, (digit) => String(digit.charCodeAt(0) - '०'.charCodeAt(0)))
+  if (/^[0-9]{4}$/.test(numeric)) return numeric
+  const words = match.toLowerCase().split(/[\s,-]+/)
+  if (words.length !== 4 || words.some((word) => !englishDigits.includes(word))) return '[REDACTED]'
+  return words.map((word) => englishDigits.indexOf(word)).join('')
+}
+
 export function redact(value) {
   return value
-    .replace(/(?:\p{Nd}[\s.,-]*){3}\p{Nd}(?:[\s.,-]*\p{Nd})*/gu, '[REDACTED]')
-    .replace(/(?<!\p{L})(?:(?:one|two|three|four|five|six|seven|eight|nine|zero|ek|do|teen|char|chaar|paanch|che|saat|aath|nau|एक|दो|तीन|चार|पाँच|छह|सात|आठ|नौ|ಶೂನ್ಯ|ಒಂದು|ಎರಡು|ಮೂರು|ನಾಲ್ಕು|ஒன்று|இரண்டு|மூன்று|நான்கு)[\s,-]+){3,}(?:one|two|three|four|five|six|seven|eight|nine|zero|ek|do|teen|char|chaar|paanch|che|saat|aath|nau|एक|दो|तीन|चार|पाँच|छह|सात|आठ|नौ|ಶೂನ್ಯ|ಒಂದು|ಎರಡು|ಮೂರು|ನಾಲ್ಕು|ஒன்று|இரண்டு|மூன்று|நான்கு)(?!\p{L})/giu, '[REDACTED]')
+    .replace(/(?:\p{Nd}[\s.,-]*){3}\p{Nd}(?:[\s.,-]*\p{Nd})*/gu, redactNumber)
+    .replace(/(?<!\p{L})(?:(?:one|two|three|four|five|six|seven|eight|nine|zero|ek|do|teen|char|chaar|paanch|che|saat|aath|nau|एक|दो|तीन|चार|पाँच|छह|सात|आठ|नौ|ಶೂನ್ಯ|ಒಂದು|ಎರಡು|ಮೂರು|ನಾಲ್ಕು|ஒன்று|இரண்டு|மூன்று|நான்கு)[\s,-]+){3,}(?:one|two|three|four|five|six|seven|eight|nine|zero|ek|do|teen|char|chaar|paanch|che|saat|aath|nau|एक|दो|तीन|चार|पाँच|छह|सात|आठ|नौ|ಶೂನ್ಯ|ಒಂದು|ಎರಡು|ಮೂರು|ನಾಲ್ಕು|ஒன்று|இரண்டு|மூன்று|நான்கு)(?!\p{L})/giu, redactNumber)
+    .replace(/\bcard\s+(?:जो\s+)?end\s+हो\s+रहा\s+है[\s,:-]*(\d{4})(?![\s.,-]*\d)/giu, 'card ending in $1')
 }
 
 const reply = (state, action, text) => ({ state, action, text })
