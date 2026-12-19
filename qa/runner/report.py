@@ -8,6 +8,31 @@ from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 
+from qa.runner.suite import JOURNEY_CODES, LANGUAGE_CODES
+
+
+def summarize_outcomes(cases: list[dict]) -> dict:
+    """Count every case, including blocked and skipped outcomes, within each group."""
+    counts = Counter(case["status"] for case in cases)
+    statuses = ("passed", "failed", "blocked", "skipped")
+    journeys = {code: name for name, code in JOURNEY_CODES.items()}
+    languages = {code: name for name, code in LANGUAGE_CODES.items()}
+    by_journey = {}
+    by_language = {}
+    for case in cases:
+        parts = case["case_id"].split("-")
+        journey = journeys.get(parts[1], "unknown") if len(parts) == 4 else "unknown"
+        language = languages.get(parts[2], "unknown") if len(parts) == 4 else "unknown"
+        for groups, group in ((by_journey, journey), (by_language, language)):
+            groups.setdefault(group, Counter())[case["status"]] += 1
+    return {
+        "counts": {status: counts[status] for status in statuses},
+        "by_journey": {group: {status: count[status] for status in statuses}
+                       for group, count in sorted(by_journey.items())},
+        "by_language": {group: {status: count[status] for status in statuses}
+                        for group, count in sorted(by_language.items())},
+    }
+
 
 def suite_digest(qa_dir: Path, suite: str) -> str:
     digest = hashlib.sha256()
@@ -20,7 +45,7 @@ def suite_digest(qa_dir: Path, suite: str) -> str:
 
 
 def summarize(results, qa_dir: Path, suite: str, mode: str, execution_mode: str) -> dict:
-    counts = Counter(result.status for result in results)
+    cases = [result.model_dump(mode="json") for result in results]
     latencies = sorted(
         reply.latency_ms for result in results if result.replay
         for reply in result.replay.replies if reply.latency_ms is not None
@@ -43,7 +68,7 @@ def summarize(results, qa_dir: Path, suite: str, mode: str, execution_mode: str)
         "model": os.getenv("QA_MODEL"),
         "environment": os.getenv("QA_ENVIRONMENT"),
         "suite_sha256": suite_digest(qa_dir, suite),
-        "counts": {status: counts[status] for status in ("passed", "failed", "blocked", "skipped")},
+        **summarize_outcomes(cases),
         "transcript_roundtrip_ms": {"samples": len(latencies), "p50": percentile(.50), "p95": percentile(.95)},
-        "cases": [result.model_dump(mode="json") for result in results],
+        "cases": cases,
     }

@@ -205,6 +205,19 @@ def test_successful_mobile_identification_flow_without_exposing_raw_number(
                     masked_mobile="71XXXXXX69",
                 ),
             )
+        if request.method == "POST" and request.url.path == "/control":
+            payload = json.loads(request.content)
+            assert payload["operation"] == "get_accounts_summary"
+            assert payload["turn_id"] == "t2"
+            assert "7107420369" not in request.content.decode()
+            return httpx.Response(
+                200,
+                json={
+                    "status": "requires",
+                    "requires": "auth_level",
+                    "required_auth_level": AuthLevel.L2_VERIFIED.value,
+                },
+            )
         raise AssertionError(f"Unexpected request: {request.method} {request.url}")
 
     client, requests = _mock_control(handler)
@@ -233,8 +246,8 @@ def test_successful_mobile_identification_flow_without_exposing_raw_number(
             )
         )
         turn2 = ws.receive_json()
-        assert turn2["response_type"] == "clarification"
-        assert "71XXXXXX69" in turn2["spoken_response"]
+        assert turn2["response_type"] == "verification_required"
+        assert "keypad" in turn2["spoken_response"]
         assert "7107420369" not in turn2["spoken_response"]
 
         final_state = state_manager.get_state("CS-IDENT")
@@ -242,7 +255,9 @@ def test_successful_mobile_identification_flow_without_exposing_raw_number(
         assert final_state.auth_status == "L1"
         assert final_state.identified is True
         assert final_state.masked_mobile == "71XXXXXX69"
-        assert final_state.current_step == "completed"
+        assert final_state.current_step == "awaiting_verification"
+        assert final_state.pending_control_request is not None
+        assert final_state.pending_control_request.origin_turn_id == "t2"
 
         # Raw mobile number must never exist in conversation state or history.
         serialized_state = final_state.model_dump_json()
@@ -257,6 +272,7 @@ def test_successful_mobile_identification_flow_without_exposing_raw_number(
         ("GET", "/sessions/CS-IDENT"),  # personal banking check
         ("POST", "/sessions/CS-IDENT/identify"),  # identification
         ("GET", "/sessions/CS-IDENT"),  # post-identify authoritative validation
+        ("POST", "/control"),  # resume original balance request
     ]
 
 

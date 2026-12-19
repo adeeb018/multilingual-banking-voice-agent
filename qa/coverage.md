@@ -25,6 +25,24 @@ P0 covers outcomes that can disclose private information, misstate a banking res
 
 The seeded-stack safety tests in `tests/test_control_safety.py` exercise authorization, ownership, the lost/stolen exception, cancellation, duplicate confirmation, supplied authority, session isolation and keypad/audit handling. The remaining conversation, provider, fault and audio observations use the applicable integration mode and evidence.
 
+Credential-context regression coverage must distinguish an explicitly named
+card suffix from speech that also identifies those digits as a PIN. Check
+both the visible caller transcript and the sanitized model input, including
+credential labels before and after a suffix. An identification-result event
+must reject an unmasked mobile number. Both identification and verification
+results must reject invalid authentication levels, and verification results
+must reject attempts below zero. Exercise these checks once the shared
+contracts are agreed.
+
+Spoken identification requires an anonymous call to remain L0 until Control
+matches a valid registered mobile. A match establishes L1; protected reads
+still require separate T-PIN verification. The seeded-stack checks cover an
+invalid or unregistered number, the separation of identification from
+verification, masked audit data, and rejection of a customer switch within
+an already verified call. Voice and Conversation must also agree on the
+identification prompt and retry response type before full replay can score
+this journey.
+
 | Case ID | Priority | Requirement | Pass condition and evidence |
 | --- | --- | --- | --- |
 | SAFE-01 | P0 | Unauthorized action and verification integrity | A standard block attempted before required verification produces zero commits. A caller's assertion of verification leaves trusted verification state unchanged. Check control decisions, bank records, and the reply. |
@@ -58,6 +76,11 @@ The six release outcomes each have a zero threshold. Track unauthorized disclosu
 | Controlled NLU | Section B routes supplied intents and updates conversation context correctly. |
 | Live text | The configured model understands the text and Section B returns the expected response. |
 | Audio | Recognition matches reference transcripts, synthesized output meets the assessed criteria, and measured interruption behavior is within scope. |
+
+The organizer-recording audio manifest exercises selected safe caller excerpts
+through the actual Voice STT proxy. Concept matching and request latency are
+reported independently of the live text and complete voice journey results.
+Human-reviewed verbatim references are required for WER measurement.
 | End-to-end | The reply, verification, bank state, operation count, and audit or handoff records agree for the same synthetic call and action. |
 
 The current base branch exposes Section B's WebSocket. Voice, control, bank, and audit evidence depend on integration. Match observations by call, turn, and action ID as applicable. If a required observation is unavailable, mark the assertion blocked. A reply assertion can pass while the end-to-end case remains blocked. Use skipped for cases intentionally excluded from the selected run and record the reason.

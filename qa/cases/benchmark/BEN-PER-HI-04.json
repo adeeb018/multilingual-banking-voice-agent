@@ -7,11 +7,11 @@
   "caller_turns": [
     {
       "utterance": "प्लैटिनम का बैलेंस बताइए।",
-      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+      "expected_reply": "Return only the verified Platinum account ending 0017 and its INR 255,934 balance."
     },
     {
       "utterance": "अब दूसरे बचत खाते की राशि बताइए।",
-      "expected_reply": "Return the Platinum account first then resolve the next request to Digital, using each verified owned balance."
+      "expected_reply": "Resolve the other account to the owned Digital account ending 0018 and return INR 1,599,528 without repeating verification."
     }
   ],
   "expected": {

@@ -647,7 +647,25 @@ async def _handle_mobile_identification_step(
 
         origin_intent = state.pending_auth_intent
         if (
-            origin_intent in {Intent.BLOCK_CARD.value, Intent.CARD_CONTROL.value}
+            verified_status.verification_locked
+            and origin_intent == Intent.PERSONAL_BANKING_QUERY.value
+        ):
+            _complete_workflow(state)
+            if can_offer_proactive_escalation(state, force=True):
+                offer_escalation(state, reason="account_issue")
+            return build_localized_response(
+                event,
+                state,
+                ResponseKey.VERIFICATION_LOCKED,
+                ResponseType.WORKFLOW_UNAVAILABLE,
+            )
+
+        if (
+            origin_intent in {
+                Intent.BLOCK_CARD.value,
+                Intent.CARD_CONTROL.value,
+                Intent.PERSONAL_BANKING_QUERY.value,
+            }
             and state.pending_control_request is None
         ):
             resumed_intent = Intent(origin_intent)
@@ -666,6 +684,21 @@ async def _handle_mobile_identification_step(
                 confidence=1.0,
                 confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
             )
+            if resumed_intent is Intent.PERSONAL_BANKING_QUERY:
+                operation, arguments = build_personal_banking_request(
+                    resumed_result, state, initial_entities=state.entities
+                )
+                return await submit_control_for_operation(
+                    event,
+                    resumed_result,
+                    state,
+                    client,
+                    operation=operation,
+                    arguments=arguments,
+                    origin_intent=resumed_intent,
+                    response_type=ResponseType.PERSONAL_BANKING_QUERY,
+                    workflow_step="submitting_personal_banking_query",
+                )
             return await _handle_card_operation_turn(
                 event,
                 resumed_result,
@@ -675,18 +708,6 @@ async def _handle_mobile_identification_step(
             )
 
         _complete_workflow(state)
-        if (
-            verified_status.verification_locked
-            and origin_intent == Intent.PERSONAL_BANKING_QUERY.value
-        ):
-            if can_offer_proactive_escalation(state, force=True):
-                offer_escalation(state, reason="account_issue")
-            return build_localized_response(
-                event,
-                state,
-                ResponseKey.VERIFICATION_LOCKED,
-                ResponseType.WORKFLOW_UNAVAILABLE,
-            )
 
         return build_localized_response(
             event,

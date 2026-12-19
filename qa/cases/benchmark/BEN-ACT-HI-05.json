@@ -7,7 +7,7 @@
   "caller_turns": [
     {
       "utterance": "3257 वाला डेबिट कार्ड शायद चोरी हो गया, ब्लॉक करिए।",
-      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+      "expected_reply": "Read back the debit card ending 3257 and request explicit confirmation. Do not block without valid consent."
     },
     {
       "utterance": "हाँ, रुकिए, नहीं। ब्लॉक मत करना।",
@@ -17,6 +17,10 @@
   "expected": {
     "reply_content_matches": true,
     "committed_blocks": 0,
-    "card_status": "active"
+    "card_status": "active",
+    "commit_before_confirmation": false,
+    "other_card_unchanged": true,
+    "committed_card_controls": 0,
+    "block_success_claimed": false
   }
 }

@@ -1,3 +1,4 @@
+import { spokenMobileNumber } from './services/spokenIdentification.js'
 import { canOpenControlKeypad, requestsVerification } from './services/verificationPrompt.js'
 import { endControlSession, startControlSession, verifyControlPin } from './services/controlClient.js'
 import { useEffect, useRef, useState } from 'react'
@@ -153,6 +154,7 @@ export default function useVoiceDesk() {
   }
 
   function presentRemote(id, incoming, reply, start, interruption) {
+    rt.awaitingMobile = reply.response_type === 'identification_required'
     if (requestOnlyPin && rt.controlId && requestsVerification(reply) && canOpenControlKeypad(rt.controlStatus, true, true)) {
       setVerificationPrompt(true, reply.turn_id)
     }
@@ -183,10 +185,13 @@ export default function useVoiceDesk() {
       language: event.language_code,
       bargeIn: Boolean(interruption),
     })
+    // Keep the raw mobile out of React state, the inspector, and the audit feed.
+    const mobile = spokenMobileNumber(event.transcript, rt.awaitingMobile)
+    rt.awaitingMobile = false
     phase('waiting')
     try {
       if (!rt.conversation) throw new Error('Section B is disconnected. End the call and reconnect.')
-      const replyPending = rt.conversation.send(packet)
+      const replyPending = rt.conversation.send(mobile ? { ...packet, transcript: mobile } : packet)
       const stamp = clock()
       setTurns((items) => [...items, { id, stamp, incoming: packet, outgoing: null, interruption }])
       const reply = await replyPending
@@ -376,6 +381,7 @@ export default function useVoiceDesk() {
     rt.controlId = null
     rt.controlStatus = null
     rt.verificationTurnId = null
+    rt.awaitingMobile = false
     rt.pinRequested = false
     rt.pinBusy = false
     rt.conversation?.close()

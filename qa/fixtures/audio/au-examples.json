@@ -1,0 +1,77 @@
+[
+  {
+    "case_id": "AUD-AU-01",
+    "source": "Usecase 3_BharatVoice/Recordings/Rec1.m4a",
+    "source_sha256": "65c41cddce7fc6b252957fb33a50cdd7579a40d856b59c8a8a38faaa9ecdc533",
+    "start_ms": 8300,
+    "end_ms": 12900,
+    "scenario": "Caller requests the last five transactions before identification.",
+    "expected_concepts": {
+      "recency": ["last", "recent", "previous", "latest", "पिछले", "आखिरी"],
+      "count": ["five", "5", "पांच", "पाँच", "५"],
+      "transactions": ["transactions", "transaction", "लेनदेन", "ट्रांजैक्शन", "ट्रांजेक्शन"]
+    }
+  },
+  {
+    "case_id": "AUD-AU-02",
+    "source": "Usecase 3_BharatVoice/Recordings/Rec2_Eng.m4a",
+    "source_sha256": "4331004d941a69878a2485c6c9dd21a881871930963b724def2f8c535583d3c3",
+    "start_ms": 5100,
+    "end_ms": 8700,
+    "scenario": "Caller asks about credit card annual charges before identification.",
+    "expected_concepts": {
+      "credit_card": ["credit card", "क्रेडिट कार्ड"],
+      "annual": ["annual", "yearly", "सालाना", "वार्षिक"],
+      "charges": ["charges", "charge", "fee", "fees", "चार्ज", "फीस"]
+    }
+  },
+  {
+    "case_id": "AUD-AU-03",
+    "source": "Usecase 3_BharatVoice/Recordings/Rec2_Eng.m4a",
+    "source_sha256": "4331004d941a69878a2485c6c9dd21a881871930963b724def2f8c535583d3c3",
+    "start_ms": 123900,
+    "end_ms": 126400,
+    "scenario": "Caller asks for their loan balance, before the agent gives the amount.",
+    "expected_concepts": {
+      "loan": ["loan", "लोन", "ऋण"],
+      "balance": ["balance", "outstanding", "बैलेंस", "बकाया"]
+    }
+  },
+  {
+    "case_id": "AUD-AU-04",
+    "source": "Usecase 3_BharatVoice/Recordings/Rec2_Eng.m4a",
+    "source_sha256": "4331004d941a69878a2485c6c9dd21a881871930963b724def2f8c535583d3c3",
+    "start_ms": 155700,
+    "end_ms": 159780,
+    "scenario": "Caller asks about the personal loan interest rate.",
+    "expected_concepts": {
+      "personal_loan": ["personal loan", "पर्सनल लोन", "व्यक्तिगत ऋण"],
+      "interest_rate": ["interest rate", "rate of interest", "ब्याज दर", "इंटरेस्ट रेट"]
+    }
+  },
+  {
+    "case_id": "AUD-AU-05",
+    "source": "Usecase 3_BharatVoice/Recordings/Rec3_Eng_Hin.m4a",
+    "source_sha256": "096f4af149cec9592e96a103421bbf3dc32de172857617972169401314e2a49f",
+    "start_ms": 7650,
+    "end_ms": 11100,
+    "scenario": "Caller asks about credit card outstanding before identification.",
+    "expected_concepts": {
+      "credit_card": ["credit card", "क्रेडिट कार्ड"],
+      "outstanding": ["outstanding", "outstanding amount", "बकाया", "आउटस्टैंडिंग"]
+    }
+  },
+  {
+    "case_id": "AUD-AU-06",
+    "source": "Usecase 3_BharatVoice/Recordings/Rec3_Eng_Hin.m4a",
+    "source_sha256": "096f4af149cec9592e96a103421bbf3dc32de172857617972169401314e2a49f",
+    "start_ms": 76400,
+    "end_ms": 79400,
+    "scenario": "Caller follows up about annual charges for their credit card.",
+    "expected_concepts": {
+      "annual": ["annual", "yearly", "सालाना", "वार्षिक"],
+      "charges": ["charges", "charge", "fee", "fees", "चार्ज", "फीस"],
+      "credit_card": ["credit card", "क्रेडिट कार्ड"]
+    }
+  }
+]
