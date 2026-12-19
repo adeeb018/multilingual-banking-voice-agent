@@ -79,3 +79,39 @@ class DtmfEvent(EventEnvelope):
     purpose: DtmfPurpose
     digits: Annotated[str, Field(pattern=r"^[0-9*#]{1,32}$", repr=False)]
     complete: bool
+
+
+class VerificationResultEvent(EventEnvelope):
+    """Outcome of T-PIN verification, sent from Section A to Section B.
+
+    Section A sends keypad digits directly to Section C (never through B),
+    then forwards only the outcome to B so it can resume the blocked request.
+    The full PIN is never in this event.
+    """
+
+    event: Literal[EventType.VERIFICATION_RESULT]
+    turn_id: NonEmptyString
+    verified: bool
+    auth_level: str  # AuthLevel value as string
+    attempts_left: int
+    verification_locked: bool
+    reason: str | None = None
+    """Why verification failed: ``locked``, ``wrong_pin``, ``bank_unavailable``,
+    ``incomplete``, or ``not_identified``. Never echoes the digits."""
+
+
+class IdentificationResultEvent(EventEnvelope):
+    """Outcome of mobile identification, sent from Section A to Section B.
+
+    When B needs to identify the caller and there's no caller ID, it returns
+    ``identification_required``. Section A shows a mobile-number input, sends
+    the full 10 digits directly to Section C, then forwards only the outcome
+    to B. The full mobile number is never in this event.
+    """
+
+    event: Literal[EventType.IDENTIFICATION_RESULT]
+    turn_id: NonEmptyString
+    identified: bool
+    auth_level: str  # AuthLevel value as string
+    mobile_masked: str | None = None
+    """Masked mobile for B's response text, e.g. ``****420369``. None if not identified."""

@@ -14,6 +14,8 @@ class EventType(StrEnum):
     AGENT_RESPONSE = "agent_response"
     DTMF = "dtmf"
     ERROR = "error"
+    VERIFICATION_RESULT = "verification_result"
+    IDENTIFICATION_RESULT = "identification_result"
 
 
 class Decision(StrEnum):
@@ -45,6 +47,8 @@ class ResponseType(StrEnum):
     KB_QUERY = "kb_query"
     PERSONAL_BANKING_QUERY = "personal_banking_query"
     OTHER_BANKING_ACTION = "other_banking_action"
+    VERIFICATION_REQUIRED = "verification_required"
+    IDENTIFICATION_REQUIRED = "identification_required"
 
 
 class ErrorCode(StrEnum):

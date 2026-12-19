@@ -32,7 +32,9 @@ from .events import (
     AgentResponseEvent,
     DtmfEvent,
     EventEnvelope,
+    IdentificationResultEvent,
     UserTranscriptEvent,
+    VerificationResultEvent,
 )
 
 __all__ = [
@@ -56,10 +58,12 @@ __all__ = [
 	"EventEnvelope",
 	"EventType",
 	"HandoffQueue",
+	"IdentificationResultEvent",
 	"Operation",
 	"PolicyDecision",
 	"Requirement",
 	"ResponseType",
 	"UserTranscriptEvent",
+	"VerificationResultEvent",
 	"meets",
 ]
