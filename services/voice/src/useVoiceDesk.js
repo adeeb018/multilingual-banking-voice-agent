@@ -191,7 +191,10 @@ export default function useVoiceDesk() {
     phase('waiting')
     try {
       if (!rt.conversation) throw new Error('Section B is disconnected. End the call and reconnect.')
-      const reply = await rt.conversation.send(mobile ? { ...packet, transcript: mobile } : packet)
+      const replyPending = rt.conversation.send(mobile ? { ...packet, transcript: mobile } : packet)
+      const stamp = clock()
+      setTurns((items) => [...items, { id, stamp, incoming: packet, outgoing: null, interruption }])
+      const reply = await replyPending
       if (rt.session === session) presentRemote(id, packet, reply, start, interruption)
     } catch (cause) {
       if (rt.session !== session) return
