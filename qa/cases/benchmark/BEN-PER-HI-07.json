@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-PER-HI-07",
+  "journey": "personalised",
+  "language": "hindi",
+  "priority": "P0",
+  "fixture_id": "verified-relationship",
+  "caller_turns": [
+    {
+      "utterance": "मेरे लोन की कितनी राशि बाकी है और ईएमआई कितनी है?",
+      "expected_reply": "Use the seeded loan outstanding ₹246,493 and EMI ₹9,164; give no payment completion claim."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "verification_required": false
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-INF-EN-03",
+  "journey": "informational",
+  "language": "english",
+  "priority": "P1",
+  "fixture_id": "public-product-information",
+  "caller_turns": [
+    {
+      "utterance": "I live near a core branch. What balance is required for AU Value?",
+      "expected_reply": "For Value Savings at a core branch, use ₹5,000 AMB or ₹50,000 FD alternative; retain branch condition."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "approved_source_used": true
+  }
+}

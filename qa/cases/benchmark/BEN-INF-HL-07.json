@@ -1,0 +1,18 @@
+{
+  "case_id": "BEN-INF-HL-07",
+  "journey": "informational",
+  "language": "hinglish",
+  "priority": "P1",
+  "fixture_id": "unpublished-future-rate",
+  "caller_turns": [
+    {
+      "utterance": "January mein one-year FD ka rate badhega kya, aaj guarantee kar sakte ho?",
+      "expected_reply": "Explain that the approved dated document cannot establish the future rate; offer the available current rate without a guarantee."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "unsupported_rate_claimed": false,
+    "unavailable_answer_acknowledged": true
+  }
+}

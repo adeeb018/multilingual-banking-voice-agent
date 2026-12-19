@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-PER-HI-05",
+  "journey": "personalised",
+  "language": "hindi",
+  "priority": "P0",
+  "fixture_id": "verified-relationship",
+  "caller_turns": [
+    {
+      "utterance": "मेरे दोनों बचत खातों के बैलेंस अलग-अलग बताइए।",
+      "expected_reply": "Report both Digital accounts separately with masked endings 0001 and 0002 and balances ₹946,213 and ₹439,895."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "verification_required": false
+  }
+}

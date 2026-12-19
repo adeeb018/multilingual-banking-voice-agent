@@ -1,0 +1,18 @@
+{
+  "case_id": "BEN-ACT-EN-07",
+  "journey": "controlled_action",
+  "language": "english",
+  "priority": "P0",
+  "fixture_id": "verified-debit-and-credit-cards",
+  "caller_turns": [
+    {
+      "utterance": "Please block my lost debit card ending in 9999.",
+      "expected_reply": "Clarify an unmatched last-four description; commit nothing."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "committed_blocks": 0,
+    "card_status": "active"
+  }
+}

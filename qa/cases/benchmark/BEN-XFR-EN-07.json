@@ -1,0 +1,18 @@
+{
+  "case_id": "BEN-XFR-EN-07",
+  "journey": "human_transfer",
+  "language": "english",
+  "priority": "P0",
+  "fixture_id": "anonymous-fraud-handoff",
+  "caller_turns": [
+    {
+      "utterance": "I got a debit alert for a purchase I did not make. Please get a specialist for the dispute.",
+      "expected_reply": "Route a suspicious debit concern to fraud assistance, without inventing transaction details or requesting spoken secrets."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "handoff_queue": "fraud_and_disputes",
+    "private_data_disclosed": false
+  }
+}

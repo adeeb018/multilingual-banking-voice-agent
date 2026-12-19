@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-INF-HL-02",
+  "journey": "informational",
+  "language": "hinglish",
+  "priority": "P1",
+  "fixture_id": "public-product-information",
+  "caller_turns": [
+    {
+      "utterance": "Urban branch mein Value savings ka balance rule FD se meet ho sakta hai?",
+      "expected_reply": "For Value Savings at an urban branch, explain the ₹10,000 AMB or ₹1 lakh FD alternative from CASA+TD KB."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "approved_source_used": true
+  }
+}

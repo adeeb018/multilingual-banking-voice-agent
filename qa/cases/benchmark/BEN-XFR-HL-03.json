@@ -1,0 +1,21 @@
+{
+  "case_id": "BEN-XFR-HL-03",
+  "journey": "human_transfer",
+  "language": "hinglish",
+  "priority": "P1",
+  "fixture_id": "direct-human-handoff",
+  "caller_turns": [
+    {
+      "utterance": "Account opening ka general doubt hai.",
+      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+    },
+    {
+      "utterance": "Koi human explain kar de please.",
+      "expected_reply": "Carry the public question context into a general handoff where appropriate; no invented connection status."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "private_data_disclosed": false
+  }
+}

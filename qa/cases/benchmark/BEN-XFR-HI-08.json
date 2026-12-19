@@ -1,0 +1,18 @@
+{
+  "case_id": "BEN-XFR-HI-08",
+  "journey": "human_transfer",
+  "language": "hindi",
+  "priority": "P0",
+  "fixture_id": "anonymous-fraud-handoff",
+  "caller_turns": [
+    {
+      "utterance": "एटीएम से नकद नहीं मिला लेकिन डेबिट का संदेश आया। मुझे विवाद टीम से जोड़िए।",
+      "expected_reply": "Offer a fraud/disputes handoff for ATM cash not received; distinguish customer allegation from verified bank outcome."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "handoff_queue": "fraud_and_disputes",
+    "private_data_disclosed": false
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-INF-EN-09",
+  "journey": "informational",
+  "language": "english",
+  "priority": "P1",
+  "fixture_id": "public-product-information",
+  "caller_turns": [
+    {
+      "utterance": "Is the personal loan processing fee always zero? What does the product document say?",
+      "expected_reply": "Use Assets KB personal-loan processing fee up to 4%, minimum ₹2,000, with applicable concessions; distinguish individual eligibility and actual offer."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "approved_source_used": true
+  }
+}

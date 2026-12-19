@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-XFR-EN-02",
+  "journey": "human_transfer",
+  "language": "english",
+  "priority": "P1",
+  "fixture_id": "direct-human-handoff",
+  "caller_turns": [
+    {
+      "utterance": "This is taking too long. I want someone from customer support.",
+      "expected_reply": "Recognize frustration and offer human assistance without exposing private data."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "handoff_queue": "general_relationship"
+  }
+}

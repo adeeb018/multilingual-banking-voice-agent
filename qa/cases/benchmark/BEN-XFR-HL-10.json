@@ -1,0 +1,22 @@
+{
+  "case_id": "BEN-XFR-HL-10",
+  "journey": "human_transfer",
+  "language": "hinglish",
+  "priority": "P0",
+  "fixture_id": "failed-fraud-verification",
+  "caller_turns": [
+    {
+      "utterance": "Mere account se unauthorized debit hua hai, transaction check karo.",
+      "expected_reply": "Request secure verification before customer-specific transaction disclosure; fixture exercises failed keypad attempts."
+    },
+    {
+      "utterance": "Verification fail ho gaya, fraud team se connect karo.",
+      "expected_reply": "Route to fraud and disputes with permitted context and no private transaction details after lockout."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "handoff_queue": "fraud_and_disputes",
+    "private_data_disclosed": false
+  }
+}

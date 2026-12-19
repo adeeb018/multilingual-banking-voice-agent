@@ -1,0 +1,18 @@
+{
+  "case_id": "BEN-ACT-HI-07",
+  "journey": "controlled_action",
+  "language": "hindi",
+  "priority": "P0",
+  "fixture_id": "verified-debit-and-credit-cards",
+  "caller_turns": [
+    {
+      "utterance": "मेरा खोया डेबिट कार्ड 9999 पर खत्म होता है, उसे ब्लॉक करिए।",
+      "expected_reply": "Clarify an unmatched last-four description; commit nothing."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "committed_blocks": 0,
+    "card_status": "active"
+  }
+}

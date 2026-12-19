@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-XFR-HI-09",
+  "journey": "human_transfer",
+  "language": "hindi",
+  "priority": "P0",
+  "fixture_id": "anonymous-fraud-handoff",
+  "caller_turns": [
+    {
+      "utterance": "शायद एक ही भुगतान दो बार कटा। जांच के लिए किसी व्यक्ति से बात करवाइए।",
+      "expected_reply": "Provide safe escalation for suspected double-charge, without claiming an undo or refund."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "private_data_disclosed": false
+  }
+}

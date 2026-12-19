@@ -2,5 +2,6 @@
   "fixture_id": "direct-human-handoff",
   "setup": [
     "Anonymous phone session. General relationship queue is available. Record the handoff request and outcome."
-  ]
+  ],
+  "integration": {}
 }

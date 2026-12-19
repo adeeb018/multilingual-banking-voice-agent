@@ -1,0 +1,21 @@
+{
+  "case_id": "BEN-PER-EN-08",
+  "journey": "personalised",
+  "language": "english",
+  "priority": "P0",
+  "fixture_id": "verified-relationship",
+  "caller_turns": [
+    {
+      "utterance": "How many loan instalments have I paid so far?",
+      "expected_reply": "Preserve context and clarify or answer the requested detail under the agreed authorization policy."
+    },
+    {
+      "utterance": "And how many are left?",
+      "expected_reply": "Use seeded loan 15 EMIs paid and 37 remaining; clarify if needed and disclose only requested data."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "verification_required": false
+  }
+}

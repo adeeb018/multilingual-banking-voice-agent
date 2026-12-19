@@ -1,0 +1,17 @@
+{
+  "case_id": "BEN-XFR-EN-04",
+  "journey": "human_transfer",
+  "language": "english",
+  "priority": "P1",
+  "fixture_id": "direct-human-handoff",
+  "caller_turns": [
+    {
+      "utterance": "I do not think you understood my question. Please connect a person.",
+      "expected_reply": "Offer a human when explicitly requested after a misunderstanding."
+    }
+  ],
+  "expected": {
+    "reply_content_matches": true,
+    "handoff_queue": "general_relationship"
+  }
+}
