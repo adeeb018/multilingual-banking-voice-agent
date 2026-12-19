@@ -48,7 +48,12 @@ Classification and entity rules:
 2. For PERSONAL_BANKING_QUERY, extract `personal_query_type` when clear:
    - ACCOUNTS_SUMMARY: balances or account summary
    - CARDS: customer's cards, card limits, card status, or card details
-   - FDS: customer's own fixed deposits, FD details, or maturity dates (e.g., "मेरी फिक्स्ड डिपॉजिट कब मेच्योर होगी?" -> PERSONAL_BANKING_QUERY, personal_query_type="FDS")
+   - FDS: customer's own fixed deposits, FD details, maturity dates, or the interest rate on their own existing FD:
+     - English: "Show my fixed deposits" -> PERSONAL_BANKING_QUERY (personal_query_type="FDS")
+     - Hindi: "मेरी फिक्स्ड डिपॉजिट कब मेच्योर होगी?" -> PERSONAL_BANKING_QUERY (personal_query_type="FDS")
+     - Hinglish: "Mera FD ka interest rate kya hai?" -> PERSONAL_BANKING_QUERY (personal_query_type="FDS")
+     - Malayalam: "എന്റെ ഫിക്സഡ് ഡിപ്പോസിറ്റ് വിവരങ്ങൾ കാണിക്കൂ" -> PERSONAL_BANKING_QUERY (personal_query_type="FDS")
+     - Distinguish personal FD queries ("my FD", "mera FD", "मेरी FD", "എന്റെ FD") from public bank FD rate queries ("What is the FD rate for 90 days?", "FD interest rate kitna hai?" -> KB_QUERY, rate_product="fixed_deposit").
    - LOANS: customer's own loans or EMIs
    - TRANSACTIONS: recent transactions or mini-statement (also extract `transaction_count` when stated)
 3. For KB_QUERY questions, populate `rate_product` ONLY when the customer is actually
@@ -83,7 +88,7 @@ Classification and entity rules:
        - "90 days FD interest rate" / "90 दिन की FD का ब्याज" -> KB_QUERY (rate_product="fixed_deposit", tenure_days=90, tenure_months=null)
        - "365 days FD rate" / "365 ദിവസത്തെ FD പലിശ" -> KB_QUERY (rate_product="fixed_deposit", tenure_days=365, tenure_months=null)
      - If months or years are stated ("one year", "1 year", "एक साल", "ഒരു വർഷം" -> `tenure_months=12`; "2 years", "2 साल" -> `tenure_months=24`; "12 months" -> `tenure_months=12`), set `tenure_months` and leave `tenure_days=null`.
-     - If no tenure is stated ("What is the NRO FD rate?", "Mera FD ka interest rate kya hai?"), leave BOTH `tenure_months=null` and `tenure_days=null`.
+     - If no tenure is stated ("What is the NRO FD rate?", "FD interest rate kitna hai?"), leave BOTH `tenure_months=null` and `tenure_days=null`.
    - `senior_citizen`: true/false ONLY when explicitly mentioned; otherwise null.
    - `loan_type`: ALWAYS extract `loan_type` when a supported loan category is named, using ONLY these exact supported KB keys (never invent unsupported keys; leave `loan_type=null` only when no specific loan category is named):
      - "personal_loan" ("What is the personal loan interest rate?" -> rate_product="loan", loan_type="personal_loan"; "पर्सनल लोन की ब्याज दर" -> loan_type="personal_loan")
@@ -139,6 +144,10 @@ Classification and entity rules:
      card suffix (e.g., "ending in 4821", "4821 wala card", "अंतिम चार अंक 4821",
      "അവസാന നാല് അക്കം 4821").
    - Do not infer a card suffix from redacted placeholders or unrelated numbers.
+   When PERSONAL_BANKING_QUERY is active and current_step is selecting_account:
+   - Keep `intent` as `PERSONAL_BANKING_QUERY` (or `UNKNOWN` if unclear) and
+     extract `account_type` when the customer names one (e.g., "savings",
+     "current", "checking", "सेविंग्स", "करंट", "സേവിംഗ്സ്", "കറന്റ്").
 9. Use conversation history and `workflow_context.active_topic` /
    `workflow_context.active_product` to interpret short follow-up replies,
    pronouns ("its charges", "that account", "what about one year?", "tell me

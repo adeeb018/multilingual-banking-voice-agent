@@ -1032,6 +1032,13 @@ class BankingResponseFormatter:
                 return self._render(ResponseKey.RATE_UNAVAILABLE, language)
             if operation is Operation.SEARCH_KNOWLEDGE and response.status is ControlStatus.FAILED:
                 return self._render(ResponseKey.KB_UNAVAILABLE, language)
+            if (
+                operation is Operation.REQUEST_CARD_CONTROL
+                and response.status is ControlStatus.REFUSED
+                and response.error_code == "invalid_arguments"
+                and (not response.message or "debit" in response.message.lower())
+            ):
+                return self._render(ResponseKey.CARD_CONTROL_DEBIT_ONLY, language)
             return self.format_action_outcome(response, language)
 
         if operation is Operation.SEARCH_KNOWLEDGE:
@@ -1669,6 +1676,14 @@ class BankingResponseFormatter:
             return success
 
         if response.status is ControlStatus.REFUSED:
+            if response.error_code == "card_not_active":
+                return self._render(ResponseKey.CARD_ALREADY_BLOCKED, used_lang)
+            if response.error_code == "no_change":
+                return self._render(ResponseKey.CARD_CONTROL_NO_CHANGE, used_lang)
+            if response.error_code == "card_not_found":
+                return self._render(ResponseKey.CARD_NOT_FOUND, used_lang)
+            if response.error_code == "card_lookup_locked":
+                return self._render(ResponseKey.CARD_LOOKUP_LOCKED_NO_OFFER, used_lang)
             return self._render(ResponseKey.ACTION_REFUSED, used_lang)
         if response.status is ControlStatus.FAILED:
             return self._render(ResponseKey.ACTION_FAILURE, used_lang)

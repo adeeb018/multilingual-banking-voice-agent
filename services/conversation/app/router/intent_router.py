@@ -231,9 +231,14 @@ def _active_intent(state: ConversationState) -> Intent | None:
         )
     if intent == Intent.KB_QUERY:
         return Intent.KB_QUERY if state.current_step == "collecting_rate_parameters" else None
+    if intent == Intent.PERSONAL_BANKING_QUERY:
+        return (
+            Intent.PERSONAL_BANKING_QUERY
+            if state.current_step in {"selecting_account", "selecting_personal_query_type"}
+            else None
+        )
     if intent in {
         Intent.GREETING,
-        Intent.PERSONAL_BANKING_QUERY,
         Intent.OTHER_BANKING_ACTION,
         Intent.UNKNOWN,
         Intent.CONFIRMATION,

@@ -214,10 +214,28 @@ def test_successful_verification_triggers_single_exact_control_retry_and_clears_
     nlu_inputs = _install_tx_nlu_spy(monkeypatch, count=3)
 
     def on_retry(body: dict[str, Any]) -> httpx.Response:
-        assert body["operation"] == "get_transactions"
-        assert body["arguments"] == {"count": 3}
         assert body["call_session_id"] == call_id
         assert body["turn_id"] == "t1"
+        if body["operation"] == "get_accounts_summary":
+            return httpx.Response(
+                200,
+                json=ControlResponse(
+                    status=ControlStatus.SUCCESS,
+                    data={
+                        "accounts": [
+                            {
+                                "account_ref": "acct_1",
+                                "account_type": "SAVINGS",
+                                "masked_account_no": "XXXXXX4321",
+                                "balance": 10000.0,
+                            }
+                        ],
+                        "total_balance": 10000.0,
+                    },
+                ).model_dump(mode="json"),
+            )
+        assert body["operation"] == "get_transactions"
+        assert body["arguments"] == {"count": 3, "account_ref": "acct_1"}
         return httpx.Response(
             200,
             json=ControlResponse(
@@ -271,10 +289,15 @@ def test_successful_verification_triggers_single_exact_control_retry_and_clears_
         assert "one thousand five hundred rupees" in reply.spoken_response.lower()
         assert "UPI Payment" in reply.spoken_response
 
-        # Retry triggered exactly once, never called NLU or GET /sessions/{id} during retry
+        # Retry triggered exactly once (resolving account_ref via GET_ACCOUNTS_SUMMARY,
+        # then submitting GET_TRANSACTIONS), never called NLU or GET /sessions/{id} during retry
         post_calls = [r for r in recorded if r[0] == "POST" and r[1] == "/control"]
-        assert len(post_calls) == 2
-        assert post_calls[1][2] == post_calls[0][2]
+        assert [c[2]["operation"] for c in post_calls] == [
+            "get_transactions",
+            "get_accounts_summary",
+            "get_transactions",
+        ]
+        assert post_calls[2][2]["arguments"] == {"count": 3, "account_ref": "acct_1"}
         assert [r for r in recorded if r[0] == "GET"] == get_calls_before_retry
         assert len(nlu_inputs) == 1
 

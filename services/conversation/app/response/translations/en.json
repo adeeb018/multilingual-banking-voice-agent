@@ -103,5 +103,16 @@
   "confirm_product_correction": "Sorry, did you mean {suggested_product}?",
   "resume_pending_workflow_note": "Whenever you're ready, we can continue with {pending_request}.",
   "clarification_choose_option": "I mentioned {options}. Which one would you like to know about?",
-  "clarification_descriptor_unverified": "I don't have confirmation on which of those is the {descriptor} option. Would you like details about {options}?"
+  "clarification_descriptor_unverified": "I don't have confirmation on which of those is the {descriptor} option. Would you like details about {options}?",
+  "ask_account_type_or_last_four": "Which account would you like me to check? You can say the account type, such as savings or current, or its last four digits.",
+  "ask_account_last_four": "I found more than one matching account. Please share the last four digits of the account you want me to check.",
+  "ask_account_selection_with_options": "Which account would you like me to check: {options}? You can say the account type or its last four digits.",
+  "ask_account_selection_unmatched": "I couldn't find a matching account. Please choose from {options} by saying the account type or its last four digits.",
+  "card_already_blocked": "That card is already blocked, so no further changes are needed.",
+  "card_control_no_change": "That card setting is already set the way you asked, so no changes were made.",
+  "card_not_found": "I couldn't find an active card matching those details. No changes have been made.",
+  "card_lookup_locked": "I couldn't verify the card after multiple attempts, so card lookup is now locked for this call. Would you like me to record a request for our fraud support team?",
+  "card_lookup_locked_no_offer": "I couldn't verify the card after multiple attempts, so card lookup is now locked for this call.",
+  "card_control_debit_only": "Card usage controls for online, shop, and ATM payments are only available for debit cards. No changes have been made.",
+  "ask_personal_banking_query_type": "What personal banking details would you like to check—your account balance, recent transactions, fixed deposits, loans, or cards?"
 }

@@ -336,6 +336,53 @@ def extract_card_suffix(text: str) -> str | None:
     return None
 
 
+_ACCOUNT_SUFFIX_PATTERNS = (
+    # English: "account ending 4821", "account ending in 4821", "savings account 4821"
+    re.compile(
+        rf"\b(?:account|savings|current|checking)\s+(?:ending\s+(?:in|with)?|last\s+(?:four|4)\s*(?:digits?)?)\s*{_FOUR_DIGITS}",
+        flags=re.IGNORECASE,
+    ),
+    # Hinglish: "4821 wala account", "4821 wali savings account"
+    re.compile(
+        rf"(?<!{_DIGIT_CHAR}){_FOUR_DIGITS}\s*(?:wala|wali|wale)\s*(?:(?:savings|current|checking)\s+)?account\b",
+        flags=re.IGNORECASE,
+    ),
+    # Hindi: "4821 वाला खाता", "4821 वाला सेविंग्स खाता"
+    re.compile(
+        rf"(?<!{_DIGIT_CHAR}){_FOUR_DIGITS}\s*(?:वाला|वाली)\s*(?:(?:सेविंग्स|बचत|करंट|चालू)\s+)?(?:खाता|अकाउंट|account)",
+        flags=re.IGNORECASE,
+    ),
+    # Malayalam: "4821 എന്ന അക്കൗണ്ട്"
+    re.compile(
+        rf"(?<!{_DIGIT_CHAR}){_FOUR_DIGITS}\s*(?:എന്ന|നമ്പറുള്ള)\s*(?:(?:സേവിംഗ്സ്|കറന്റ്)\s+)?(?:അക്കൗണ്ട്|account)",
+        flags=re.IGNORECASE,
+    ),
+)
+
+
+def extract_account_suffix(
+    text: str,
+    *,
+    allow_bare_four_digits: bool = False,
+) -> str | None:
+    """Deterministically extract a 4-digit account suffix from safe selection phrases."""
+    if contains_credential_keyword(text) or contains_explicit_credential(text):
+        return None
+    if is_ambiguous_four_digit_input(text):
+        if allow_bare_four_digits:
+            return text.strip().translate(_ASCII_TRANSLATION)
+        return None
+    card_like = extract_card_suffix(text)
+    if card_like is not None:
+        return card_like
+    scrubbed = _strip_credentials(text)
+    for pattern in _ACCOUNT_SUFFIX_PATTERNS:
+        match = pattern.search(scrubbed)
+        if match:
+            return match.group(1).translate(_ASCII_TRANSLATION)
+    return None
+
+
 def sanitize_text(
     text: str,
     *,

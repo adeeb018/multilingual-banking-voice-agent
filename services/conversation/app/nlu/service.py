@@ -61,6 +61,10 @@ def _sanitize_for_model(
                 intent_value in {Intent.BLOCK_CARD.value, Intent.CARD_CONTROL.value}
                 and current_step != "awaiting_confirmation"
             )
+            or (
+                intent_value == Intent.PERSONAL_BANKING_QUERY.value
+                and current_step == "selecting_account"
+            )
             or intent_value is None
             or current_step in _INACTIVE_STEPS
         )

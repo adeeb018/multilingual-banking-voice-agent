@@ -103,5 +103,16 @@
   "confirm_product_correction": "Sorry, kya aapka matlab {suggested_product} tha?",
   "resume_pending_workflow_note": "Jab aap ready hon, hum {pending_request} continue kar sakte hain.",
   "clarification_choose_option": "Maine {options} bataye the. Aap inmein se kis ke baare mein jaanna chahenge?",
-  "clarification_descriptor_unverified": "Mere paas confirmation nahi hai ki inmein se kis option par \"{descriptor}\" laagu hota hai. Kya aap {options} mein se kisi ke baare mein jaanna chahenge?"
+  "clarification_descriptor_unverified": "Mere paas confirmation nahi hai ki inmein se kis option par \"{descriptor}\" laagu hota hai. Kya aap {options} mein se kisi ke baare mein jaanna chahenge?",
+  "ask_account_type_or_last_four": "Aap kis account ke transactions dekhna chahte hain? Aap account type, jaise savings ya current, ya uske last four digits bata sakte hain.",
+  "ask_account_last_four": "Is type ke ek se zyada accounts mile hain. Please jis account ko check karna hai, uske last four digits batayein.",
+  "ask_account_selection_with_options": "Aap kaunsa account check karna chahte hain: {options}? Aap account type ya uske last four digits bata sakte hain.",
+  "ask_account_selection_unmatched": "Mujhe aisa koi account nahi mila. Please {options} mein se account type ya last four digits batakar chunein.",
+  "card_already_blocked": "Woh card pehle se hi block hai, isliye kisi aur change ki zaroorat nahi hai.",
+  "card_control_no_change": "Woh card setting pehle se hi aapki request ke hisaab se set hai, isliye koi change nahi kiya gaya hai.",
+  "card_not_found": "Mujhe un details se match karne wala koi active card nahi mila. Koi change nahi kiya gaya hai.",
+  "card_lookup_locked": "Kai attempts ke baad bhi card verify nahi ho paaya, isliye is call ke liye card lookup lock ho gaya hai. Kya main hamari fraud support team ke liye aapka request record kar doon?",
+  "card_lookup_locked_no_offer": "Kai attempts ke baad bhi card verify nahi ho paaya, isliye is call ke liye card lookup lock ho gaya hai.",
+  "card_control_debit_only": "Online, shop aur ATM payments ke card controls sirf debit cards ke liye available hain. Koi change nahi kiya gaya hai.",
+  "ask_personal_banking_query_type": "Aap apni kaunsi personal banking details check karna chahte hain—account balance, recent transactions, fixed deposits, loans ya cards?"
 }
