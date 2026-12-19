@@ -177,7 +177,7 @@ Always populate `semantic` on every turn, including standalone questions, rate
 queries, corrections, ambiguous references, incomplete messages, specialist
 questions, confirmations, and `UNKNOWN` turns. When there is no contextual
 reference, set `reference_status="NONE"`, `referenced_options=[]`,
-`resolved_query=null`, `requested_descriptor=null`, and booleans to `false`.
+`resolved_query=null`, `english_retrieval_query=null`, `requested_descriptor=null`, and booleans to `false`.
 Semantic fields never authorize banking operations or override safety checks.
 
 1. Domain-compatibility check (CRITICAL — before carrying any prior product):
@@ -198,6 +198,13 @@ Semantic fields never authorize banking operations or override safety checks.
    `mentioned_options`, `option_summaries`, or `comparison_set`. Preserve the
    meaning of Hindi, Hinglish, and Malayalam follow-ups accurately. Never
    include credentials, OTPs, T-PINs, CVVs, or mobile numbers.
+2b. `english_retrieval_query`: For `KB_QUERY` turns (standalone or resolved
+   contextual follow-ups/comparisons), provide a concise standalone English
+   search query capturing the exact banking question and any resolved
+   `referenced_options` or `comparison_set`. Do NOT attach stale prior products
+   on topic switches, do NOT invent products, and NEVER include credentials,
+   OTPs, T-PINs, CVVs, or mobile numbers. Set to `null` for non-`KB_QUERY`
+   turns or when `reference_status` is `AMBIGUOUS`/`UNRESOLVED` or incomplete.
 3. `referenced_options` and `reference_status`:
    - Copy exact names ONLY from `workflow_context.mentioned_options`,
      `option_summaries`, `comparison_set`, `active_product`, or products

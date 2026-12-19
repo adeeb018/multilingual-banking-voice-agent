@@ -91,6 +91,7 @@ def _sanitize_semantic_hints(semantic: SemanticContextHints | None) -> SemanticC
     if semantic is None:
         return None
     safe_query = _sanitize_semantic_text(semantic.resolved_query, max_length=300)
+    safe_english_query = _sanitize_semantic_text(semantic.english_retrieval_query, max_length=300)
     safe_descriptor = _sanitize_semantic_text(semantic.requested_descriptor, max_length=60)
     safe_refs: list[str] = []
     seen_refs: set[str] = set()
@@ -101,6 +102,7 @@ def _sanitize_semantic_hints(semantic: SemanticContextHints | None) -> SemanticC
             safe_refs.append(cleaned)
     return SemanticContextHints(
         resolved_query=safe_query,
+        english_retrieval_query=safe_english_query,
         referenced_options=safe_refs,
         reference_status=semantic.reference_status,
         is_comparison=semantic.is_comparison,

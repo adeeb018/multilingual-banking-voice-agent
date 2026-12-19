@@ -485,6 +485,7 @@ async def _execute_kb_search(
         inferred_topic: str | None = state.dialogue_context.topic or state.current_topic
         inferred_product: str | None = active_product_hint
         is_comparison = False
+        english_query_hint: str | None = None
     else:
         semantic_hints = result.semantic if result is not None else None
         resolution = build_resolution_from_semantic(sanitized_raw, semantic_hints, state)
@@ -547,6 +548,7 @@ async def _execute_kb_search(
                 nlu_language=nlu_lang,
             )
         sanitized_query = _sanitize_kb_query(resolution.resolved_query) or sanitized_raw
+        english_query_hint = resolution.english_retrieval_query
         is_comparison = resolution.is_comparison
         comparison_options = list(resolution.comparison_options) or None
         kb_limit = min(5, max(_KB_LIMIT, len(comparison_options))) if comparison_options else _KB_LIMIT
@@ -558,11 +560,17 @@ async def _execute_kb_search(
             else (resolution.inferred_product or state.dialogue_context.active_product or state.active_product)
         )
 
+    retrieval_query = sanitized_query
+    if not settings.kb_retrieval_use_original_language and english_query_hint:
+        safe_english = _sanitize_kb_query(english_query_hint)
+        if safe_english:
+            retrieval_query = safe_english
+
     request = ControlRequest(
         call_session_id=state.call_session_id,
         turn_id=event.turn_id,
         operation=Operation.SEARCH_KNOWLEDGE,
-        arguments={"query": sanitized_query, "limit": kb_limit},
+        arguments={"query": retrieval_query, "limit": kb_limit},
     )
     try:
         ctrl_resp = await client.submit_control(request)

@@ -72,6 +72,7 @@ class FollowupResolution:
     inferred_topic: str | None = None
     inferred_product: str | None = None
     confidence: float = 1.0
+    english_retrieval_query: str | None = None
 
 
 # Canonical product patterns for topic classification, multilingual recognition,
@@ -1525,6 +1526,13 @@ def build_resolution_from_semantic(
     safe_resolved = _clean_safe_query(semantic.resolved_query) if semantic.resolved_query else None
     if safe_resolved and len(safe_resolved) > 300:
         safe_resolved = safe_resolved[:300].strip()
+    safe_english = (
+        _clean_safe_query(semantic.english_retrieval_query)
+        if semantic.english_retrieval_query
+        else None
+    )
+    if safe_english and len(safe_english) > 300:
+        safe_english = safe_english[:300].strip()
 
     # On a standalone topic switch, never allow stale active_product injection into resolved_query.
     if semantic.is_topic_switch and not semantic.is_comparison:
@@ -1550,6 +1558,13 @@ def build_resolution_from_semantic(
             and anchor_product.lower() not in safe_transcript.lower()
         ):
             safe_resolved = None
+        if (
+            safe_english
+            and anchor_product
+            and anchor_product.lower() in safe_english.lower()
+            and anchor_product.lower() not in safe_transcript.lower()
+        ):
+            safe_english = None
         final_query = safe_resolved or safe_transcript
         tx_topic, tx_explicit_product = extract_product_from_text(safe_transcript)
         inferred_topic = tx_topic or _infer_generic_topic(final_query)
@@ -1569,6 +1584,7 @@ def build_resolution_from_semantic(
             inferred_topic=inferred_topic,
             inferred_product=inferred_product,
             confidence=0.92,
+            english_retrieval_query=safe_english,
         )
 
     if semantic.is_comparison:
@@ -1594,6 +1610,7 @@ def build_resolution_from_semantic(
             available_options=comp_opts,
             inferred_topic=_infer_topic_from_name(comp_opts[0]) or current_topic,
             confidence=0.95,
+            english_retrieval_query=safe_english,
         )
 
     if semantic.reference_status is ReferenceStatus.RESOLVED and validated_refs:
@@ -1625,6 +1642,7 @@ def build_resolution_from_semantic(
                 inferred_topic=target_topic,
                 inferred_product=target_product,
                 confidence=0.95,
+                english_retrieval_query=safe_english,
             )
         comp_opts = tuple(validated_refs[:_MAX_COMPARISON_SET])
         final_query = safe_resolved or safe_transcript
@@ -1637,6 +1655,7 @@ def build_resolution_from_semantic(
             available_options=comp_opts,
             inferred_topic=_infer_topic_from_name(comp_opts[0]) or current_topic,
             confidence=0.92,
+            english_retrieval_query=safe_english,
         )
 
     # Standalone NONE turn: never attach unrelated prior options or hallucinated products,
@@ -1667,6 +1686,13 @@ def build_resolution_from_semantic(
             and anchor_product.lower() not in safe_transcript.lower()
         ):
             final_query = safe_transcript
+        if (
+            safe_english
+            and anchor_product
+            and anchor_product.lower() in safe_english.lower()
+            and anchor_product.lower() not in safe_transcript.lower()
+        ):
+            safe_english = None
         return FollowupResolution(
             resolved_query=final_query,
             status=ResolutionStatus.RESOLVED,
@@ -1674,6 +1700,7 @@ def build_resolution_from_semantic(
             inferred_topic=topic or _infer_generic_topic(safe_transcript),
             inferred_product=explicit_product if is_specific_product(explicit_product) else None,
             confidence=0.95,
+            english_retrieval_query=safe_english,
         )
 
     return None

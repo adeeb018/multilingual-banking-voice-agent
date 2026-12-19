@@ -94,6 +94,7 @@ class SemanticContextHints(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     resolved_query: str | None = Field(default=None, max_length=300)
+    english_retrieval_query: str | None = Field(default=None, max_length=300)
     referenced_options: list[str] = Field(default_factory=list, max_length=5)
     reference_status: ReferenceStatus = ReferenceStatus.NONE
     is_comparison: bool = False

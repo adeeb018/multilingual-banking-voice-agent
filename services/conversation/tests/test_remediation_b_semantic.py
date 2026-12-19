@@ -149,6 +149,7 @@ def test_gemini_and_openrouter_strict_schema_compatibility() -> None:
     assert sem_def["additionalProperties"] is False
     assert set(sem_def["required"]) == {
         "resolved_query",
+        "english_retrieval_query",
         "referenced_options",
         "reference_status",
         "is_comparison",
