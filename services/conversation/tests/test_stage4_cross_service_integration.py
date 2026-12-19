@@ -309,10 +309,6 @@ def test_2_to_5_full_identification_tpin_verification_and_control_retry_flow(
                 Intent.PERSONAL_BANKING_QUERY,
                 entities=NLUEntities(personal_query_type=PersonalQueryType.ACCOUNTS_SUMMARY),
             ),
-            _make_nlu(
-                Intent.PERSONAL_BANKING_QUERY,
-                entities=NLUEntities(personal_query_type=PersonalQueryType.ACCOUNTS_SUMMARY),
-            ),
         ],
     )
 
@@ -325,25 +321,22 @@ def test_2_to_5_full_identification_tpin_verification_and_control_retry_flow(
         assert ask_mobile.response_type is ResponseType.IDENTIFICATION_REQUIRED
         assert "10-digit registered mobile number" in ask_mobile.spoken_response
 
-        # 3a. Caller speaks mobile number -> Section B identifies with real Section C
+        # 3. Caller speaks mobile number -> Section B identifies and immediately resumes balance request -> VERIFICATION_REQUIRED
         ws.send_json(_transcript_event("7107420369", call_session_id=call_id, turn_id="t2"))
-        identified_reply = AgentResponseEvent.model_validate(ws.receive_json())
-        assert "71XXXXXX69" in identified_reply.spoken_response
-        state_after_id = state_manager.get_state(call_id)
-        assert state_after_id is not None
-        assert "7107420369" not in state_after_id.model_dump_json()
-
-        # 3b. Caller asks again at L1 -> real Section C responds REQUIRES AUTH_LEVEL -> verification_required
-        ws.send_json(_transcript_event("Show my account balance", call_session_id=call_id, turn_id="t3"))
         verify_prompt = AgentResponseEvent.model_validate(ws.receive_json())
-        assert verify_prompt.turn_id == "t3"
+        assert verify_prompt.turn_id == "t2"
         assert verify_prompt.response_type is ResponseType.VERIFICATION_REQUIRED
         assert verify_prompt.decision is Decision.CLARIFY
+        state_after_id = state_manager.get_state(call_id)
+        assert state_after_id is not None
+        assert state_after_id.identified is True
+        assert state_after_id.masked_mobile == "71XXXXXX69"
+        assert "7107420369" not in state_after_id.model_dump_json()
 
         # 4. Section A sends T-PIN directly to real Section C POST /dtmf (never through B)
         dtmf_resp = section_a.post(
             "/dtmf",
-            json=_dtmf_payload(call_session_id=call_id, turn_id="t3", digits="4821"),
+            json=_dtmf_payload(call_session_id=call_id, turn_id="t2", digits="4821"),
         )
         assert dtmf_resp.status_code == 200
         tpin_result = dtmf_resp.json()
@@ -351,9 +344,9 @@ def test_2_to_5_full_identification_tpin_verification_and_control_retry_flow(
         assert tpin_result["auth_level"] == "L2"
 
         # 5. Section A sends non-secret VerificationResultEvent to B -> B retries /control -> real balances
-        ws.send_json(_verification_event_from_tpin_result(tpin_result, turn_id="t3"))
+        ws.send_json(_verification_event_from_tpin_result(tpin_result, turn_id="t2"))
         final_reply = AgentResponseEvent.model_validate(ws.receive_json())
-        assert final_reply.turn_id == "t3"
+        assert final_reply.turn_id == "t2"
         assert final_reply.response_type is ResponseType.PERSONAL_BANKING_QUERY
         assert "nine lakh forty six thousand" in final_reply.spoken_response.lower()
         assert "four lakh thirty nine thousand" in final_reply.spoken_response.lower()
@@ -366,7 +359,7 @@ def test_2_to_5_full_identification_tpin_verification_and_control_retry_flow(
         assert "4821" not in state_done.model_dump_json()
 
     # NLU was never called for mobile capture or VerificationResultEvent
-    assert len(nlu_inputs) == 2
+    assert len(nlu_inputs) == 1
     assert any(
         rec.operation_requested is Operation.GET_ACCOUNTS_SUMMARY and rec.policy_decision == "allowed"
         for rec in audit_sink.records
