@@ -19,7 +19,7 @@ from .bank import BankClient, BankUnavailable
 from .demo_bank import demo_bank
 from .http_bank import HttpBank
 from .knowledge import E5QueryEmbedder, KnowledgeBase, PostgresKnowledge
-from .service import ControlService, IdentityConflict, SessionStatus, TpinResult
+from .service import ControlService, IdentityConflict, OperatorSnapshot, SessionStatus, TpinResult
 from .sessions import SessionExists, UnknownSession
 
 
@@ -111,6 +111,10 @@ def create_app(
     @app.get("/sessions/{call_session_id}", response_model=SessionStatus)
     def session_status(call_session_id: str) -> SessionStatus:
         return guard(lambda: service.status(call_session_id))
+
+    @app.get("/sessions/{call_session_id}/snapshot", response_model=OperatorSnapshot)
+    def session_snapshot(call_session_id: str) -> OperatorSnapshot:
+        return guard(lambda: service.snapshot(call_session_id))
 
     @app.post("/sessions/{call_session_id}/identify", response_model=SessionStatus)
     def identify(call_session_id: str, body: Identify) -> SessionStatus:

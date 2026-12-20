@@ -78,11 +78,15 @@ When the bank fails:
 | `POST /control` | Section B | `contracts.ControlRequest` | `contracts.ControlResponse` |
 | `POST /actions/{action_id}/cancel` | Section B, on a no | `call_session_id`, `turn_id?` | `contracts.ControlResponse` |
 | `GET /sessions/{id}` | Anyone | — | Session status |
+| `GET /sessions/{id}/snapshot` | Section A, for the operator console | — | Session status, plus masked accounts, cards, FDs and loans after L2 |
 | `DELETE /sessions/{id}` | Section A, when the call ends | — | 204 |
 | `POST /audit` | Sections A and B, for their own turn records | `contracts.AuditRecord` with `layer` `voice` or `conversation` | 201, or 403 for a `control` record, 503 if the log is down |
 
-Session status, the T-PIN result and the cancel call are local to this service
-for now. They belong in `packages/contracts` once all four owners agree.
+Session status, the T-PIN result, the operator snapshot and the cancel call are
+local to this service for now. They belong in `packages/contracts` once all four
+owners agree. The snapshot is for the voice console only: before L2 it returns
+session status, and after L2 it returns the same masked reads Section B can ask
+for.
 
 ## What the bank API needs to provide
 
