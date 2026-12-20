@@ -11,9 +11,35 @@ export const shortcuts = [
   ['No', 'No'], ['Yes · 78%', 'Yes', .78], ['Unclear · 58%', 'Balance', .58],
 ]
 export const initialBank = () => ({
-  auth_level: 'L0', card_status: 'ACTIVE', channels: { ATM: true, ECOM: true },
-  after_pin: null, pending: null, transfer: null,
+  auth_level: 'L0', card_status: 'ACTIVE', channels: { ATM: true, POS: true, ECOM: true },
+  after_pin: null, pending: null, transfer: null, profile: null,
 })
+
+export function demoProfile(state) {
+  const blocked = state.card_status === 'BLOCKED'
+  return {
+    masked_mobile: '71XXXXXX69',
+    total_balance: '1386108',
+    accounts: [
+      { account_type: 'Digital', masked_account_no: 'XXXXXX0001', balance: '946213' },
+      { account_type: 'Digital', masked_account_no: 'XXXXXX0002', balance: '439895' },
+    ],
+    cards: [
+      {
+        card_type: 'debit', variant: 'RuPay Platinum', last4: '3257',
+        status: blocked ? 'blocked' : 'active',
+        controls: { ECOM: state.channels.ECOM, POS: state.channels.POS, ATM: state.channels.ATM },
+      },
+      {
+        card_type: 'credit', variant: 'Zenith+', last4: '0106', status: 'active',
+        credit_limit: '200000', outstanding: '110785', available_limit: '89215',
+        bill_date: '2026-05-23', due_date: '2026-12-15',
+      },
+    ],
+    fds: [{ amount: '2337433', interest_rate: '6.62', maturity_date: '2028-05-14' }],
+    loans: [{ outstanding: '246493', emi_amount: '9164', emis_paid: 15, emis_left: 37, next_emi_date: '2027-09-09' }],
+  }
+}
 
 const cardSuffixCue = /\bcard\s+(?:(?:block|ब्लॉक)\s+(?:करो|करें|kar\s+do)\s+)?(?:ending(?:\s+(?:in|with))?|last\s+(?:four|4)(?:\s+digits?)?(?:\s+(?:is|are))?|(?:जो\s+)?end\s+हो\s+रहा\s+है)[\s,:-]*$/iu
 const englishDigits = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine']
@@ -40,7 +66,7 @@ const reply = (state, action, text) => ({ state, action, text })
 const pinPrompt = 'Please enter your four-digit T-PIN on the keypad.'
 const verified = (state) => ['L2', 'L3'].includes(state.auth_level)
 function stage(state, intent, now) {
-  if (intent.kind === 'balance') return reply(state, 'BALANCE', 'Your demo balance is ₹1,42,850.00. Your card is XXXX-4512.')
+  if (intent.kind === 'balance') return reply(state, 'BALANCE', 'Your available balance is ₹13,86,108.00. Your debit card ends in 3257.')
   if (state.card_status === 'BLOCKED') return reply(state, 'ALREADY_BLOCKED', 'Your demo debit card is already blocked.')
   if (intent.kind === 'channel' && !state.channels[intent.channel]) return reply(state, 'ALREADY_OFF', intent.channel + ' usage is already off.')
   const block = intent.kind === 'block'
@@ -59,6 +85,12 @@ function detect(text) {
 }
 
 export function route(state, event, now = Date.now()) {
+  const result = routeTurn(state, event, now)
+  if (!result || !verified(result.state)) return result
+  return { ...result, state: { ...result.state, profile: demoProfile(result.state) } }
+}
+
+function routeTurn(state, event, now) {
   const pending = state.pending
   if (pending && now >= pending.expires_at) return reply({ ...state, pending: null }, 'EXPIRED', 'The approval window expired. Please request the action again.')
   if (event.type === 'tick') return null
@@ -89,8 +121,8 @@ export function route(state, event, now = Date.now()) {
     if (pending.kind === 'channel') return reply({ ...state, pending: { ...pending, confirmed: true } }, 'AWAIT_PUSH', 'Voice confirmation received. Please approve the request in the mobile app.')
     if (!verified(state)) return reply({ ...state, pending: null }, 'AUTH_REQUIRED', pinPrompt)
     return reply({
-      ...state, pending: null, card_status: 'BLOCKED', channels: { ATM: false, ECOM: false },
-      transfer: { queue: 'Fraud & Disputes', reason: 'Confirmed demo debit card block', card: 'XXXX-4512' },
+      ...state, pending: null, card_status: 'BLOCKED', channels: { ...state.channels, ATM: false, ECOM: false },
+      transfer: { queue: 'Fraud & Disputes', reason: 'Confirmed demo debit card block', card: 'XXXX-3257' },
     }, 'EXECUTE', 'Your demo debit card is now blocked. I’m connecting you with Fraud & Disputes.')
   }
 
