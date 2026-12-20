@@ -30,6 +30,8 @@ class Decision(StrEnum):
     KB_QUERY = "kb_query"
     PERSONAL_BANKING_QUERY = "personal_banking_query"
     OTHER_BANKING_ACTION = "other_banking_action"
+    FAREWELL = "farewell"
+    ACKNOWLEDGMENT = "acknowledgment"
 
 
 class ResponseType(StrEnum):
@@ -51,6 +53,8 @@ class ResponseType(StrEnum):
     KB_QUERY = "kb_query"
     PERSONAL_BANKING_QUERY = "personal_banking_query"
     OTHER_BANKING_ACTION = "other_banking_action"
+    FAREWELL = "farewell"
+    ACKNOWLEDGMENT = "acknowledgment"
 
 
 class ErrorCode(StrEnum):

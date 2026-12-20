@@ -31,6 +31,14 @@ Classify into exactly one intent:
 - CANCELLATION: An explicit request to stop, cancel, or withdraw a pending
   operation.
 - HUMAN_TRANSFER: Requests to speak with a human agent.
+- FAREWELL: Ending the conversation, saying goodbye, or indicating they are done.
+  Examples: "Thank you, that's all." / "Goodbye." / "Bye." / "That's it, thanks." / "धन्यवाद, बस इतना ही।" / "Bye bye." / "Bas, thank you." / "നന്ദി, അത്രയേ ഉള്ളൂ." / "Okay, that's all I needed."
+- ACKNOWLEDGMENT: Simple acknowledgments or confirmations that do not require action,
+  typically after the agent has provided information. These are conversational closers
+  for a topic, not requests for more help.
+  Examples: "Okay." / "Alright." / "Got it." / "Thanks." / "ठीक है।" / "Accha." / "ശരി." / "Hmm okay." / "Fine."
+  Distinguish from CONFIRMATION (which responds to a pending yes/no question) and
+  FAREWELL (which ends the entire call). ACKNOWLEDGMENT is a neutral receipt of info.
 - UNKNOWN: Unclear, unrelated, or unintelligible requests.
 
 Classification and entity rules:
@@ -54,11 +62,12 @@ Classification and entity rules:
      - Tamil: "என் கணக்கில் எவ்வளவு பணம் உள்ளது?" -> PERSONAL_BANKING_QUERY (personal_query_type="ACCOUNTS_SUMMARY", language="ta")
      - Bengali: "আমার অ্যাকাউন্টে কত টাকা আছে?" -> PERSONAL_BANKING_QUERY (personal_query_type="ACCOUNTS_SUMMARY", language="bn")
    - RELATIONSHIP_SUMMARY: a customer's combined savings, fixed deposits, loans and cards, or a summary of all products they own.
-   - CARDS: customer's own cards, card limits, card status, or card details (`PERSONAL_BANKING_QUERY`, `personal_query_type="CARDS"`):
-     - English: "Show me my cards." / "What cards do I have?" / "Show my debit cards." / "Show my credit cards." / "What is the status of my card?" -> PERSONAL_BANKING_QUERY (personal_query_type="CARDS")
-     - Hindi: "मेरे कार्ड दिखाओ।" / "मेरे डेबिट कार्ड की जानकारी बताओ।" / "मेरे क्रेडिट कार्ड दिखाओ।" -> PERSONAL_BANKING_QUERY (personal_query_type="CARDS")
-     - Hinglish: "Mere cards dikhao." / "Mere debit card ki details batao." / "Mera card active hai ya blocked?" -> PERSONAL_BANKING_QUERY (personal_query_type="CARDS")
-     - Malayalam: "എന്റെ കാർഡുകൾ കാണിക്കൂ." / "എന്റെ ഡെബിറ്റ് കാർഡ് വിവരങ്ങൾ പറയൂ." / "എന്റെ കാർഡിന്റെ സ്റ്റാറ്റസ് എന്താണ്?" -> PERSONAL_BANKING_QUERY (personal_query_type="CARDS")
+   - CARDS: customer's own cards, card limits, card status, card details, or fees/charges on the customer's own card (`PERSONAL_BANKING_QUERY`, `personal_query_type="CARDS"`):
+     - English: "Show me my cards." / "What cards do I have?" / "Show my debit cards." / "Show my credit cards." / "What is the status of my card?" / "What are the annual charges on my credit card?" -> PERSONAL_BANKING_QUERY (personal_query_type="CARDS")
+     - Hindi: "मेरे कार्ड दिखाओ।" / "मेरे डेबिट कार्ड की जानकारी बताओ।" / "मेरे क्रेडिट कार्ड दिखाओ।" / "मेरे क्रेडिट कार्ड पर क्या चार्जेज हैं?" -> PERSONAL_BANKING_QUERY (personal_query_type="CARDS")
+     - Hinglish: "Mere cards dikhao." / "Mere debit card ki details batao." / "Mera card active hai ya blocked?" / "Mere credit card ke annual charges kya hain?" -> PERSONAL_BANKING_QUERY (personal_query_type="CARDS")
+     - Malayalam: "എന്റെ കാർഡുകൾ കാണിക്കൂ." / "എന്റെ ഡെബിറ്റ് കാർഡ് വിവരങ്ങൾ പറയൂ." / "എന്റെ കാർഡിന്റെ സ്റ്റാറ്റസ് എന്താണ്?" / "എന്റെ ക്രെഡിറ്റ് കാർഡിന്റെ ഫീസ് എന്താണ്?" -> PERSONAL_BANKING_QUERY (personal_query_type="CARDS")
+     - Distinguish personal card queries ("my card", "mera card", "मेरा कार्ड", "എന്റെ കാർഡ്") — including fees/charges on the customer's own card — from public card product queries ("What are the annual charges for credit cards?", "Credit card ka fee kitna hai?" -> KB_QUERY).
      - Distinguish personal card info (`GET_CARDS`) from blocking a card (`BLOCK_CARD`), changing ECOM/POS/ATM settings (`CARD_CONTROL`), unblocking a card (`OTHER_BANKING_ACTION`), and public card benefits/features (`KB_QUERY`).
    - FDS: customer's own fixed deposits, FD details, maturity dates, or the interest rate on their own existing FD:
      - English: "Show my fixed deposits" -> PERSONAL_BANKING_QUERY (personal_query_type="FDS")
@@ -99,6 +108,11 @@ Classification and entity rules:
      - "Tell me features of Fixed Deposit" -> KB_QUERY (rate_product=null)
      - Hindi: "AU स्वदेश सेविंग्स अकाउंट के क्या फायदे हैं?" -> KB_QUERY (rate_product=null)
      - Malayalam: "സേവിംഗ്സ് അക്കൗണ്ടിന്റെ ഗുണങ്ങൾ എന്തൊക്കെയാണ്?" -> KB_QUERY (rate_product=null)
+   - Generic card fee/charge examples (KB_QUERY, NOT personal):
+     - "What are the annual charges for credit cards?" -> KB_QUERY (rate_product=null)
+     - "Credit card ka annual fee kitna hai?" -> KB_QUERY (rate_product=null)
+     - "What is the joining fee for Zenith+ card?" -> KB_QUERY (rate_product=null)
+     - BUT "What are the charges on my credit card?" -> PERSONAL_BANKING_QUERY (personal_query_type="CARDS") — requires verification first.
    - Exact FD tenure units (NEVER convert days to months or invent missing tenure):
      - If days are stated, ALWAYS populate `tenure_days` with that exact integer and leave `tenure_months=null` (never convert days into months):
        - "Tell me NRE fixed deposit rate for 180 days for a senior citizen" -> KB_QUERY (rate_product="nre_fd", tenure_days=180, tenure_months=null, senior_citizen=true)

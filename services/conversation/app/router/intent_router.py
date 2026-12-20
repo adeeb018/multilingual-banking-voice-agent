@@ -60,6 +60,8 @@ class RouteTarget(StrEnum):
     BLOCK_CARD = "block_card"
     CARD_CONTROL = "card_control"
     OTHER_BANKING_ACTION = "other_banking_action"
+    FAREWELL = "farewell"
+    ACKNOWLEDGMENT = "acknowledgment"
     CLARIFICATION = "clarification"
 
 
@@ -204,6 +206,8 @@ def route_intent(
         Intent.BLOCK_CARD: RouteTarget.BLOCK_CARD,
         Intent.CARD_CONTROL: RouteTarget.CARD_CONTROL,
         Intent.OTHER_BANKING_ACTION: RouteTarget.OTHER_BANKING_ACTION,
+        Intent.FAREWELL: RouteTarget.FAREWELL,
+        Intent.ACKNOWLEDGMENT: RouteTarget.ACKNOWLEDGMENT,
     }
     target = target_by_intent.get(result.intent, RouteTarget.CLARIFICATION)
     return RouteDecision(
@@ -244,6 +248,8 @@ def _active_intent(state: ConversationState) -> Intent | None:
         Intent.CONFIRMATION,
         Intent.CANCELLATION,
         Intent.HUMAN_TRANSFER,
+        Intent.FAREWELL,
+        Intent.ACKNOWLEDGMENT,
     }:
         return None
     return intent

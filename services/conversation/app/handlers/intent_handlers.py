@@ -23,6 +23,7 @@ from contracts import (
     Requirement,
     ResponseType,
     UserTranscriptEvent,
+    WarmTransfer,
     VerificationResultEvent,
 )
 from pydantic import ValidationError
@@ -87,6 +88,8 @@ _DECISION_BY_RESPONSE_TYPE: dict[ResponseType, Decision] = {
     ResponseType.KB_QUERY: Decision.KB_QUERY,
     ResponseType.PERSONAL_BANKING_QUERY: Decision.PERSONAL_BANKING_QUERY,
     ResponseType.OTHER_BANKING_ACTION: Decision.OTHER_BANKING_ACTION,
+    ResponseType.FAREWELL: Decision.FAREWELL,
+    ResponseType.ACKNOWLEDGMENT: Decision.ACKNOWLEDGMENT,
 }
 _UNMAPPED_RESPONSE_TYPES = set(ResponseType).difference(_DECISION_BY_RESPONSE_TYPE)
 if _UNMAPPED_RESPONSE_TYPES:
@@ -167,6 +170,7 @@ def build_text_response(
     language: str,
     response_type: ResponseType,
     card_display: CardDisplay | None = None,
+    warm_transfer: WarmTransfer | None = None,
 ) -> AgentResponseEvent:
     """Build an AgentResponseEvent from already-rendered localized text."""
     state.current_language = language
@@ -183,6 +187,7 @@ def build_text_response(
         decision=decision,
         response_type=response_type,
         card_display=card_display,
+        warm_transfer=warm_transfer,
     )
 
 
@@ -1718,6 +1723,26 @@ def _handle_new_intent(
         )
         _complete_workflow(state)
         return response
+    if decision.target == RouteTarget.FAREWELL:
+        response = _response(
+            event,
+            result,
+            state,
+            ResponseKey.FAREWELL,
+            ResponseType.FAREWELL,
+        )
+        _complete_workflow(state)
+        return response
+    if decision.target == RouteTarget.ACKNOWLEDGMENT:
+        response = _response(
+            event,
+            result,
+            state,
+            ResponseKey.ACKNOWLEDGMENT,
+            ResponseType.ACKNOWLEDGMENT,
+        )
+        _complete_workflow(state)
+        return response
     response_key = (
         ResponseKey.UNKNOWN_INTENT
         if decision.target == RouteTarget.CLARIFICATION
@@ -2173,6 +2198,8 @@ def _target_route_for_intent(intent: Intent) -> RouteTarget:
         Intent.BLOCK_CARD: RouteTarget.BLOCK_CARD,
         Intent.CARD_CONTROL: RouteTarget.CARD_CONTROL,
         Intent.OTHER_BANKING_ACTION: RouteTarget.OTHER_BANKING_ACTION,
+        Intent.FAREWELL: RouteTarget.FAREWELL,
+        Intent.ACKNOWLEDGMENT: RouteTarget.ACKNOWLEDGMENT,
     }.get(intent, RouteTarget.CLARIFICATION)
 
 
