@@ -188,7 +188,7 @@ test('conversationClient forwards valid kb_processing_started without settling p
   }
 })
 
-test('conversationClient extends pending timeout once to 60s on kb_processing_started and keeps 30s otherwise', async (t) => {
+test('conversationClient extends pending timeout once to 60s on kb_processing_started and keeps 45s otherwise', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const wsEnv = installMockWebSocket()
   try {
@@ -225,9 +225,9 @@ test('conversationClient extends pending timeout once to 60s on kb_processing_st
         response_language: 'en',
       }),
     })
-    // Advance past original 30s deadline (total 45s) -> still pending!
-    t.mock.timers.tick(35_000)
-    // Duplicate notification at 45s must NOT extend another 60s
+    // Advance past 45s default deadline (total 50s) -> still pending!
+    t.mock.timers.tick(40_000)
+    // Duplicate notification at 50s must NOT extend another 60s
     socket.emit('message', {
       data: JSON.stringify({
         event: 'kb_processing_started',
@@ -235,13 +235,94 @@ test('conversationClient extends pending timeout once to 60s on kb_processing_st
         message_id: 'm-prog-dup',
         call_session_id: 'CS-TIMEOUT',
         turn_id: '1',
-        occurred_at: '2026-12-20T06:00:45Z',
+        occurred_at: '2026-12-20T06:00:50Z',
         response_language: 'en',
       }),
     })
     // Total 60s from first notification -> times out
-    t.mock.timers.tick(25_000)
+    t.mock.timers.tick(20_000)
     await assert.rejects(p1, /timed out/)
+  } finally {
+    wsEnv.restore()
+  }
+})
+
+test('conversationClient uses 45s default timeout, clears timer on reply, and cleans up on close', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const wsEnv = installMockWebSocket()
+  try {
+    const client = openConversation('ws://localhost:8000', 'CS-45S')
+    const socket = wsEnv.sockets[0]
+    socket.emit('message', {
+      data: JSON.stringify({
+        event: 'agent_response',
+        schema_version: 1,
+        message_id: 'm-init',
+        call_session_id: 'CS-45S',
+        turn_id: 'initial',
+        occurred_at: '2026-12-20T06:00:00Z',
+        spoken_response: 'Hi',
+        response_language: 'en',
+        decision: 'greeting',
+        response_type: 'greeting',
+      }),
+    })
+    await client.greeting
+
+    // Turn 1: reply at 40s succeeds and clears the 45s timer
+    const p1 = client.send(createTranscriptEvent({
+      callSessionId: 'CS-45S', turnId: 1, transcript: 'FD rate?', confidence: 0.9, language: 'en-IN', bargeIn: false,
+    }))
+    t.mock.timers.tick(40_000)
+    socket.emit('message', {
+      data: JSON.stringify({
+        event: 'agent_response',
+        schema_version: 1,
+        message_id: 'm-1',
+        call_session_id: 'CS-45S',
+        turn_id: '1',
+        occurred_at: '2026-12-20T06:00:40Z',
+        spoken_response: 'FD rate is 7.25%.',
+        response_language: 'en',
+        decision: 'kb_query',
+        response_type: 'kb_query',
+      }),
+    })
+    const reply1 = await p1
+    assert.equal(reply1.spoken_response, 'FD rate is 7.25%.')
+    t.mock.timers.tick(10_000)
+    assert.equal(socket.readyState, 1)
+
+    // Turn 2: times out at 45s and closes socket once
+    const p2 = client.send(createTranscriptEvent({
+      callSessionId: 'CS-45S', turnId: 2, transcript: 'Balance?', confidence: 0.9, language: 'en-IN', bargeIn: false,
+    }))
+    t.mock.timers.tick(44_999)
+    assert.equal(socket.readyState, 1)
+    t.mock.timers.tick(1)
+    await assert.rejects(p2, /timed out/)
+    assert.equal(socket.readyState, 3)
+  } finally {
+    wsEnv.restore()
+  }
+})
+
+test('conversationClient close settles pending turn once and clears timeout', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const wsEnv = installMockWebSocket()
+  try {
+    const client = openConversation('ws://localhost:8000', 'CS-CLOSE')
+    const socket = wsEnv.sockets[0]
+    let rejections = 0
+    const greetingPromise = client.greeting.catch((err) => {
+      rejections += 1
+      throw err
+    })
+    client.close()
+    await assert.rejects(greetingPromise, /Call ended/)
+    t.mock.timers.tick(60_000)
+    assert.equal(rejections, 1)
+    assert.equal(socket.readyState, 3)
   } finally {
     wsEnv.restore()
   }

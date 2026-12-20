@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from collections.abc import Mapping
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -31,6 +32,7 @@ from app.response.kb_responder import (
 )
 from app.response.spoken_numbers import format_spoken_text
 from app.response.template_responses import SUPPORTED_LANGUAGES
+from app.timing import log_stage_timing
 
 logger = logging.getLogger(__name__)
 
@@ -828,57 +830,76 @@ class RateResponseGenerator:
         rate_context: RateQueryContext | None = None,
     ) -> RateResponseResult:
         """Generate a validated spoken rate response or signal caller fallback."""
-        target_lang = language if language in SUPPORTED_LANGUAGES else "en"
-        safe_question = _sanitize_question(question)
-        if safe_question is None:
-            return self._failure(target_lang, "invalid_question")
-
-        query_scope = RateQueryScope.from_context(rate_context)
-        facts = prepare_rate_facts(control_response, query_scope)
-        if facts is None:
-            return self._failure(target_lang, "insufficient_rate_data")
-
-        generation_input = RateGenerationInput(
-            question=safe_question,
-            language=target_lang,  # type: ignore[arg-type]
-            product_type=facts.product_type,
-            facts=facts,
-            query_scope=query_scope,
-        )
-
+        started = time.perf_counter()
+        outcome = "fallback"
         try:
-            provider = self._get_provider()
-            raw_output = await asyncio.wait_for(
-                provider.generate_structured(
-                    system_instruction=RATE_GENERATION_INSTRUCTIONS,
-                    user_content=generation_input.model_dump_json(exclude_none=True),
-                    response_model=RateGroundedAnswer,
-                    schema_name="RateGroundedAnswer",
-                ),
-                timeout=self._timeout_seconds,
-            )
-            parsed = (
-                raw_output
-                if isinstance(raw_output, RateGroundedAnswer)
-                else RateGroundedAnswer.model_validate_json(raw_output)
-            )
-        except TimeoutError:
-            logger.warning("Rate response generation timed out; signaling deterministic fallback.")
-            return self._failure(target_lang, "timeout", facts=facts)
-        except NLUServiceError as exc:
-            logger.warning("Rate response generation provider error (%s).", type(exc).__name__)
-            return self._failure(target_lang, "provider_error", facts=facts)
-        except (ValidationError, json.JSONDecodeError, TypeError, ValueError):
-            logger.warning("Rate response generation returned malformed output.")
-            return self._failure(target_lang, "invalid_output", facts=facts)
-        except Exception as exc:
-            logger.warning("Unexpected rate response generation failure (%s).", type(exc).__name__)
-            return self._failure(target_lang, "unexpected_error", facts=facts)
+            target_lang = language if language in SUPPORTED_LANGUAGES else "en"
+            safe_question = _sanitize_question(question)
+            if safe_question is None:
+                return self._failure(target_lang, "invalid_question")
 
-        validated = _validate_rate_answer(parsed, facts=facts, language=target_lang)
-        if validated is None:
-            return self._failure(target_lang, "validation_failed", facts=facts)
-        return validated
+            query_scope = RateQueryScope.from_context(rate_context)
+            facts = prepare_rate_facts(control_response, query_scope)
+            if facts is None:
+                return self._failure(target_lang, "insufficient_rate_data")
+
+            generation_input = RateGenerationInput(
+                question=safe_question,
+                language=target_lang,  # type: ignore[arg-type]
+                product_type=facts.product_type,
+                facts=facts,
+                query_scope=query_scope,
+            )
+
+            try:
+                provider = self._get_provider()
+                raw_output = await asyncio.wait_for(
+                    provider.generate_structured(
+                        system_instruction=RATE_GENERATION_INSTRUCTIONS,
+                        user_content=generation_input.model_dump_json(exclude_none=True),
+                        response_model=RateGroundedAnswer,
+                        schema_name="RateGroundedAnswer",
+                    ),
+                    timeout=self._timeout_seconds,
+                )
+                parsed = (
+                    raw_output
+                    if isinstance(raw_output, RateGroundedAnswer)
+                    else RateGroundedAnswer.model_validate_json(raw_output)
+                )
+            except TimeoutError:
+                outcome = "timeout"
+                logger.warning("Rate response generation timed out; signaling deterministic fallback.")
+                return self._failure(target_lang, "timeout", facts=facts)
+            except NLUServiceError as exc:
+                outcome = "error"
+                logger.warning("Rate response generation provider error (%s).", type(exc).__name__)
+                return self._failure(target_lang, "provider_error", facts=facts)
+            except (ValidationError, json.JSONDecodeError, TypeError, ValueError):
+                outcome = "error"
+                logger.warning("Rate response generation returned malformed output.")
+                return self._failure(target_lang, "invalid_output", facts=facts)
+            except Exception as exc:
+                outcome = "error"
+                logger.warning("Unexpected rate response generation failure (%s).", type(exc).__name__)
+                return self._failure(target_lang, "unexpected_error", facts=facts)
+
+            validated = _validate_rate_answer(parsed, facts=facts, language=target_lang)
+            if validated is None:
+                outcome = "fallback"
+                return self._failure(target_lang, "validation_failed", facts=facts)
+            outcome = "success"
+            return validated
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+            raise
+        finally:
+            log_stage_timing(
+                stage="rate_generation",
+                operation="GET_RATE",
+                duration_ms=(time.perf_counter() - started) * 1000.0,
+                outcome=outcome,
+            )
 
 
 rate_responder = RateResponseGenerator()

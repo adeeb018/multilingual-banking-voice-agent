@@ -1,7 +1,9 @@
 """Deterministic conversation logic, independent of the API transport."""
 
+import asyncio
 import logging
 import re
+import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from uuid import uuid4
@@ -106,6 +108,7 @@ from app.state.conversation_state import (
     PendingAction,
     PendingControlRequest,
 )
+from app.timing import correlation_context, log_stage_timing
 
 
 logger = logging.getLogger(__name__)
@@ -1606,19 +1609,41 @@ async def process_turn(
     on_kb_processing_started: Callable[[str], Awaitable[None]] | None = None,
 ) -> AgentResponseEvent:
     """Classify a turn, handle deterministic escalation, check Section C auth, and route."""
-    cooldown_before = state.escalation_declined_cooldown
-    response = await _process_turn_inner(
-        event,
-        state,
-        control_client=control_client,
-        on_before_action_submit=on_before_action_submit,
-        on_kb_processing_started=on_kb_processing_started,
-    )
-    if cooldown_before > 0 and state.escalation_declined_cooldown == cooldown_before:
-        tick_escalation_cooldown(state)
-    if response.response_type != ResponseType.HUMAN_TRANSFER:
-        state.handoff_flow_active = False
-    return response
+    started = time.perf_counter()
+    outcome = "error"
+    try:
+        with correlation_context(
+            call_session_id=event.call_session_id,
+            turn_id=event.turn_id,
+        ):
+            cooldown_before = state.escalation_declined_cooldown
+            response = await _process_turn_inner(
+                event,
+                state,
+                control_client=control_client,
+                on_before_action_submit=on_before_action_submit,
+                on_kb_processing_started=on_kb_processing_started,
+            )
+            if cooldown_before > 0 and state.escalation_declined_cooldown == cooldown_before:
+                tick_escalation_cooldown(state)
+            if response.response_type != ResponseType.HUMAN_TRANSFER:
+                state.handoff_flow_active = False
+            outcome = "success"
+            return response
+    except asyncio.CancelledError:
+        outcome = "cancelled"
+        raise
+    except TimeoutError:
+        outcome = "timeout"
+        raise
+    finally:
+        log_stage_timing(
+            stage="process_turn",
+            duration_ms=(time.perf_counter() - started) * 1000.0,
+            outcome=outcome,
+            call_session_id=event.call_session_id,
+            turn_id=event.turn_id,
+        )
 
 
 async def _process_turn_inner(

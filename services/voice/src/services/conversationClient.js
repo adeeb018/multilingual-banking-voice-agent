@@ -1,4 +1,4 @@
-const timeoutMs = 30_000
+const timeoutMs = 45_000
 const kbExtendedTimeoutMs = 60_000
 
 export function createTranscriptEvent({ callSessionId, turnId, transcript, confidence, language, bargeIn }) {

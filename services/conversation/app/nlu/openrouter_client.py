@@ -1,5 +1,6 @@
 """Async OpenRouter client using the official OpenAI Python SDK."""
 
+import asyncio
 from typing import Any
 
 from pydantic import BaseModel, SecretStr
@@ -96,27 +97,34 @@ class OpenRouterClient:
 
         try:
             client = self._get_sdk_client()
-            response = await client.chat.completions.create(
-                model=self.model,
-                messages=[
-                    {"role": "system", "content": system_instruction},
-                    {"role": "user", "content": user_content},
-                ],
-                max_tokens=effective_max_tokens,
-                response_format={
-                    "type": "json_schema",
-                    "json_schema": {
-                        "name": schema_name,
-                        "strict": True,
-                        "schema": _strict_json_schema(
-                            response_model,
-                            required_non_null_fields=required_non_null_fields,
-                        ),
+            response = await asyncio.wait_for(
+                client.chat.completions.create(
+                    model=self.model,
+                    messages=[
+                        {"role": "system", "content": system_instruction},
+                        {"role": "user", "content": user_content},
+                    ],
+                    max_tokens=effective_max_tokens,
+                    response_format={
+                        "type": "json_schema",
+                        "json_schema": {
+                            "name": schema_name,
+                            "strict": True,
+                            "schema": _strict_json_schema(
+                                response_model,
+                                required_non_null_fields=required_non_null_fields,
+                            ),
+                        },
                     },
-                },
-                extra_body={"provider": {"require_parameters": True}},
+                    extra_body={"provider": {"require_parameters": True}},
+                    timeout=self.timeout_seconds,
+                ),
                 timeout=self.timeout_seconds,
             )
+        except TimeoutError as exc:
+            raise _attach_error_context(
+                NLUTimeoutError("OpenRouter request timed out.")
+            ) from exc
         except NLUServiceError:
             raise
         except Exception as exc:

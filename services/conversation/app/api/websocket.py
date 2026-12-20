@@ -1,8 +1,11 @@
 """WebSocket transport for Section A call events."""
 
+import asyncio
 import json
 import logging
-from contextlib import nullcontext
+import time
+from contextlib import asynccontextmanager, nullcontext
+from typing import Any
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
@@ -41,6 +44,40 @@ from app.sanitization import redact_mobile_numbers
 from app.settings import settings
 from app.state import state_manager
 from app.state.conversation_state import ConversationState
+from app.timing import log_stage_timing
+
+
+class _WebSocketTurnTimer:
+    def __init__(self, *, operation: str, call_session_id: str, turn_id: str) -> None:
+        self.operation = operation
+        self.call_session_id = call_session_id
+        self.turn_id = turn_id
+        self.started = time.perf_counter()
+        self.outcome = "error"
+
+
+@asynccontextmanager
+async def _locked_timed_turn(lock: asyncio.Lock | None, timer: _WebSocketTurnTimer) -> Any:
+    async with lock if lock is not None else nullcontext():
+        timer.started = time.perf_counter()
+        try:
+            yield timer
+        except asyncio.CancelledError:
+            timer.outcome = "cancelled"
+            raise
+        except WebSocketDisconnect:
+            timer.outcome = "disconnected"
+            raise
+        finally:
+            if timer.outcome != "cached":
+                log_stage_timing(
+                    stage="websocket_turn",
+                    operation=timer.operation,
+                    call_session_id=timer.call_session_id,
+                    turn_id=timer.turn_id,
+                    duration_ms=(time.perf_counter() - timer.started) * 1000.0,
+                    outcome=timer.outcome,
+                )
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -248,7 +285,12 @@ async def call_websocket(websocket: WebSocket, call_session_id: str) -> None:
                 continue
 
             lock = state_manager.get_lock(call_session_id, owner_token=owner_token)
-            async with lock if lock is not None else nullcontext():
+            turn_timer = _WebSocketTurnTimer(
+                operation=event.event.value,
+                call_session_id=call_session_id,
+                turn_id=event.turn_id,
+            )
+            async with _locked_timed_turn(lock, turn_timer):
                 cached_response = state_manager.get_cached_response(
                     call_session_id,
                     event.message_id,
@@ -256,6 +298,7 @@ async def call_websocket(websocket: WebSocket, call_session_id: str) -> None:
                     owner_token=owner_token,
                 )
                 if cached_response is not None:
+                    turn_timer.outcome = "cached"
                     await websocket.send_json(cached_response.model_dump(mode="json"))
                     continue
 
@@ -530,6 +573,7 @@ async def call_websocket(websocket: WebSocket, call_session_id: str) -> None:
                     rollback_state=None if action_api_attempted else pre_turn_state,
                     owner_token=owner_token,
                 )
+                turn_timer.outcome = "success"
     except WebSocketDisconnect:
         pass
     finally:

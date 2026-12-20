@@ -9,6 +9,7 @@ import hmac
 import re
 import secrets
 import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -51,6 +52,7 @@ from .policy import (
 from .knowledge import KnowledgeBase, KnowledgeUnavailable
 from .rates import FD_PRODUCTS, MAX_TENURE_DAYS, NoRate, fd_rate, loan_products, loan_rate, savings_rate, tenure_days
 from .sessions import Action, ActionState, CallSession, SessionExists, SessionStore
+from .timing import correlation_context, log_stage_timing
 
 _TPIN = re.compile(r"[0-9]{4}")
 _MOBILE = re.compile(r"[0-9]{10}")
@@ -301,30 +303,72 @@ class ControlService:
     # Operations
 
     def handle(self, request: ControlRequest) -> ControlResponse:
-        with self._lock:
+        handle_started = time.perf_counter()
+        lock_wait_started = time.perf_counter()
+        outcome = "error"
+        with correlation_context(
+            call_session_id=request.call_session_id,
+            turn_id=request.turn_id,
+        ):
+            self._lock.acquire()
+            lock_wait_ms = (time.perf_counter() - lock_wait_started) * 1000.0
+            lock_hold_started = time.perf_counter()
             try:
-                session = self._sessions.get(request.call_session_id)
-            except LookupError:
-                return _refused("unknown_session", "This call could not be found.").response
+                try:
+                    session = self._sessions.get(request.call_session_id)
+                except LookupError:
+                    outcome = "refused"
+                    return _refused("unknown_session", "This call could not be found.").response
 
-            snapshot = copy.deepcopy(session)
-            self._trail = {"turn_id": request.turn_id, "arguments": request.arguments}
-            try:
-                response = self._handle(session, request)
-            except AuditUnavailable:
-                self._sessions.replace(snapshot)
-                return _AUDIT_UNAVAILABLE
-
-            denied = response.status is ControlStatus.REFUSED or response.requires is Requirement.AUTH_LEVEL
-            try:
-                self._record_response(session, request, response, denied)
-            except AuditUnavailable:
-                # Refusing and handing over to a person are safe without a record.
-                safe = denied or request.operation is Operation.TRANSFER_TO_AGENT
-                if not safe and not self._trail.get("bank_called"):
+                snapshot = copy.deepcopy(session)
+                self._trail = {"turn_id": request.turn_id, "arguments": request.arguments}
+                try:
+                    response = self._handle(session, request)
+                except AuditUnavailable:
                     self._sessions.replace(snapshot)
+                    outcome = "failed"
                     return _AUDIT_UNAVAILABLE
-            return response
+
+                denied = response.status is ControlStatus.REFUSED or response.requires is Requirement.AUTH_LEVEL
+                try:
+                    self._record_response(session, request, response, denied)
+                except AuditUnavailable:
+                    # Refusing and handing over to a person are safe without a record.
+                    safe = denied or request.operation is Operation.TRANSFER_TO_AGENT
+                    if not safe and not self._trail.get("bank_called"):
+                        self._sessions.replace(snapshot)
+                        outcome = "failed"
+                        return _AUDIT_UNAVAILABLE
+                outcome = response.status.value.lower()
+                return response
+            finally:
+                lock_hold_ms = (time.perf_counter() - lock_hold_started) * 1000.0
+                self._lock.release()
+                total_ms = (time.perf_counter() - handle_started) * 1000.0
+                log_stage_timing(
+                    stage="control_lock_wait",
+                    operation=request.operation.value,
+                    call_session_id=request.call_session_id,
+                    turn_id=request.turn_id,
+                    duration_ms=lock_wait_ms,
+                    outcome=outcome,
+                )
+                log_stage_timing(
+                    stage="control_lock_hold",
+                    operation=request.operation.value,
+                    call_session_id=request.call_session_id,
+                    turn_id=request.turn_id,
+                    duration_ms=lock_hold_ms,
+                    outcome=outcome,
+                )
+                log_stage_timing(
+                    stage="control_service_handle",
+                    operation=request.operation.value,
+                    call_session_id=request.call_session_id,
+                    turn_id=request.turn_id,
+                    duration_ms=total_ms,
+                    outcome=outcome,
+                )
 
     def _handle(self, session: CallSession, request: ControlRequest) -> ControlResponse:
         try:

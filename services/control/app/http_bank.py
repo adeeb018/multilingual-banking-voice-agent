@@ -7,6 +7,7 @@ layer reconciles with `get_action_result` instead of retrying.
 """
 
 import functools
+import time
 from collections.abc import Callable
 from datetime import date
 from decimal import Decimal
@@ -16,6 +17,26 @@ from urllib.parse import quote
 import httpx
 
 from .bank import Account, BankTimeout, BankUnavailable, Card, FixedDeposit, Loan, Transaction
+from .timing import log_stage_timing
+
+
+def _safe_bank_operation(method: str, path: str) -> str:
+    """Redact customer, account, card, and action identifiers from Bank API paths."""
+    parts = path.strip("/").split("/")
+    if len(parts) >= 2 and parts[0] == "customers":
+        parts[1] = "{customer_id}"
+        if len(parts) >= 4:
+            if parts[2] == "accounts":
+                parts[3] = "{account_no}"
+            elif parts[2] == "cards":
+                parts[3] = "{card_id}"
+            elif parts[2] == "fds":
+                parts[3] = "{fd_id}"
+            elif parts[2] == "loans":
+                parts[3] = "{loan_id}"
+    elif len(parts) >= 2 and parts[0] == "actions":
+        parts[1] = "{action_id}"
+    return f"{method} /{'/'.join(parts)}"
 
 SIMULATED_HEADER = "X-Simulated-Bank"
 IDEMPOTENCY_HEADER = "Idempotency-Key"
@@ -65,22 +86,39 @@ class HttpBank:
     # Transport
 
     def _send(self, method: str, path: str, *, action: bool = False, **kwargs: Any) -> httpx.Response:
+        started = time.perf_counter()
+        outcome = "error"
+        safe_op = _safe_bank_operation(method, path)
         try:
-            response = self._http.request(method, path, **kwargs)
-        except (httpx.ConnectError, httpx.ConnectTimeout):
-            raise BankUnavailable(f"{method} {path}: unreachable") from None
-        except httpx.TransportError:
-            # The request may have reached the bank, so an action's outcome is unknown.
-            if action:
-                raise BankTimeout(f"{method} {path}: no answer") from None
-            raise BankUnavailable(f"{method} {path}: no answer") from None
+            try:
+                response = self._http.request(method, path, **kwargs)
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                outcome = "unavailable"
+                raise BankUnavailable(f"{method} {path}: unreachable") from None
+            except httpx.TransportError:
+                # The request may have reached the bank, so an action's outcome is unknown.
+                if action:
+                    outcome = "timeout"
+                    raise BankTimeout(f"{method} {path}: no answer") from None
+                outcome = "unavailable"
+                raise BankUnavailable(f"{method} {path}: no answer") from None
 
-        # Only ever talk to the simulated bank.
-        if response.headers.get(SIMULATED_HEADER) != "true":
-            raise BankUnavailable(f"{method} {path}: not the simulated bank")
-        if action and response.status_code >= 500 and response.status_code != 503:
-            raise BankTimeout(f"{method} {path}: {response.status_code}")
-        return response
+            # Only ever talk to the simulated bank.
+            if response.headers.get(SIMULATED_HEADER) != "true":
+                outcome = "unavailable"
+                raise BankUnavailable(f"{method} {path}: not the simulated bank")
+            if action and response.status_code >= 500 and response.status_code != 503:
+                outcome = "timeout"
+                raise BankTimeout(f"{method} {path}: {response.status_code}")
+            outcome = "success"
+            return response
+        finally:
+            log_stage_timing(
+                stage="bank_http",
+                operation=safe_op,
+                duration_ms=(time.perf_counter() - started) * 1000.0,
+                outcome=outcome,
+            )
 
     def _json(self, response: httpx.Response) -> Any:
         if response.status_code != 200:
