@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
+import time
 from collections.abc import Mapping, Sequence
 from typing import Any, Protocol, runtime_checkable
 
@@ -38,9 +40,11 @@ from app.sanitization import (
     redact_mobile_numbers,
     sanitize_text,
 )
+from app.timing import log_stage_timing
 
 logger = logging.getLogger(__name__)
 
+_DEFAULT_KB_GENERATION_TIMEOUT_SECONDS = 6.0
 _MAX_QUESTION_LENGTH = 500
 _REDACTED_ONLY_RE = re.compile(r"\[REDACTED\]|\W+")
 _LEAKAGE_MARKERS = (
@@ -119,17 +123,20 @@ CRITICAL RULES:
    - `hi`: Natural Hindi (Devanagari script)
    - `hinglish`: Conversational Roman-script Hinglish
    - `ml`: Natural Malayalam
-2. Strict grounding:
+2. Strict grounding and query-relevant detail selection:
    - Use ONLY information explicitly supported by `passages`.
    - NEVER invent, extrapolate, or guess interest rates, fees, charges, eligibility
      criteria, product features, limits, or banking policies.
-   - Include important rates, interest-rate slabs, deposit conditions, eligibility
-     requirements, fees, charges, limits, effective dates, and qualifications when
-     relevant, keeping numeric values, currency amounts, percentages, and timelines exact.
+   - Query relevance governs detail selection: include ONLY the rates, slabs,
+     deposit conditions, eligibility requirements, fees, charges, limits,
+     effective dates, and qualifications that directly answer `question` or are
+     necessary so the answer is not misleading for the customer's stated product
+     and circumstances. Keep numeric values, currency amounts, percentages, and
+     timelines exact.
    - NEVER omit a qualification (such as balance tier, deposit slab, senior-citizen
      condition, callable/non-callable rule, or customer eligibility) that changes the
      meaning of a financial fact, and NEVER quote a rate or condition that does not
-     apply to the customer's stated circumstances.
+     apply to the customer's stated circumstances or was not asked about.
    - Product-specific variants vs. general category questions:
      - When the caller asks a general category question (e.g., benefits or features of
        a savings account, deposit, or loan) and `passages` only describe specific named
@@ -481,7 +488,10 @@ class KBResponseGenerator:
         *,
         formatter: BankingResponseFormatter | None = None,
         response_service: ResponseService | None = None,
+        timeout_seconds: float = _DEFAULT_KB_GENERATION_TIMEOUT_SECONDS,
     ) -> None:
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be positive.")
         self._provider_client = provider_client
         self._formatter = (
             formatter if formatter is not None else default_banking_formatter
@@ -489,6 +499,7 @@ class KBResponseGenerator:
         self._response_service = (
             response_service if response_service is not None else default_response_service
         )
+        self._timeout_seconds = timeout_seconds
 
     def _get_provider(self) -> StructuredLLMProvider:
         if self._provider_client is None:
@@ -518,17 +529,42 @@ class KBResponseGenerator:
         passages: Sequence[RetrievedKBPassage],
         language: str,
     ) -> KBResponseResult:
-        if detect_conflicting_passages([p.text for p in passages]):
+        selected_passages: list[RetrievedKBPassage] = []
+        sanitized_texts: list[str] = []
+        seen_texts: set[str] = set()
+        for passage in passages:
+            safe_text = sanitize_kb_passage_text(passage.text)
+            if safe_text is None:
+                continue
+            dedupe_key = re.sub(r"\s+", " ", safe_text).strip().lower()
+            if dedupe_key in seen_texts:
+                continue
+            seen_texts.add(dedupe_key)
+            sanitized_texts.append(safe_text)
+            selected_passages.append(passage)
+
+        if not selected_passages:
+            return self._fallback_unavailable(language)
+        if detect_conflicting_passages(sanitized_texts):
             return self._fallback_empty(language)
+
+        rendered_passages = selected_passages[:2]
         localized = self._formatter.format_knowledge_search(
-            {"passages": [p.model_dump() for p in passages]},
+            {"passages": [p.model_dump() for p in selected_passages]},
             language,
         )
+        source_refs: list[str] = []
+        for passage in rendered_passages:
+            label = _format_source_label(passage)
+            if label and label not in source_refs:
+                source_refs.append(label)
         return KBResponseResult(
             text=localized.text,
             language=localized.language,
             used_fallback=True,
             insufficient_evidence=False,
+            source_ids=[p.source_id for p in rendered_passages],
+            source_references=source_refs,
             spoken_text=format_spoken_text(localized.text, localized.language),
         )
 
@@ -621,72 +657,101 @@ class KBResponseGenerator:
         comparison_options: Sequence[str] | None = None,
     ) -> KBResponseResult:
         """Generate a grounded localized KB response or fall back deterministically."""
-        target_lang = language if language in SUPPORTED_LANGUAGES else "en"
-        safe_question = _sanitize_question(question)
-        if safe_question is None:
-            return self._fallback_empty(target_lang)
-
-        passages, had_malformed_or_failed = _extract_passages(control_response)
-        if not passages:
-            if had_malformed_or_failed:
-                return self._fallback_unavailable(target_lang)
-            return self._fallback_empty(target_lang)
-
-        if detect_conflicting_passages([p.text for p in passages]):
-            logger.info("KB retrieved passages contain conflicting values; returning unavailable guidance.")
-            return self._fallback_empty(target_lang)
-
-        safe_active_product = (
-            _sanitize_question(active_product) if isinstance(active_product, str) and active_product.strip() else None
-        )
-        safe_comparison: list[str] | None = None
-        if comparison_options:
-            cleaned_opts = [
-                opt for raw in comparison_options[:5]
-                if isinstance(raw, str) and (opt := _sanitize_question(raw)) is not None
-            ]
-            if cleaned_opts:
-                safe_comparison = cleaned_opts
-        generation_input = KBGenerationInput(
-            question=safe_question,
-            language=target_lang,
-            passages=passages,
-            active_product=safe_active_product,
-            comparison_options=safe_comparison,
-        )
-
+        started = time.perf_counter()
+        outcome = "fallback"
         try:
-            provider = self._get_provider()
-            raw_output = await provider.generate_structured(
-                system_instruction=KB_GENERATION_INSTRUCTIONS,
-                user_content=generation_input.model_dump_json(exclude_none=True),
-                response_model=KBGroundedAnswer,
-                schema_name="KBGroundedAnswer",
-            )
-            parsed = (
-                raw_output
-                if isinstance(raw_output, KBGroundedAnswer)
-                else KBGroundedAnswer.model_validate_json(raw_output)
-            )
-        except NLUServiceError as exc:
-            logger.warning("KB response generation provider error (%s); using deterministic fallback.", type(exc).__name__)
-            return self._fallback_with_passages(passages, target_lang)
-        except (ValidationError, json.JSONDecodeError, TypeError, ValueError):
-            logger.warning("KB response generation returned malformed output; using deterministic fallback.")
-            return self._fallback_with_passages(passages, target_lang)
+            target_lang = language if language in SUPPORTED_LANGUAGES else "en"
+            safe_question = _sanitize_question(question)
+            if safe_question is None:
+                return self._fallback_empty(target_lang)
 
-        if parsed.insufficient_evidence or parsed.contradictory or not parsed.grounded:
-            logger.info("KB retrieved evidence insufficient or contradictory; returning unavailable guidance.")
-            return self._fallback_empty(target_lang)
+            passages, had_malformed_or_failed = _extract_passages(control_response)
+            if not passages:
+                if had_malformed_or_failed:
+                    outcome = "error"
+                    return self._fallback_unavailable(target_lang)
+                return self._fallback_empty(target_lang)
 
-        verified = self._verify_and_build_result(
-            parsed,
-            passages=passages,
-            language=target_lang,
-        )
-        if verified is None:
-            return self._fallback_empty(target_lang)
-        return verified
+            if detect_conflicting_passages([p.text for p in passages]):
+                logger.info("KB retrieved passages contain conflicting values; returning unavailable guidance.")
+                return self._fallback_empty(target_lang)
+
+            safe_active_product = (
+                _sanitize_question(active_product) if isinstance(active_product, str) and active_product.strip() else None
+            )
+            safe_comparison: list[str] | None = None
+            if comparison_options:
+                cleaned_opts = [
+                    opt for raw in comparison_options[:5]
+                    if isinstance(raw, str) and (opt := _sanitize_question(raw)) is not None
+                ]
+                if cleaned_opts:
+                    safe_comparison = cleaned_opts
+            generation_input = KBGenerationInput(
+                question=safe_question,
+                language=target_lang,
+                passages=passages,
+                active_product=safe_active_product,
+                comparison_options=safe_comparison,
+            )
+
+            try:
+                provider = self._get_provider()
+                raw_output = await asyncio.wait_for(
+                    provider.generate_structured(
+                        system_instruction=KB_GENERATION_INSTRUCTIONS,
+                        user_content=generation_input.model_dump_json(exclude_none=True),
+                        response_model=KBGroundedAnswer,
+                        schema_name="KBGroundedAnswer",
+                    ),
+                    timeout=self._timeout_seconds,
+                )
+                parsed = (
+                    raw_output
+                    if isinstance(raw_output, KBGroundedAnswer)
+                    else KBGroundedAnswer.model_validate_json(raw_output)
+                )
+            except TimeoutError:
+                outcome = "timeout"
+                logger.warning("KB response generation timed out; using deterministic fallback.")
+                return self._fallback_with_passages(passages, target_lang)
+            except NLUServiceError as exc:
+                outcome = "error"
+                logger.warning("KB response generation provider error (%s); using deterministic fallback.", type(exc).__name__)
+                return self._fallback_with_passages(passages, target_lang)
+            except (ValidationError, json.JSONDecodeError, TypeError, ValueError):
+                outcome = "error"
+                logger.warning("KB response generation returned malformed output; using deterministic fallback.")
+                return self._fallback_with_passages(passages, target_lang)
+            except Exception as exc:
+                outcome = "error"
+                logger.warning("Unexpected KB response generation failure (%s); using deterministic fallback.", type(exc).__name__)
+                return self._fallback_with_passages(passages, target_lang)
+
+            if parsed.insufficient_evidence or parsed.contradictory or not parsed.grounded:
+                logger.info("KB retrieved evidence insufficient or contradictory; returning unavailable guidance.")
+                return self._fallback_empty(target_lang)
+
+            verified = self._verify_and_build_result(
+                parsed,
+                passages=passages,
+                language=target_lang,
+            )
+            if verified is None:
+                outcome = "fallback"
+                return self._fallback_with_passages(passages, target_lang)
+            outcome = "success"
+            return verified
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+            raise
+        finally:
+            log_stage_timing(
+                stage="kb_generation",
+                operation="SEARCH_KNOWLEDGE",
+                duration_ms=(time.perf_counter() - started) * 1000.0,
+                outcome=outcome,
+            )
 
 
 kb_responder = KBResponseGenerator()

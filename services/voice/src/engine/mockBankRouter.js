@@ -30,6 +30,7 @@ function redactNumber(match, offset, transcript) {
 
 export function redact(value) {
   return value
+    .replace(/\b(cvv|cvc)\b([\s,:-]*(?:(?:is|hai|है|ആണ്)[\s,:-]*)?)(?:\p{Nd}[\s-]*){2}\p{Nd}(?![\s.,-]*\p{Nd})/giu, '$1$2[REDACTED]')
     .replace(/(?:\p{Nd}[\s.,-]*){3}\p{Nd}(?:[\s.,-]*\p{Nd})*/gu, redactNumber)
     .replace(/(?<!\p{L})(?:(?:one|two|three|four|five|six|seven|eight|nine|zero|ek|do|teen|char|chaar|paanch|che|saat|aath|nau|एक|दो|तीन|चार|पाँच|छह|सात|आठ|नौ|ಶೂನ್ಯ|ಒಂದು|ಎರಡು|ಮೂರು|ನಾಲ್ಕು|ஒன்று|இரண்டு|மூன்று|நான்கு)[\s,-]+){3,}(?:one|two|three|four|five|six|seven|eight|nine|zero|ek|do|teen|char|chaar|paanch|che|saat|aath|nau|एक|दो|तीन|चार|पाँच|छह|सात|आठ|नौ|ಶೂನ್ಯ|ಒಂದು|ಎರಡು|ಮೂರು|ನಾಲ್ಕು|ஒன்று|இரண்டு|மூன்று|நான்கு)(?!\p{L})/giu, redactNumber)
     .replace(/\bcard\s+(?:जो\s+)?end\s+हो\s+रहा\s+है[\s,:-]*(\d{4})(?![\s.,-]*\d)/giu, 'card ending in $1')

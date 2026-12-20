@@ -1,7 +1,7 @@
 """Step 3C Section C integrations: L0 knowledge base, L0 interest rates, and human handoff."""
 
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from decimal import Decimal
 from typing import Any
 
@@ -43,6 +43,8 @@ from app.handlers.intent_handlers import (
 )
 from app.nlu.schemas import ConfirmationSignal, Intent, NLUResult
 from app.response import ResponseKey, banking_formatter, kb_responder
+from app.response.rate_responder import rate_responder
+from app.response.banking_formatter import RateQueryContext
 from app.router.intent_router import RouteDecision, RouteTarget
 from app.sanitization import redact_mobile_numbers, sanitize_text
 from app.settings import settings
@@ -53,7 +55,88 @@ _KB_LIMIT = 3
 _FD_PRODUCTS = frozenset({"fixed_deposit", "nre_fd", "nro_fd"})
 _MAX_TENURE_DAYS = Decimal("3650")
 _DAYS_PER_MONTH = Decimal("365") / Decimal("12")
-_RATE_ENTITY_KEYS = ("rate_product", "tenure_months", "tenure_days", "senior_citizen", "loan_type")
+_RATE_ENTITY_KEYS = (
+    "rate_product",
+    "tenure_months",
+    "tenure_days",
+    "senior_citizen",
+    "loan_type",
+    "_rate_non_callable",
+    "_rate_comparison",
+    "_rate_all_details",
+    "_rate_fees",
+    "_rate_amount_inr",
+    "_rate_question",
+)
+_RATE_NON_CALLABLE_RE = re.compile(
+    r"(?:non[-\s]?callable|नॉन[-\s]?कॉलेबल|നോൺ[-\s]?കോളബിൾ|\bcallable\b)",
+    flags=re.IGNORECASE,
+)
+_RATE_COMPARISON_RE = re.compile(
+    r"(?:\b(?:compare|comparison|versus|vs\.?|difference|both)\b|तुलना|अंतर|दोनों|താരതമ്യം|വ്യത്യാസം|രണ്ടും)",
+    flags=re.IGNORECASE,
+)
+_RATE_ALL_DETAILS_RE = re.compile(
+    r"(?:\b(?:all\s+(?:rates?|slabs?|details?|tiers?)|every\s+slab|full\s+breakdown|complete\s+(?:rates?|slabs?))\b"
+    r"|सभी\s+(?:दरें|स्लैब|विवरण)|എല്ലാ\s+(?:നിരക്കുകൾ|സ്ലാബുകൾ|വിവരങ്ങളും))",
+    flags=re.IGNORECASE,
+)
+_RATE_FEES_RE = re.compile(
+    r"(?:\b(?:processing\s+fee|fees?|charges?)\b|प्रोसेसिंग\s+फीस|शुल्क|ചാർജ്|ഫീസ്)",
+    flags=re.IGNORECASE,
+)
+_RATE_AMOUNT_RE = re.compile(
+    r"(?:₹\s*|\brs\.?\s*|\binr\s*)?(\d+(?:,\d+)*(?:\.\d+)?)\s*(lakh|lac|lakhs|crore|crores|cr|k)?\b",
+    flags=re.IGNORECASE,
+)
+
+
+def _extract_rate_amount_inr(query: str) -> float | None:
+    """Extract an explicit deposit/balance amount in INR for savings slab selection."""
+    for match in _RATE_AMOUNT_RE.finditer(query):
+        unit = (match.group(2) or "").lower()
+        raw = match.group(1).replace(",", "")
+        matched_text = match.group(0).lower()
+        has_currency = any(tok in matched_text for tok in ("₹", "rs", "inr"))
+        if not unit and not has_currency:
+            continue
+        try:
+            val = float(raw)
+        except ValueError:
+            continue
+        if unit in {"lakh", "lac", "lakhs"}:
+            val *= 100_000.0
+        elif unit in {"crore", "crores", "cr"}:
+            val *= 10_000_000.0
+        elif unit == "k":
+            val *= 1_000.0
+        if val >= 0:
+            return val
+    return None
+
+
+def _update_rate_query_scope(state: ConversationState, query: str, result: NLUResult) -> None:
+    """Persist query-scope hints in state.entities across rate clarification turns."""
+    semantic_comp = bool(result.semantic.is_comparison) if result.semantic is not None else False
+    if _RATE_NON_CALLABLE_RE.search(query):
+        state.entities["_rate_non_callable"] = True
+    if semantic_comp or _RATE_COMPARISON_RE.search(query):
+        state.entities["_rate_comparison"] = True
+    if _RATE_ALL_DETAILS_RE.search(query):
+        state.entities["_rate_all_details"] = True
+    if _RATE_FEES_RE.search(query):
+        state.entities["_rate_fees"] = True
+    amount = _extract_rate_amount_inr(query)
+    if amount is not None:
+        state.entities["_rate_amount_inr"] = amount
+    cleaned_q = query.strip()
+    if cleaned_q:
+        existing_q = state.entities.get("_rate_question")
+        if not isinstance(existing_q, str) or not existing_q.strip():
+            state.entities["_rate_question"] = cleaned_q[:_MAX_KB_QUERY_LENGTH]
+        elif cleaned_q.lower() not in existing_q.lower():
+            combined_q = f"{existing_q.strip()} ({cleaned_q})"
+            state.entities["_rate_question"] = combined_q[:_MAX_KB_QUERY_LENGTH]
 _VALID_HANDOFF_INTENT = re.compile(r"^[A-Z][A-Z_]{2,40}$")
 _VALID_LOAN_KEY = re.compile(r"^[a-z0-9_]*[a-z][a-z0-9_]*$")
 _REDACTED_ONLY_CHECK = re.compile(r"\[REDACTED\]|\W+")
@@ -476,6 +559,25 @@ async def _execute_rate_lookup(
             nlu_language=result.language,
         )
 
+    raw_rate_question = state.entities.get("_rate_question")
+    rate_question = (
+        raw_rate_question.strip()
+        if isinstance(raw_rate_question, str) and raw_rate_question.strip()
+        else event.transcript
+    )
+    rate_context = RateQueryContext(
+        senior_citizen_requested=bool(state.entities.get("senior_citizen") is True),
+        non_callable_requested=bool(state.entities.get("_rate_non_callable")),
+        comparison_requested=bool(state.entities.get("_rate_comparison")),
+        all_details_requested=bool(state.entities.get("_rate_all_details")),
+        fees_requested=bool(state.entities.get("_rate_fees")),
+        amount_inr=(
+            float(state.entities["_rate_amount_inr"])
+            if isinstance(state.entities.get("_rate_amount_inr"), (int, float))
+            and not isinstance(state.entities.get("_rate_amount_inr"), bool)
+            else None
+        ),
+    )
     _complete_workflow(state)
     if ctrl_resp.status is not ControlStatus.SUCCESS:
         return build_localized_response(
@@ -507,10 +609,39 @@ async def _execute_rate_lookup(
         product=rate_product_label,
         entities={"rate_product": product, **arguments},
     )
+    try:
+        rate_result = await rate_responder.generate_rate_answer(
+            question=rate_question,
+            control_response=ctrl_resp,
+            language=language,
+            rate_context=rate_context,
+        )
+    except Exception as exc:
+        logger.warning(
+            "Rate response generator failed unexpectedly (%s); using deterministic fallback.",
+            type(exc).__name__,
+        )
+        rate_result = None
+
+    if (
+        rate_result is not None
+        and rate_result.success
+        and not rate_result.use_fallback
+        and rate_result.spoken_text
+    ):
+        return build_text_response(
+            event,
+            state,
+            text=rate_result.spoken_text,
+            language=rate_result.language,
+            response_type=ResponseType.KB_QUERY,
+        )
+
     localized = banking_formatter.format_control_response(
         Operation.GET_RATE,
         ctrl_resp,
         language,
+        rate_context=rate_context,
     )
     from app.response.spoken_numbers import format_spoken_text
 
@@ -532,6 +663,7 @@ async def _execute_kb_search(
     *,
     query_override: str | None = None,
     skip_clarification: bool = False,
+    on_kb_processing_started: Callable[[str], Awaitable[None]] | None = None,
 ) -> AgentResponseEvent:
     nlu_lang = result.language if result is not None else None
     language = _preferred_language(
@@ -647,6 +779,8 @@ async def _execute_kb_search(
         operation=Operation.SEARCH_KNOWLEDGE,
         arguments={"query": retrieval_query, "limit": kb_limit},
     )
+    if on_kb_processing_started is not None:
+        await on_kb_processing_started(language)
     try:
         ctrl_resp = await client.submit_control(request)
     except ControlClientError:
@@ -672,13 +806,34 @@ async def _execute_kb_search(
             nlu_language=nlu_lang,
         )
 
-    kb_result = await kb_responder.generate_answer(
-        question=sanitized_query,
-        control_response=ctrl_resp,
-        language=language,
-        active_product=active_product_hint,
-        comparison_options=comparison_options,
-    )
+    try:
+        kb_result = await kb_responder.generate_answer(
+            question=sanitized_query,
+            control_response=ctrl_resp,
+            language=language,
+            active_product=active_product_hint,
+            comparison_options=comparison_options,
+        )
+    except Exception as exc:
+        logger.warning(
+            "KB response generator failed unexpectedly (%s); using deterministic fallback. call_session_id=%s turn_id=%s",
+            type(exc).__name__,
+            state.call_session_id,
+            event.turn_id,
+        )
+        localized = banking_formatter.format_knowledge_search(
+            ctrl_resp.data if isinstance(ctrl_resp.data, Mapping) else None,
+            language,
+        )
+        from app.response.spoken_numbers import format_spoken_text
+
+        return build_text_response(
+            event,
+            state,
+            text=format_spoken_text(localized.text, localized.language),
+            language=localized.language,
+            response_type=ResponseType.KB_QUERY,
+        )
     if kb_result.insufficient_evidence:
         state.kb_failures += 1
         state.failed_turns += 1
@@ -780,6 +935,7 @@ async def _handle_kb_or_rate_turn(
     initial_entities: dict[str, Any] | None = None,
     query_override: str | None = None,
     skip_clarification: bool = False,
+    on_kb_processing_started: Callable[[str], Awaitable[None]] | None = None,
 ) -> AgentResponseEvent:
     if continuing:
         incoming_product = result.entities.rate_product
@@ -801,6 +957,7 @@ async def _handle_kb_or_rate_turn(
         state.entities = merged
 
     effective_query = query_override if query_override is not None else event.transcript
+    _update_rate_query_scope(state, effective_query, result)
     inferred_rate_followup = False
     if not continuing:
         had_rate_product = bool(state.entities.get("rate_product"))
@@ -833,6 +990,7 @@ async def _handle_kb_or_rate_turn(
         client,
         query_override=query_override,
         skip_clarification=skip_clarification,
+        on_kb_processing_started=on_kb_processing_started,
     )
 
 
@@ -842,6 +1000,8 @@ async def handle_step3c_turn(
     result: NLUResult,
     state: ConversationState,
     client: ControlClient,
+    *,
+    on_kb_processing_started: Callable[[str], Awaitable[None]] | None = None,
 ) -> AgentResponseEvent | None:
     """Execute Step 3C L0 KB, rate, or human handoff operations when Control is configured."""
     if not client.is_configured:
@@ -857,6 +1017,7 @@ async def handle_step3c_turn(
             state,
             client,
             continuing=False,
+            on_kb_processing_started=on_kb_processing_started,
         )
 
     if (
@@ -869,6 +1030,7 @@ async def handle_step3c_turn(
             state,
             client,
             continuing=True,
+            on_kb_processing_started=on_kb_processing_started,
         )
         resumed_note = restore_saved_workflow(state, language=kb_response.response_language)
         if resumed_note:
@@ -955,6 +1117,7 @@ async def handle_step3c_turn(
                 continuing=False,
                 initial_entities=pending_switch.target_entities,
                 query_override=pending_switch.target_query,
+                on_kb_processing_started=on_kb_processing_started,
             )
 
         resumed_note = restore_saved_workflow(state, language=kb_response.response_language)

@@ -4,28 +4,37 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
+import json
 from typing import Any
 from uuid import uuid4
 
+import httpx
 import pytest
 from contracts import (
+    AgentResponseEvent,
     AuthLevel,
     ControlRequest,
     ControlResponse,
     ControlStatus,
+    Decision,
     Operation,
     Requirement,
     ResponseType,
     UserTranscriptEvent,
     VerificationResultEvent,
 )
+from fastapi.testclient import TestClient
 
-from app.control_client import SessionStatus
+from app import control_client as control_client_module
+from app.control_client import ControlClient, SessionStatus
 from app.handlers.conversation import handle_verification_result, process_turn, retry_pending_control_request
 from app.handlers.intent_handlers import (
     apply_non_auth_control_response,
+    extract_account_ordinal,
+    format_account_selection_options,
     match_account_ref_from_summary,
 )
+from app.main import app
 from app.nlu import nlu_service
 from app.nlu.schemas import (
     AccountType,
@@ -37,6 +46,7 @@ from app.nlu.schemas import (
     Sentiment,
 )
 from app.response import ResponseKey, response_service
+from app.sanitization import extract_account_suffix
 from app.state.conversation_state import ConversationState, PendingControlRequest
 
 
@@ -334,7 +344,7 @@ def test_multiple_accounts_clarify_and_select_by_type_preserving_count(
         handle_verification_result(ver_event, state)
         resp2 = await retry_pending_control_request(ver_event, state, control_client=client)
 
-        assert resp2.response_type is ResponseType.MISSING_INFORMATION
+        assert resp2.response_type is ResponseType.ACCOUNT_SELECTION_REQUIRED
         assert state.current_step == "selecting_account"
         assert state.entities["transaction_count"] == 5
         assert state.entities["personal_query_type"] == "TRANSACTIONS"
@@ -416,7 +426,7 @@ def test_select_by_bare_last_four_digits_and_security_preserves_count(
             state,
             control_client=client,
         )
-        assert resp1.response_type is ResponseType.MISSING_INFORMATION
+        assert resp1.response_type is ResponseType.ACCOUNT_SELECTION_REQUIRED
         assert state.current_step == "selecting_account"
         assert state.entities["transaction_count"] == 5
 
@@ -426,7 +436,7 @@ def test_select_by_bare_last_four_digits_and_security_preserves_count(
             state,
             control_client=client,
         )
-        assert resp2.response_type is ResponseType.MISSING_INFORMATION
+        assert resp2.response_type is ResponseType.ACCOUNT_SELECTION_REQUIRED
         assert state.current_step == "selecting_account"
         assert "last four digits" in resp2.spoken_response.lower()
 
@@ -436,7 +446,7 @@ def test_select_by_bare_last_four_digits_and_security_preserves_count(
             state,
             control_client=client,
         )
-        assert resp_sec.response_type is ResponseType.MISSING_INFORMATION
+        assert resp_sec.response_type is ResponseType.ACCOUNT_SELECTION_REQUIRED
         assert "pin" in resp_sec.spoken_response.lower()
         assert state.current_step == "selecting_account"
 
@@ -536,7 +546,7 @@ def test_unmatched_selection_and_no_stale_account_ref_reuse(
             state,
             control_client=client,
         )
-        assert resp_bad.response_type is ResponseType.MISSING_INFORMATION
+        assert resp_bad.response_type is ResponseType.ACCOUNT_SELECTION_REQUIRED
         assert state.current_step == "selecting_account"
         assert state.entities["transaction_count"] == 5
         assert "9999" not in state.entities.values()
@@ -557,7 +567,7 @@ def test_unmatched_selection_and_no_stale_account_ref_reuse(
             state,
             control_client=client,
         )
-        assert resp_next.response_type is ResponseType.MISSING_INFORMATION
+        assert resp_next.response_type is ResponseType.ACCOUNT_SELECTION_REQUIRED
         assert state.current_step == "selecting_account"
         assert state.entities["transaction_count"] == 3
 
@@ -586,7 +596,7 @@ def test_apply_non_auth_control_response_account_ref_required_fallback() -> None
         success_response_type=ResponseType.PERSONAL_BANKING_QUERY,
         language="en",
     )
-    assert resp.response_type is ResponseType.MISSING_INFORMATION
+    assert resp.response_type is ResponseType.ACCOUNT_SELECTION_REQUIRED
     assert state.current_step == "selecting_account"
     assert state.entities["transaction_count"] == 5
     assert state.entities["personal_query_type"] == "TRANSACTIONS"
@@ -609,8 +619,500 @@ def test_account_selection_templates_localized_in_all_languages(lang: str) -> No
         rendered = response_service.get_response(
             key,
             lang,
-            options="Savings (XXXXXX1234), Current (XXXXXX5678)",
+            options="Savings account ending in 1234, Current account ending in 5678",
         )
         assert rendered.language == lang
-        assert "XXXXXX1234" in rendered.text
-        assert "XXXXXX5678" in rendered.text
+        assert "1234" in rendered.text
+        assert "5678" in rendered.text
+        assert "XXXXXX" not in rendered.text
+
+
+@pytest.mark.parametrize("lang", ["en", "hi", "hinglish", "ml"])
+def test_format_account_selection_options_all_languages_hides_mask_prefix(lang: str) -> None:
+    accounts = [
+        {
+            "account_ref": "acct-secret-1",
+            "account_type": "digital",
+            "masked_account_no": "XXXXXX0001",
+        },
+        {
+            "account_ref": "acct-secret-2",
+            "account_type": "digital",
+            "masked_account_no": "XXXXXX0002",
+        },
+    ]
+    formatted = format_account_selection_options(accounts, language=lang)
+    assert "0001" in formatted
+    assert "0002" in formatted
+    assert "XXXXXX" not in formatted
+    assert "acct-secret" not in formatted
+    if lang == "en":
+        assert formatted == "Digital account ending in 0001, Digital account ending in 0002"
+
+
+def test_serialized_agent_response_event_exposes_only_last4_and_preserves_selection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _run() -> None:
+        call_id = "CALL-MASK-SAFE"
+        state = _make_state(call_id)
+        client = _FakeControlClient(
+            accounts=[
+                {
+                    "account_ref": "acct-dig-1",
+                    "account_type": "digital",
+                    "masked_account_no": "XXXXXX0001",
+                    "balance": "10000.00",
+                },
+                {
+                    "account_ref": "acct-dig-2",
+                    "account_type": "digital",
+                    "masked_account_no": "XXXXXX0002",
+                    "balance": "5000.00",
+                },
+            ],
+            auth_level=AuthLevel.L1_IDENTIFIED,
+        )
+        _stub_nlu(
+            monkeypatch,
+            [
+                NLUResult(
+                    intent=Intent.PERSONAL_BANKING_QUERY,
+                    entities=NLUEntities(
+                        personal_query_type=PersonalQueryType.TRANSACTIONS,
+                        transaction_count=5,
+                    ),
+                    language="en",
+                    sentiment=Sentiment.NEUTRAL,
+                    confidence=0.95,
+                    confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
+                )
+            ],
+        )
+
+        resp1 = await process_turn(
+            _transcript("Show my last 5 transactions", call_id=call_id, turn_id="t1"),
+            state,
+            control_client=client,
+        )
+        assert resp1.response_type is ResponseType.VERIFICATION_REQUIRED
+
+        client.auth_level = AuthLevel.L2_VERIFIED
+        ver_event = _ver_event(call_id=call_id, turn_id="t1")
+        handle_verification_result(ver_event, state)
+        resp2 = await retry_pending_control_request(ver_event, state, control_client=client)
+
+        serialized = resp2.model_dump(mode="json")
+        spoken = serialized["spoken_response"]
+        assert "Digital account ending in 0001" in spoken
+        assert "Digital account ending in 0002" in spoken
+        assert "XXXXXX" not in spoken
+        assert "acct-dig-" not in spoken
+        assert state.current_step == "selecting_account"
+
+        # Selecting by final four digits still resolves acct-dig-1 internally
+        monkeypatch.undo()
+        resp3 = await process_turn(
+            _transcript("0001", call_id=call_id, turn_id="t2"),
+            state,
+            control_client=client,
+        )
+        assert resp3.response_type is ResponseType.PERSONAL_BANKING_QUERY
+        tx_calls = [r for r in client.requests if r.operation is Operation.GET_TRANSACTIONS]
+        assert tx_calls[-1].arguments == {"count": 5, "account_ref": "acct-dig-1"}
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    "utterance",
+    [
+        "0001",
+        "0001.",
+        "0 0 0 1",
+        "The last four digits are 0001.",
+        "account 0001",
+        "0001 account",
+        "the 0001 one",
+    ],
+)
+def test_extract_account_suffix_variants_and_rejects_credentials(utterance: str) -> None:
+    assert extract_account_suffix(utterance, allow_bare_four_digits=True) == "0001"
+    assert extract_account_suffix("PIN 0001", allow_bare_four_digits=True) is None
+    assert extract_account_suffix("123456789012", allow_bare_four_digits=True) is None
+    assert extract_account_suffix("my account number is 123456789012", allow_bare_four_digits=True) is None
+
+
+@pytest.mark.parametrize(
+    ("utterance", "expected_index"),
+    [
+        ("The first account.", 0),
+        ("first one", 0),
+        ("1st", 0),
+        ("पहला खाता", 0),
+        ("pehla account", 0),
+        ("ആദ്യത്തെ അക്കൗണ്ട്", 0),
+        ("The second account.", 1),
+        ("second one", 1),
+        ("2nd", 1),
+        ("दूसरा खाता", 1),
+        ("doosra account", 1),
+        ("രണ്ടാമത്തെ അക്കൗണ്ട്", 1),
+        ("The third account.", 2),
+        ("3rd one", 2),
+        ("तीसरा खाता", 2),
+        ("teesra account", 2),
+        ("മൂന്നാമത്തെ അക്കൗണ്ട്", 2),
+    ],
+)
+def test_extract_account_ordinal_multilingual(utterance: str, expected_index: int) -> None:
+    assert extract_account_ordinal(utterance) == expected_index
+    assert extract_account_ordinal("PIN 0001 second") is None
+
+
+def test_account_selection_suffix_variants_and_ordinals_preserve_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _run() -> None:
+        accounts = [
+            {"account_ref": "acct-1", "account_type": "digital", "masked_account_no": "XXXXXX0001"},
+            {"account_ref": "acct-2", "account_type": "digital", "masked_account_no": "XXXXXX0002"},
+            {"account_ref": "acct-3", "account_type": "savings", "masked_account_no": "XXXXXX0003"},
+        ]
+
+        # Test spaced digits "0 0 0 1", punctuated "0001.", "account 0001", "the 0001 one",
+        # and ordinals first/second/third + out-of-range
+        for text, expected_ref in (
+            ("0001.", "acct-1"),
+            ("0 0 0 1", "acct-1"),
+            ("The last four digits are 0001.", "acct-1"),
+            ("account 0001", "acct-1"),
+            ("0001 account", "acct-1"),
+            ("the 0001 one", "acct-1"),
+            ("The first account.", "acct-1"),
+            ("The second account.", "acct-2"),
+            ("The third account.", "acct-3"),
+        ):
+            st = ConversationState(
+                call_session_id="CALL-ORD",
+                current_language="en",
+                current_intent="PERSONAL_BANKING_QUERY",
+                current_step="selecting_account",
+                entities={"personal_query_type": "TRANSACTIONS", "transaction_count": 5},
+            )
+            cl = _FakeControlClient(accounts=accounts, auth_level=AuthLevel.L2_VERIFIED)
+            _stub_nlu(
+                monkeypatch,
+                [
+                    NLUResult(
+                        intent=Intent.UNKNOWN,
+                        entities=NLUEntities(),
+                        language="en",
+                        sentiment=Sentiment.NEUTRAL,
+                        confidence=0.0,
+                        confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
+                    )
+                ],
+            )
+            resp = await process_turn(_transcript(text, call_id="CALL-ORD", turn_id="t2"), st, control_client=cl)
+            assert resp.response_type is ResponseType.PERSONAL_BANKING_QUERY, f"Failed for {text!r}"
+            tx_calls = [r for r in cl.requests if r.operation is Operation.GET_TRANSACTIONS]
+            assert tx_calls[-1].arguments == {"count": 5, "account_ref": expected_ref}
+
+        # Out-of-range ordinal (3rd when only 2 accounts exist) -> ASK_ACCOUNT_SELECTION_UNMATCHED
+        st_oor = ConversationState(
+            call_session_id="CALL-OOR",
+            current_language="en",
+            current_intent="PERSONAL_BANKING_QUERY",
+            current_step="selecting_account",
+            entities={"personal_query_type": "TRANSACTIONS", "transaction_count": 5},
+        )
+        cl_oor = _FakeControlClient(accounts=accounts[:2], auth_level=AuthLevel.L2_VERIFIED)
+        _stub_nlu(
+            monkeypatch,
+            [
+                NLUResult(
+                    intent=Intent.UNKNOWN,
+                    entities=NLUEntities(),
+                    language="en",
+                    sentiment=Sentiment.NEUTRAL,
+                    confidence=0.0,
+                    confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
+                )
+            ],
+        )
+        resp_oor = await process_turn(
+            _transcript("The third account.", call_id="CALL-OOR", turn_id="t2"),
+            st_oor,
+            control_client=cl_oor,
+        )
+        assert resp_oor.response_type is ResponseType.ACCOUNT_SELECTION_REQUIRED
+        assert "couldn't find a matching account" in resp_oor.spoken_response.lower()
+        assert "XXXXXX" not in resp_oor.spoken_response
+        assert "acct-" not in resp_oor.spoken_response
+        assert st_oor.current_step == "selecting_account"
+        assert st_oor.entities["transaction_count"] == 5
+
+        # Security: PIN 0001 and full account number must NOT resolve an account
+        for bad_input in ("PIN 0001", "123456789012"):
+            st_sec = ConversationState(
+                call_session_id="CALL-SEC",
+                current_language="en",
+                current_intent="PERSONAL_BANKING_QUERY",
+                current_step="selecting_account",
+                entities={"personal_query_type": "TRANSACTIONS", "transaction_count": 5},
+            )
+            cl_sec = _FakeControlClient(accounts=accounts[:2], auth_level=AuthLevel.L2_VERIFIED)
+            _stub_nlu(
+                monkeypatch,
+                [
+                    NLUResult(
+                        intent=Intent.UNKNOWN,
+                        entities=NLUEntities(),
+                        language="en",
+                        sentiment=Sentiment.NEUTRAL,
+                        confidence=0.0,
+                        confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
+                    )
+                ],
+            )
+            resp_sec = await process_turn(
+                _transcript(bad_input, call_id="CALL-SEC", turn_id="t2"),
+                st_sec,
+                control_client=cl_sec,
+            )
+            assert resp_sec.response_type is ResponseType.ACCOUNT_SELECTION_REQUIRED
+            assert "pin" in resp_sec.spoken_response.lower()
+            assert [r for r in cl_sec.requests if r.operation is Operation.GET_TRANSACTIONS] == []
+
+    asyncio.run(_run())
+
+
+def test_websocket_full_tx_verification_to_ordinal_selection_flow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    call_id = "CS-WS-ACCT-ORD"
+    auth_state = {"auth_level": "L1"}
+    tx_requests: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == f"/sessions/{call_id}":
+            return httpx.Response(
+                200,
+                json={
+                    "call_session_id": call_id,
+                    "identified": True,
+                    "auth_level": auth_state["auth_level"],
+                    "masked_mobile": "98XXXXXX10",
+                    "attempts_left": 3,
+                    "verification_locked": False,
+                },
+            )
+        body = json.loads(request.content.decode())
+        if body["operation"] == "get_accounts_summary":
+            return httpx.Response(
+                200,
+                json=ControlResponse(
+                    status=ControlStatus.SUCCESS,
+                    data={
+                        "accounts": [
+                            {"account_ref": "acct-ws-1", "account_type": "digital", "masked_account_no": "XXXXXX0001", "balance": "100.00"},
+                            {"account_ref": "acct-ws-2", "account_type": "digital", "masked_account_no": "XXXXXX0002", "balance": "200.00"},
+                        ],
+                        "total_balance": "300.00",
+                    },
+                ).model_dump(mode="json"),
+            )
+        if body["operation"] == "get_transactions":
+            if auth_state["auth_level"] != "L2":
+                return httpx.Response(
+                    200,
+                    json=ControlResponse(
+                        status=ControlStatus.REQUIRES,
+                        requires=Requirement.AUTH_LEVEL,
+                        required_auth_level=AuthLevel.L2_VERIFIED,
+                    ).model_dump(mode="json"),
+                )
+            tx_requests.append(body["arguments"])
+            return httpx.Response(
+                200,
+                json=ControlResponse(
+                    status=ControlStatus.SUCCESS,
+                    data={
+                        "masked_account_no": "XXXXXX0002",
+                        "transactions": [
+                            {"date": "2026-03-01", "description": "UPI", "amount": "150.00", "type": "DEBIT"}
+                        ],
+                    },
+                ).model_dump(mode="json"),
+            )
+        raise AssertionError(f"Unexpected op: {body['operation']}")
+
+    client = ControlClient(base_url="http://control.test", transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(control_client_module, "control_client", client)
+    _stub_nlu(
+        monkeypatch,
+        [
+            NLUResult(
+                intent=Intent.PERSONAL_BANKING_QUERY,
+                entities=NLUEntities(personal_query_type=PersonalQueryType.TRANSACTIONS, transaction_count=5),
+                language="en",
+                sentiment=Sentiment.NEUTRAL,
+                confidence=0.95,
+                confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
+            ),
+            NLUResult(
+                intent=Intent.UNKNOWN,
+                entities=NLUEntities(),
+                language="en",
+                sentiment=Sentiment.NEUTRAL,
+                confidence=0.0,
+                confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
+            ),
+        ],
+    )
+
+    with TestClient(app).websocket_connect(f"/ws/call/{call_id}") as ws:
+        ws.receive_json()  # greeting
+        ws.send_json(_transcript("Give me my last 5 transactions.", call_id=call_id, turn_id="t1").model_dump(mode="json"))
+        r1 = AgentResponseEvent.model_validate(ws.receive_json())
+        assert r1.response_type is ResponseType.VERIFICATION_REQUIRED
+
+        auth_state["auth_level"] = "L2"
+        ws.send_json(_ver_event(call_id=call_id, turn_id="t1").model_dump(mode="json"))
+        r2 = AgentResponseEvent.model_validate(ws.receive_json())
+        assert r2.response_type is ResponseType.ACCOUNT_SELECTION_REQUIRED
+        assert "Digital account ending in 0001" in r2.spoken_response
+        assert "Digital account ending in 0002" in r2.spoken_response
+        assert "XXXXXX" not in r2.spoken_response
+        assert "acct-ws-" not in r2.spoken_response
+
+        ws.send_json(_transcript("The second account.", call_id=call_id, turn_id="t2").model_dump(mode="json"))
+        r3 = AgentResponseEvent.model_validate(ws.receive_json())
+        assert r3.response_type is ResponseType.PERSONAL_BANKING_QUERY
+        assert "0002" in r3.spoken_response
+        assert tx_requests == [{"count": 5, "account_ref": "acct-ws-2"}]
+
+
+def test_generic_data_driven_account_type_matching_and_nlu_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    summary = {
+        "accounts": [
+            {"account_ref": "acct-dig", "account_type": "Digital", "masked_account_no": "XXXXXX0001"},
+            {"account_ref": "acct-roy", "account_type": "Royale", "masked_account_no": "XXXXXX0002"},
+            {"account_ref": "acct-plt", "account_type": "Platinum", "masked_account_no": "XXXXXX0003"},
+            {"account_ref": "acct-sav", "account_type": "Savings", "masked_account_no": "XXXXXX0004"},
+            {"account_ref": "acct-cur", "account_type": "Current", "masked_account_no": "XXXXXX0005"},
+        ]
+    }
+    assert match_account_ref_from_summary(summary, transcript="Digital account")[:2] == ("acct-dig", "matched")
+    assert match_account_ref_from_summary(summary, transcript="the Royale one")[:2] == ("acct-roy", "matched")
+    # Unseen/non-hardcoded account type present in Section C response
+    assert match_account_ref_from_summary(summary, transcript="the Platinum one")[:2] == ("acct-plt", "matched")
+    assert match_account_ref_from_summary(summary, transcript="the savings one")[:2] == ("acct-sav", "matched")
+    assert match_account_ref_from_summary(summary, transcript="current")[:2] == ("acct-cur", "matched")
+    # NLU OTHER does not override deterministic match
+    assert match_account_ref_from_summary(summary, account_type="OTHER", transcript="Digital account")[:2] == ("acct-dig", "matched")
+
+    async def _run() -> None:
+        # 1. NLU OTHER + "Digital account" resolves unique Digital account
+        st1 = ConversationState(
+            call_session_id="CALL-GENERIC-1",
+            current_language="en",
+            current_intent="PERSONAL_BANKING_QUERY",
+            current_step="selecting_account",
+            entities={"personal_query_type": "TRANSACTIONS", "transaction_count": 5},
+        )
+        cl1 = _FakeControlClient(
+            accounts=[
+                {"account_ref": "acct-dig", "account_type": "Digital", "masked_account_no": "XXXXXX0001"},
+                {"account_ref": "acct-roy", "account_type": "Royale", "masked_account_no": "XXXXXX0002"},
+            ],
+            auth_level=AuthLevel.L2_VERIFIED,
+        )
+        _stub_nlu(
+            monkeypatch,
+            [
+                NLUResult(
+                    intent=Intent.PERSONAL_BANKING_QUERY,
+                    entities=NLUEntities(account_type=AccountType.OTHER),
+                    language="en",
+                    sentiment=Sentiment.NEUTRAL,
+                    confidence=0.90,
+                    confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
+                )
+            ],
+        )
+        r1 = await process_turn(_transcript("Digital account", call_id="CALL-GENERIC-1", turn_id="t2"), st1, control_client=cl1)
+        assert r1.response_type is ResponseType.PERSONAL_BANKING_QUERY
+        tx_calls = [r for r in cl1.requests if r.operation is Operation.GET_TRANSACTIONS]
+        assert tx_calls[-1].arguments == {"count": 5, "account_ref": "acct-dig"}
+
+        # 2. Multiple accounts of same non-hardcoded type -> continues selecting_account
+        st2 = ConversationState(
+            call_session_id="CALL-GENERIC-2",
+            current_language="en",
+            current_intent="PERSONAL_BANKING_QUERY",
+            current_step="selecting_account",
+            entities={"personal_query_type": "TRANSACTIONS", "transaction_count": 5},
+        )
+        cl2 = _FakeControlClient(
+            accounts=[
+                {"account_ref": "acct-dig-1", "account_type": "Digital", "masked_account_no": "XXXXXX0001"},
+                {"account_ref": "acct-dig-2", "account_type": "Digital", "masked_account_no": "XXXXXX0002"},
+            ],
+            auth_level=AuthLevel.L2_VERIFIED,
+        )
+        _stub_nlu(
+            monkeypatch,
+            [
+                NLUResult(
+                    intent=Intent.PERSONAL_BANKING_QUERY,
+                    entities=NLUEntities(account_type=AccountType.OTHER),
+                    language="en",
+                    sentiment=Sentiment.NEUTRAL,
+                    confidence=0.90,
+                    confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
+                )
+            ],
+        )
+        r2 = await process_turn(_transcript("Digital account", call_id="CALL-GENERIC-2", turn_id="t2"), st2, control_client=cl2)
+        assert r2.response_type is ResponseType.ACCOUNT_SELECTION_REQUIRED
+        assert st2.current_step == "selecting_account"
+        assert st2.entities["transaction_count"] == 5
+
+        # 3. No matching account type -> unmatched clarification (never guesses)
+        st3 = ConversationState(
+            call_session_id="CALL-GENERIC-3",
+            current_language="en",
+            current_intent="PERSONAL_BANKING_QUERY",
+            current_step="selecting_account",
+            entities={"personal_query_type": "TRANSACTIONS", "transaction_count": 5},
+        )
+        cl3 = _FakeControlClient(
+            accounts=[
+                {"account_ref": "acct-dig-1", "account_type": "Digital", "masked_account_no": "XXXXXX0001"},
+                {"account_ref": "acct-roy-1", "account_type": "Royale", "masked_account_no": "XXXXXX0002"},
+            ],
+            auth_level=AuthLevel.L2_VERIFIED,
+        )
+        _stub_nlu(
+            monkeypatch,
+            [
+                NLUResult(
+                    intent=Intent.PERSONAL_BANKING_QUERY,
+                    entities=NLUEntities(account_type=AccountType.SAVINGS),
+                    language="en",
+                    sentiment=Sentiment.NEUTRAL,
+                    confidence=0.90,
+                    confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
+                )
+            ],
+        )
+        r3 = await process_turn(_transcript("Savings account", call_id="CALL-GENERIC-3", turn_id="t2"), st3, control_client=cl3)
+        assert r3.response_type is ResponseType.ACCOUNT_SELECTION_REQUIRED
+        assert "couldn't find a matching account" in r3.spoken_response.lower()
+        assert [r for r in cl3.requests if r.operation is Operation.GET_TRANSACTIONS] == []
+
+    asyncio.run(_run())

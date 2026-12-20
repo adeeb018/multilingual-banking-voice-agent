@@ -96,7 +96,8 @@ def test_2_get_accounts_summary_spoken_preserves_masked_account() -> None:
             workflow_step="submitting_personal_banking_query",
         )
     )
-    assert "XXXXXX4821" in resp.spoken_response
+    assert "XXXXXX" not in resp.spoken_response
+    assert "account ending in 4821" in resp.spoken_response
     assert "twenty five thousand rupees and fifty paise" in resp.spoken_response.lower()
     assert "one lakh twenty five thousand rupees and fifty paise" in resp.spoken_response.lower()
     assert "₹" not in resp.spoken_response
@@ -196,7 +197,8 @@ def test_5_get_recent_transactions_spoken_preserves_account_and_dates() -> None:
             workflow_step="submitting_personal_banking_query",
         )
     )
-    assert "XXXXXX4821" in resp.spoken_response
+    assert "XXXXXX" not in resp.spoken_response
+    assert "account ending in 4821" in resp.spoken_response
     assert "2026-02-01" in resp.spoken_response
     assert "one thousand five hundred rupees" in resp.spoken_response.lower()
 
@@ -234,7 +236,8 @@ def test_6_multilingual_personal_banking_spoken_formatting(
             workflow_step="submitting_personal_banking_query",
         )
     )
-    assert "XXXXXX4821" in resp.spoken_response
+    assert "XXXXXX" not in resp.spoken_response
+    assert "4821" in resp.spoken_response
     assert expected_fragment in resp.spoken_response
 
 

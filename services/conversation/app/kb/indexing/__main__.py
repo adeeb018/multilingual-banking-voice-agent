@@ -5,6 +5,9 @@
 Runs the ingestion pipeline on every DOCX in `data/source/` and on the
 reviewed PDF chunks, then embeds and replaces the index in one transaction.
 Stops without touching the index if any input fails.
+
+`--if-missing` leaves an existing index for the same model in place, so a
+normal Docker start can call this without rebuilding every time.
 """
 
 from __future__ import annotations
@@ -23,12 +26,32 @@ PDF_DOCUMENT = "rates-at-a-glance_23rdApr'2026.pdf"
 PDF_SOURCE_FILES = ("charges.json", "deposit_savings_accounts.json", "loan_rates.json", "term_deposit_rates.json")
 
 
+def current_index(database_url: str) -> tuple[str, int, int] | None:
+    """Return `(model, dimensions, chunk_count)` when an index is already stored."""
+    import psycopg
+    from psycopg.errors import UndefinedTable
+
+    try:
+        with psycopg.connect(database_url) as conn:
+            row = conn.execute(
+                "SELECT model, dimensions, chunk_count FROM kb_index"
+            ).fetchone()
+    except UndefinedTable:
+        return None
+    if row is None:
+        return None
+    return str(row[0]), int(row[1]), int(row[2])
+
+
 def collect(data_dir: Path, max_tokens: int = 420) -> list[IndexedChunk]:
     pipeline = KBIngestionPipeline(max_tokens=max_tokens)
     documents = sorted((data_dir / "source").glob("*.docx"))
     reviewed = data_dir / "kb_review_inputs" / "chunks.jsonl"
     if not documents or not reviewed.exists():
-        raise SystemExit(f"expected DOCX files in {data_dir / 'source'} and {reviewed}")
+        raise SystemExit(
+            f"expected DOCX files in {data_dir / 'source'} and {reviewed}. "
+            "Copy the knowledge-base source documents into services/conversation/data/."
+        )
 
     items: list[IndexedChunk] = []
     for path in documents:
@@ -56,9 +79,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--database-url", default=os.environ.get("KB_DATABASE_URL"))
     parser.add_argument("--data-dir", type=Path, default=BASE_DIR / "data")
     parser.add_argument("--model", default=MODEL)
+    parser.add_argument(
+        "--if-missing",
+        action="store_true",
+        help="skip the build when Postgres already holds an index for this model",
+    )
     args = parser.parse_args(argv)
     if not args.database_url:
         parser.error("set --database-url or KB_DATABASE_URL")
+
+    if args.if_missing:
+        existing = current_index(args.database_url)
+        if existing and existing[0] == args.model and existing[2] > 0:
+            print(f"knowledge index already built ({existing[2]} chunks); skipping")
+            return 0
 
     items = collect(args.data_dir)
 

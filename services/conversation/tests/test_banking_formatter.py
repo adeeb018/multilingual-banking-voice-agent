@@ -49,9 +49,10 @@ def test_account_summary_formatting_and_optional_total() -> None:
     )
     resp = banking_formatter.format_account_summary(payload, "en")
     assert resp.language == "en"
-    assert "Savings account XXXXXX4821" in resp.text
+    assert "Savings account ending in 4821" in resp.text
     assert "₹25,000.50" in resp.text
-    assert "Current account XXXXXX9900" in resp.text
+    assert "Current account ending in 9900" in resp.text
+    assert "XXXXXX" not in resp.text
     assert "₹1,00,000.00" in resp.text
     assert "₹1,25,000.50" in resp.text
 
@@ -74,7 +75,8 @@ def test_account_summary_never_exposes_raw_account_number() -> None:
     }
     resp = banking_formatter.format_account_summary(malformed, "en")
     assert "12345678901234" not in resp.text
-    assert "XXXXXX1234" in resp.text
+    assert "XXXXXX" not in resp.text
+    assert "Savings account ending in 1234" in resp.text
 
 
 def test_card_formatting_debit_and_credit_with_and_without_optional_fields() -> None:
@@ -172,7 +174,8 @@ def test_transaction_formatting_and_max_five_cap() -> None:
         {"masked_account_no": "XXXXXX4821", "transactions": txns},
         "en",
     )
-    assert "XXXXXX4821" in resp.text
+    assert "account ending in 4821" in resp.text
+    assert "XXXXXX" not in resp.text
     for i in range(1, 6):
         assert f"Merchant {i}" in resp.text
         assert f"₹{100 + i}.25" in resp.text
@@ -311,9 +314,11 @@ def test_empty_lists_and_malformed_data_never_raise() -> None:
     assert banking_formatter.format_loans({"loans": []}, "en").text == (
         "I could not find any active loans on your profile."
     )
-    assert "XXXXXX4821" in banking_formatter.format_transactions(
+    empty_tx_text = banking_formatter.format_transactions(
         {"masked_account_no": "XXXXXX4821", "transactions": []}, "en"
     ).text
+    assert "account ending in 4821" in empty_tx_text
+    assert "XXXXXX" not in empty_tx_text
     assert "that account" in banking_formatter.format_transactions({"transactions": []}, "en").text
 
     for malformed in (None, "bad", {"accounts": "not-a-list"}, {"accounts": [{"balance": "NaN"}]}):

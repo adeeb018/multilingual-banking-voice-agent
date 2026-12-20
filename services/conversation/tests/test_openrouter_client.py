@@ -252,3 +252,59 @@ def test_openrouter_settings_and_sdk_client_overrides(monkeypatch: pytest.Monkey
     }
     assert client.model == "settings/model"
     assert client.timeout_seconds == 9
+
+
+def test_openrouter_outer_asyncio_wait_for_timeout_and_cancellation() -> None:
+    import asyncio
+    import pytest
+    from app.nlu.errors import NLUTimeoutError
+    from app.nlu.schemas import NLUResult
+
+    class _SlowCompletions:
+        async def create(self, **kwargs: Any) -> Any:
+            await asyncio.sleep(0.2)
+            return None
+
+    class _SlowSDK:
+        class chat:
+            completions = _SlowCompletions()
+
+    client = OpenRouterClient(
+        api_key="sk-test",
+        model="test/model",
+        timeout_seconds=0.02,
+        sdk_client=_SlowSDK(),
+    )
+
+    with pytest.raises(NLUTimeoutError) as exc_info:
+        asyncio.run(
+            client.generate_structured(
+                system_instruction="sys",
+                user_content="hi",
+                response_model=NLUResult,
+                schema_name="NLUResult",
+            )
+        )
+    assert getattr(exc_info.value, "provider", None) == "openrouter"
+
+    async def _cancel_during_call() -> None:
+        slow_client = OpenRouterClient(
+            api_key="sk-test",
+            model="test/model",
+            timeout_seconds=5.0,
+            sdk_client=_SlowSDK(),
+        )
+        task = asyncio.create_task(
+            slow_client.generate_structured(
+                system_instruction="sys",
+                user_content="hi",
+                response_model=NLUResult,
+                schema_name="NLUResult",
+            )
+        )
+        await asyncio.sleep(0.01)
+        task.cancel()
+        await task
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(_cancel_during_call())

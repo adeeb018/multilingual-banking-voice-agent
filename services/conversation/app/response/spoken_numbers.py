@@ -107,6 +107,8 @@ _PROTECTED_SPAN_RE = re.compile(
     r"|\b\d{1,2}\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s+\d{2,4})?\b"
     r"|\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2},?\s+\d{2,4}\b"
     r"|\b(?:ending\s+(?:in|with)|last\s+(?:four|4)(?:\s+digits?)?)\s+\d{4}\b"
+    r"|अंतिम(?:\s+चार)?\s+अंक\s+\d{4}"
+    r"|അവസാന(?:\s+നാല്)?\s+അക്കങ്ങൾ\s+\d{4}"
     r"|\b\d{4}\s+(?:wala|wali)\b"
     r"|\b(?:otp|t[- ]?pin|m[- ]?pin|pin|cvv|password)\b(?:\s*(?:is|:|=))?\s+\d+"
     r"|[X*x•]{2,}\d+"

@@ -292,7 +292,8 @@ def test_3_l1_permitted_personal_banking_returns_balance_directly_without_tpin(
     r2 = asyncio.run(process_turn(_event("7107420369", call_session_id="CS-L1-OK", turn_id="t2"), state, control_client=client))
     assert r2.response_type is ResponseType.PERSONAL_BANKING_QUERY
     assert "twenty five thousand rupees and fifty paise" in r2.spoken_response.lower()
-    assert "XXXXXX4821" in r2.spoken_response
+    assert "XXXXXX" not in r2.spoken_response
+    assert "account ending in 4821" in r2.spoken_response
     assert "keypad" not in r2.spoken_response.lower()
     assert state.current_step == "completed"
     assert "7107420369" not in state.model_dump_json()

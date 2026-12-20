@@ -1,6 +1,8 @@
 """Asynchronous HTTP client for the Section C Control API."""
 
+import asyncio
 import logging
+import time
 import re
 from typing import Literal
 from urllib.parse import quote
@@ -22,6 +24,7 @@ from app.sanitization import (
     sanitize_text,
 )
 from app.settings import Settings, settings
+from app.timing import log_stage_timing
 
 logger = logging.getLogger(__name__)
 
@@ -357,17 +360,37 @@ class ControlClient:
     async def submit_control(self, request: ControlRequest) -> ControlResponse:
         """Submit a ControlRequest to Section C and return the authoritative ControlResponse."""
         validated = ControlRequest.model_validate(request)
-        payload = await self._request(
-            "POST",
-            "/control",
-            json_body=validated.model_dump(mode="json"),
-        )
+        started = time.perf_counter()
+        outcome = "error"
         try:
-            return ControlResponse.model_validate(payload)
-        except ValidationError as exc:
-            raise ControlInvalidResponseError(
-                "Control service returned an invalid ControlResponse payload."
-            ) from exc
+            payload = await self._request(
+                "POST",
+                "/control",
+                json_body=validated.model_dump(mode="json"),
+            )
+            try:
+                resp = ControlResponse.model_validate(payload)
+            except ValidationError as exc:
+                raise ControlInvalidResponseError(
+                    "Control service returned an invalid ControlResponse payload."
+                ) from exc
+            outcome = "success"
+            return resp
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+            raise
+        except (ControlTimeoutError, TimeoutError):
+            outcome = "timeout"
+            raise
+        finally:
+            log_stage_timing(
+                stage="control_request",
+                operation=validated.operation.value,
+                call_session_id=validated.call_session_id,
+                turn_id=validated.turn_id,
+                duration_ms=(time.perf_counter() - started) * 1000.0,
+                outcome=outcome,
+            )
 
     async def cancel_action(
         self,

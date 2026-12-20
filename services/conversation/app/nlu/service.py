@@ -1,10 +1,12 @@
 """Build safe NLU context, call Gemini/OpenRouter, and validate structured results."""
 
+import asyncio
 import json
+import time
 
 from pydantic import ValidationError
 
-from app.nlu.errors import NLUInvalidOutputError
+from app.nlu.errors import NLUInvalidOutputError, NLUTimeoutError
 from app.nlu.provider import NLUProvider
 from app.nlu.provider_factory import create_nlu_provider
 from app.nlu.schemas import (
@@ -25,6 +27,7 @@ from app.sanitization import (
     sanitize_text,
 )
 from app.state.conversation_state import ConversationState
+from app.timing import log_stage_timing
 
 _INACTIVE_STEPS = frozenset(
     {
@@ -199,6 +202,8 @@ class NLUService:
             ),
         )
 
+        started = time.perf_counter()
+        outcome = "error"
         try:
             raw_result = await self._provider_client.generate_json(nlu_input)
             if isinstance(raw_result, NLUResult):
@@ -209,17 +214,33 @@ class NLUService:
                 raise NLUInvalidOutputError("NLU provider returned empty output.")
             else:
                 validated = NLUResult.model_validate_json(raw_result)
+            outcome = "success"
             if validated.semantic is not None:
                 return validated.model_copy(
                     update={"semantic": _sanitize_semantic_hints(validated.semantic)}
                 )
             return validated
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+            raise
+        except (NLUTimeoutError, TimeoutError):
+            outcome = "timeout"
+            raise
         except NLUInvalidOutputError:
+            outcome = "error"
             raise
         except (ValidationError, json.JSONDecodeError, TypeError, ValueError) as exc:
+            outcome = "error"
             raise NLUInvalidOutputError(
                 "NLU provider output does not match the NLU schema."
             ) from exc
+        finally:
+            log_stage_timing(
+                stage="nlu_analyze",
+                duration_ms=(time.perf_counter() - started) * 1000.0,
+                outcome=outcome,
+                call_session_id=state.call_session_id,
+            )
 
     @staticmethod
     def _safe_history(

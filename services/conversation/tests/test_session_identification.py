@@ -759,6 +759,8 @@ def test_l0_kb_query_remains_functional_when_section_c_is_unavailable(
                 turn_id="t1",
             )
         )
+        progress = ws.receive_json()
+        assert progress["event"] == "kb_processing_started"
         kb_reply = ws.receive_json()
         assert kb_reply["response_type"] == "kb_query"
         state = state_manager.get_state("CS-KB-OFFLINE")
@@ -801,7 +803,7 @@ def test_verification_locked_does_not_block_card_block_workflow(
         )
     )
 
-    assert resp.response_type == "missing_information"
+    assert resp.response_type == "card_selection_required"
     assert state.current_intent == "BLOCK_CARD"
     assert state.current_step == "selecting_card"
     assert state.identified is True

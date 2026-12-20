@@ -227,7 +227,7 @@ def test_card_control_routing_and_handler_workflow_lifecycle() -> None:
         start_result,
         state,
     )
-    assert ask_last4.response_type == "missing_information"
+    assert ask_last4.response_type == "card_selection_required"
     assert state.current_intent == Intent.CARD_CONTROL.value
     assert state.current_step == "selecting_card"
     assert state.entities["card_channel"] == "ATM"
@@ -436,7 +436,7 @@ def test_workflow_switch_preserves_and_clears_typed_pending_action_and_request()
     reject_result = _make_result(Intent.CONFIRMATION, confirmation_signal=ConfirmationSignal.NO)
     reject_decision = route_intent(reject_result, state)
     resumed = handle_route(reject_decision, _make_event("No"), reject_result, state)
-    assert resumed.response_type == "missing_information"
+    assert resumed.response_type == "card_selection_required"
     assert state.pending_switch is None
     assert state.pending_control_request == pending_req
 

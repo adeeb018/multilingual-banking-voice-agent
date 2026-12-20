@@ -51,6 +51,21 @@ services:
       postgres:
         condition: service_healthy
 
+  kb-index:
+    build:
+      context: .
+      dockerfile: services/conversation/Dockerfile
+    command: ["python", "-m", "app.kb.indexing", "--if-missing", "--data-dir", "/kb-data"]
+    environment:
+      KB_DATABASE_URL: *database-url
+    volumes:
+      # Expects source/*.docx and kb_review_inputs/chunks.jsonl directly under data/.
+      - ./services/conversation/data:/kb-data:ro
+      - model-cache:/cache/huggingface
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   control:
     build:
       context: .
@@ -69,6 +84,8 @@ services:
         condition: service_healthy
       bank:
         condition: service_started
+      kb-index:
+        condition: service_completed_successfully
   
   conversation:
     build:

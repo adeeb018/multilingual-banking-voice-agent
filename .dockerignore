@@ -1,9 +1,18 @@
 .git
 **/__pycache__
 **/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
 **/.venv
 **/node_modules
 **/*.egg-info
+**/.DS_Store
+
+# Tests and documentation are not needed inside runtime service images.
+**/tests
+docs
+*.md
+**/*.md
 
 # Secrets reach containers through the environment, never the image.
 **/.env

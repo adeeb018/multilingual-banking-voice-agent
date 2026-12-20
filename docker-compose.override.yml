@@ -1,0 +1,26 @@
+# Local development overrides: bind-mount Python application code and shared
+# contracts with Uvicorn --reload so ordinary edits take effect without
+# rebuilding Docker images. Production deployments can ignore this file with:
+#   docker compose -f docker-compose.yml up -d
+
+services:
+  bank:
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8002", "--reload", "--reload-dir", "/srv/app"]
+    volumes:
+      - ./services/bank/app:/srv/app:ro
+
+  control:
+    command: ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8001", "--reload", "--reload-dir", "/srv/app", "--reload-dir", "/packages/contracts/src"]
+    environment:
+      PYTHONPATH: /packages/contracts/src
+    volumes:
+      - ./services/control/app:/srv/app:ro
+      - ./packages/contracts/src:/packages/contracts/src:ro
+
+  conversation:
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--reload-dir", "/srv/app", "--reload-dir", "/packages/contracts/src"]
+    environment:
+      PYTHONPATH: /packages/contracts/src
+    volumes:
+      - ./services/conversation/app:/srv/app:ro
+      - ./packages/contracts/src:/packages/contracts/src:ro

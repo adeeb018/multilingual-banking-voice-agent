@@ -304,7 +304,7 @@ def test_3_missing_required_card_details_collects_inputs_before_calling_control(
 
         ws.send_json(_transcript("Enable it", call_session_id=call_id, turn_id="t3"))
         r3 = AgentResponseEvent.model_validate(ws.receive_json())
-        assert r3.response_type is ResponseType.MISSING_INFORMATION
+        assert r3.response_type is ResponseType.CARD_SELECTION_REQUIRED
         assert "last four digits" in r3.spoken_response.lower()
         assert not any(rec.operation_requested is Operation.REQUEST_CARD_CONTROL for rec in audit_sink.records)
 
@@ -399,7 +399,7 @@ def test_4b_lost_stolen_which_card_refusal_keeps_workflow_and_asks_last_four(
         ws.receive_json()
         ws.send_json(_transcript("Lost my debit card", call_session_id="CS-STAGE5-WHICH-CARD", turn_id="t1"))
         reply = AgentResponseEvent.model_validate(ws.receive_json())
-        assert reply.response_type is ResponseType.MISSING_INFORMATION
+        assert reply.response_type is ResponseType.CARD_SELECTION_REQUIRED
         assert "last four digits" in reply.spoken_response.lower()
 
         st = state_manager.get_state("CS-STAGE5-WHICH-CARD")
@@ -711,7 +711,7 @@ def test_13_l0_mobile_identification_resumes_block_card_with_missing_details(
         # Turn 3: registered mobile -> L1 achieved -> immediately asks missing card last4
         ws.send_json(_transcript("7107420369", call_session_id=call_id, turn_id="t3"))
         ask_last4 = AgentResponseEvent.model_validate(ws.receive_json())
-        assert ask_last4.response_type is ResponseType.MISSING_INFORMATION
+        assert ask_last4.response_type is ResponseType.CARD_SELECTION_REQUIRED
         assert "last four digits" in ask_last4.spoken_response.lower()
 
         st = state_manager.get_state(call_id)
@@ -887,7 +887,7 @@ def test_16_bare_four_digits_accepted_during_selecting_card_without_llm_or_histo
         # Turn 1: missing last4 -> Section B enters selecting_card and asks for last 4 digits
         ws.send_json(_transcript("Block my debit card", call_session_id=call_id, turn_id="t1"))
         ask_last4 = AgentResponseEvent.model_validate(ws.receive_json())
-        assert ask_last4.response_type is ResponseType.MISSING_INFORMATION
+        assert ask_last4.response_type is ResponseType.CARD_SELECTION_REQUIRED
         assert "last four digits" in ask_last4.spoken_response.lower()
 
         # Turn 2: bare "3257" accepted into state.entities["card_last4"], never sent to LLM,
@@ -989,7 +989,7 @@ def test_18_bare_four_digits_accepted_during_card_control_selecting_card(
         ws.receive_json()
         ws.send_json(_transcript("Enable online payments on my card", call_session_id=call_id, turn_id="t1"))
         ask_last4 = AgentResponseEvent.model_validate(ws.receive_json())
-        assert ask_last4.response_type is ResponseType.MISSING_INFORMATION
+        assert ask_last4.response_type is ResponseType.CARD_SELECTION_REQUIRED
         assert "last four digits" in ask_last4.spoken_response.lower()
 
         ws.send_json(_transcript("3257", call_session_id=call_id, turn_id="t2"))
@@ -1007,3 +1007,100 @@ def test_18_bare_four_digits_accepted_during_card_control_selecting_card(
         assert st.conversation_history[-1]["customer_transcript"] == "[REDACTED]"
 
     assert len(nlu_seen) == 1
+
+
+@pytest.mark.parametrize(
+    "card_reply",
+    [
+        "0106",
+        "0 1 0 6",
+        "0106.",
+        "The last four digits are 0106.",
+        "credit card 0106",
+    ],
+)
+def test_19_credit_card_block_selection_accepts_spaced_punctuated_and_phrased_last4(
+    real_bc_stack: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    card_reply: str,
+) -> None:
+    call_id = f"CALL-STAGE5-CC-{uuid4().hex[:6]}"
+    section_a = real_bc_stack["section_a"]
+    assert section_a.post(
+        "/sessions",
+        json={"call_session_id": call_id, "channel": "phone", "caller_id": "7107420369"},
+    ).status_code == 200
+    assert section_a.post("/dtmf", json=_dtmf(call_id, "t0", "4821")).json()["verified"] is True
+
+    _stub_nlu(
+        monkeypatch,
+        [
+            _make_nlu(
+                Intent.BLOCK_CARD,
+                entities=NLUEntities(card_type=CardType.CREDIT),
+            ),
+            _make_nlu(Intent.UNKNOWN),
+        ],
+    )
+
+    with real_bc_stack["ws_client"].websocket_connect(f"/ws/call/{call_id}") as ws:
+        ws.receive_json()
+        ws.send_json(_transcript("I want to block my credit card", call_session_id=call_id, turn_id="t1"))
+        ask_last4 = AgentResponseEvent.model_validate(ws.receive_json())
+        assert ask_last4.response_type is ResponseType.CARD_SELECTION_REQUIRED
+        assert "last four digits" in ask_last4.spoken_response.lower()
+
+        ws.send_json(_transcript(card_reply, call_session_id=call_id, turn_id="t2"))
+        confirm = AgentResponseEvent.model_validate(ws.receive_json())
+        assert confirm.response_type is ResponseType.MISSING_INFORMATION
+        assert "confirm" in confirm.spoken_response.lower()
+        assert "0106" in confirm.spoken_response
+
+        st = state_manager.get_state(call_id)
+        assert st is not None
+        assert st.current_step == "awaiting_confirmation"
+        assert st.entities["card_type"] == "CREDIT"
+        assert st.entities["card_last4"] == "0106"
+        assert st.pending_action is not None
+        assert st.pending_action.operation is Operation.REQUEST_CARD_BLOCK
+        assert st.pending_action.read_back["last4"] == "0106"
+        if card_reply != "The last four digits are 0106.":
+            assert "0106" not in st.conversation_history[-1]["customer_transcript"]
+
+
+def test_20_credit_card_block_unmatched_last4_stops_without_repeating_clarification(
+    real_bc_stack: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    call_id = f"CALL-STAGE5-CC-UNMATCHED-{uuid4().hex[:6]}"
+    section_a = real_bc_stack["section_a"]
+    assert section_a.post(
+        "/sessions",
+        json={"call_session_id": call_id, "channel": "phone", "caller_id": "7107420369"},
+    ).status_code == 200
+    assert section_a.post("/dtmf", json=_dtmf(call_id, "t0", "4821")).json()["verified"] is True
+
+    _stub_nlu(
+        monkeypatch,
+        [
+            _make_nlu(
+                Intent.BLOCK_CARD,
+                entities=NLUEntities(card_type=CardType.CREDIT),
+            ),
+        ],
+    )
+
+    with real_bc_stack["ws_client"].websocket_connect(f"/ws/call/{call_id}") as ws:
+        ws.receive_json()
+        ws.send_json(_transcript("I want to block my credit card", call_session_id=call_id, turn_id="t1"))
+        ask_last4 = AgentResponseEvent.model_validate(ws.receive_json())
+        assert ask_last4.response_type is ResponseType.CARD_SELECTION_REQUIRED
+
+        ws.send_json(_transcript("9999", call_session_id=call_id, turn_id="t2"))
+        not_found = AgentResponseEvent.model_validate(ws.receive_json())
+        assert not_found.response_type is ResponseType.WORKFLOW_UNAVAILABLE
+        assert "last four digits" not in not_found.spoken_response.lower()
+
+        st = state_manager.get_state(call_id)
+        assert st is not None
+        assert st.current_step == "completed"

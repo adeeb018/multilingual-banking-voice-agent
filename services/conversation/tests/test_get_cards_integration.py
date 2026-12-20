@@ -645,7 +645,7 @@ def test_card_workflow_switching_scenarios(
         )
         r_b1 = await process_turn(_transcript("Block my card", call_id="CS-SW-B", turn_id="t1"), st_b, control_client=client_b)
         assert st_b.current_step == "selecting_card"
-        assert r_b1.response_type is ResponseType.MISSING_INFORMATION
+        assert r_b1.response_type is ResponseType.CARD_SELECTION_REQUIRED
         r_b2 = await process_turn(_transcript("Show me my cards", call_id="CS-SW-B", turn_id="t2"), st_b, control_client=client_b)
         assert st_b.pending_switch is not None
         assert r_b2.response_type is ResponseType.WORKFLOW_SWITCH_CONFIRMATION

@@ -73,6 +73,7 @@ def test_event_enum_values_are_exact() -> None:
     assert [event.value for event in EventType] == [
         "user_transcript",
         "agent_response",
+        "kb_processing_started",
         "verification_result",
         "dtmf",
         "error",
@@ -117,6 +118,8 @@ def test_response_type_values_are_exact() -> None:
         "confirmation_clarification",
         "missing_information",
         "identification_required",
+        "account_selection_required",
+        "card_selection_required",
         "verification_required",
         "workflow_unavailable",
         "kb_query",

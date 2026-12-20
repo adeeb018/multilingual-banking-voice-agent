@@ -32,6 +32,7 @@ from .events import (
     AgentResponseEvent,
     DtmfEvent,
     EventEnvelope,
+    KbProcessingStartedEvent,
     UserTranscriptEvent,
     VerificationResultEvent,
 )
@@ -57,6 +58,7 @@ __all__ = [
 	"EventEnvelope",
 	"EventType",
 	"HandoffQueue",
+	"KbProcessingStartedEvent",
 	"Operation",
 	"PolicyDecision",
 	"Requirement",

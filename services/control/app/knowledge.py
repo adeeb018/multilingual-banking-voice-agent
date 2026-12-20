@@ -5,10 +5,12 @@ The tables `kb_chunks` and `kb_index` are written by
 """
 
 import threading
+import time
 from dataclasses import dataclass
 from typing import Protocol
 
 from .rates import RateRow
+from .timing import log_stage_timing
 
 MODEL = "intfloat/multilingual-e5-small"
 MIN_SIMILARITY = 0.815
@@ -125,21 +127,53 @@ class PostgresKnowledge:
     def search(self, query: str, limit: int) -> list[Passage]:
         import psycopg
 
+        search_started = time.perf_counter()
+        search_outcome = "error"
         try:
-            with self._connect() as conn:
-                self._check_index(conn)
-                try:
-                    vector = "[" + ",".join(repr(x) for x in self._embedder.query(query)) + "]"
-                except Exception as exc:
-                    raise KnowledgeUnavailable(f"embedding failed: {type(exc).__name__}") from exc
-                rows = conn.execute(_SEARCH, {"v": vector, "text": query}).fetchall()
-        except psycopg.Error as exc:
-            raise KnowledgeUnavailable(type(exc).__name__) from exc
+            try:
+                with self._connect() as conn:
+                    self._check_index(conn)
+                    emb_started = time.perf_counter()
+                    emb_outcome = "error"
+                    try:
+                        vector = "[" + ",".join(repr(x) for x in self._embedder.query(query)) + "]"
+                        emb_outcome = "success"
+                    except Exception as exc:
+                        raise KnowledgeUnavailable(f"embedding failed: {type(exc).__name__}") from exc
+                    finally:
+                        log_stage_timing(
+                            stage="kb_embedding",
+                            operation="SEARCH_KNOWLEDGE",
+                            duration_ms=(time.perf_counter() - emb_started) * 1000.0,
+                            outcome=emb_outcome,
+                        )
+                    vec_started = time.perf_counter()
+                    vec_outcome = "error"
+                    try:
+                        rows = conn.execute(_SEARCH, {"v": vector, "text": query}).fetchall()
+                        vec_outcome = "success"
+                    finally:
+                        log_stage_timing(
+                            stage="kb_vector_query",
+                            operation="SEARCH_KNOWLEDGE",
+                            duration_ms=(time.perf_counter() - vec_started) * 1000.0,
+                            outcome=vec_outcome,
+                        )
+            except psycopg.Error as exc:
+                raise KnowledgeUnavailable(type(exc).__name__) from exc
 
-        best = max((r[4] for r in rows if r[4] is not None), default=None)
-        if best is None or best < MIN_SIMILARITY:
-            return []
-        return [Passage(r[0], r[1], r[2], r[3]) for r in rows[:limit]]
+            search_outcome = "success"
+            best = max((r[4] for r in rows if r[4] is not None), default=None)
+            if best is None or best < MIN_SIMILARITY:
+                return []
+            return [Passage(r[0], r[1], r[2], r[3]) for r in rows[:limit]]
+        finally:
+            log_stage_timing(
+                stage="kb_search",
+                operation="SEARCH_KNOWLEDGE",
+                duration_ms=(time.perf_counter() - search_started) * 1000.0,
+                outcome=search_outcome,
+            )
 
     def rate_rows(self) -> list[RateRow]:
         import psycopg

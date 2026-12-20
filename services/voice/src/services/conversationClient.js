@@ -1,4 +1,5 @@
-const timeoutMs = 30_000
+const timeoutMs = 45_000
+const kbExtendedTimeoutMs = 60_000
 
 export function createTranscriptEvent({ callSessionId, turnId, transcript, confidence, language, bargeIn }) {
   return {
@@ -33,7 +34,8 @@ export function createVerificationResultEvent({
   }
 }
 
-export function openConversation(baseUrl, sessionId) {
+export function openConversation(baseUrl, sessionId, options = {}) {
+  const { onKbProcessingStarted } = options
   const url = new URL(baseUrl)
   if (!['ws:', 'wss:'].includes(url.protocol)) throw new Error('The conversation URL must start with ws:// or wss://.')
   url.pathname = url.pathname.replace(/\/$/, '') + '/ws/call/' + encodeURIComponent(sessionId)
@@ -49,13 +51,20 @@ export function openConversation(baseUrl, sessionId) {
     else request.resolve(reply)
   }
 
+  function scheduleTimeout(request, durationMs) {
+    clearTimeout(request.timer)
+    request.timer = setTimeout(() => {
+      if (pending !== request) return
+      settle(new Error('Section B timed out. End the call and reconnect.'))
+      socket.close()
+    }, durationMs)
+  }
+
   function waitFor(turnId) {
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        settle(new Error('Section B timed out. End the call and reconnect.'))
-        socket.close()
-      }, timeoutMs)
-      pending = { turnId, timer, resolve, reject }
+      const request = { turnId, timer: null, kbProgressSeen: false, resolve, reject }
+      pending = request
+      scheduleTimeout(request, timeoutMs)
     })
   }
 
@@ -64,6 +73,19 @@ export function openConversation(baseUrl, sessionId) {
     try { reply = JSON.parse(data) } catch { settle(new Error('Section B sent invalid JSON.')); return }
     if (reply?.event === 'error') {
       settle(new Error(typeof reply.detail === 'string' ? reply.detail : 'Section B rejected the turn.'))
+      return
+    }
+    if (reply?.event === 'kb_processing_started') {
+      if (!pending || reply.call_session_id !== sessionId || reply.turn_id !== pending.turnId || pending.kbProgressSeen) {
+        return
+      }
+      pending.kbProgressSeen = true
+      scheduleTimeout(pending, kbExtendedTimeoutMs)
+      try {
+        onKbProcessingStarted?.(reply)
+      } catch {
+        // Notification callback errors must never reject or disrupt the pending turn.
+      }
       return
     }
     if (reply?.event !== 'agent_response' || reply.call_session_id !== sessionId ||

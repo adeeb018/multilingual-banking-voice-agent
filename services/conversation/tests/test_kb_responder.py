@@ -201,8 +201,9 @@ def test_unsupported_banking_claims_unknown_sources_and_prompt_leakage_rejected(
         )
     )
     assert res_num.used_fallback is True
-    assert res_num.insufficient_evidence is True
+    assert res_num.insufficient_evidence is False
     assert "10,000" not in res_num.text
+    assert "Rupay debit card" in res_num.text
 
     # 2. Cited non-existent source_id
     bad_source = KBGroundedAnswer(
@@ -219,7 +220,8 @@ def test_unsupported_banking_claims_unknown_sources_and_prompt_leakage_rejected(
         )
     )
     assert res_src.used_fallback is True
-    assert res_src.insufficient_evidence is True
+    assert res_src.insufficient_evidence is False
+    assert res_src.source_ids == ["kb-1"]
 
     # 3. Prompt / internal schema leakage in generated answer
     leaked_prompt = KBGroundedAnswer(
@@ -653,8 +655,8 @@ def test_question_numbers_are_not_accepted_as_numeric_evidence() -> None:
             )
         )
         assert res.used_fallback is True
-        assert res.insufficient_evidence is True
-        assert "could not find specific details" in res.text.lower()
+        assert res.insufficient_evidence is False
+        assert "3.0% annual interest" in res.text
 
 
 @pytest.mark.parametrize(
@@ -693,8 +695,9 @@ def test_fabricated_single_digit_claims_are_rejected(
         )
     )
     assert res.used_fallback is True
-    assert res.insufficient_evidence is True
+    assert res.insufficient_evidence is False
     assert forbidden_token not in res.text
+    assert "Gold debit card" in res.text
 
 
 def test_supported_single_digit_values_and_ordinary_instruction_words_preserved() -> None:
@@ -843,8 +846,9 @@ def test_expanded_prompt_and_schema_disclosure_blocked() -> None:
             )
         )
         assert res.used_fallback is True
-        assert res.insufficient_evidence is True
+        assert res.insufficient_evidence is False
         assert leaky_answer not in res.text
+        assert "IMPS transfers are available" in res.text
 
 
 def test_round2_zero_width_leakage_and_unlabeled_eight_digit_sequences_blocked() -> None:
@@ -876,7 +880,8 @@ def test_round2_zero_width_leakage_and_unlabeled_eight_digit_sequences_blocked()
         )
     )
     assert res.used_fallback is True
-    assert res.insufficient_evidence is True
+    assert res.insufficient_evidence is False
+    assert "Savings rate is 3%." in res.text
     assert "system prompt" not in res.text.replace("\u200b", "").replace("\u2060", "").lower()
 
     # On LLM timeout, newline-split injection, Hinglish injection, and unlabeled 8-digit sequence must not appear

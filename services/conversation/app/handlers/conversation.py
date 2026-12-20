@@ -1,8 +1,10 @@
 """Deterministic conversation logic, independent of the API transport."""
 
+import asyncio
 import logging
 import re
-from collections.abc import Callable
+import time
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from uuid import uuid4
 from typing import Any
@@ -59,11 +61,13 @@ from app.handlers.intent_handlers import (
     classify_confirmation_utterance,
     clear_pending_control_state,
     collect_card_operation_inputs,
+    extract_account_ordinal,
     extract_account_type_hint,
     format_account_selection_options,
     handle_requires_auth_level,
     handle_route,
     is_card_ref_non_debit,
+    is_natural_cancellation_utterance,
     match_account_ref_from_summary,
     match_card_ref_from_cards,
     restore_saved_workflow,
@@ -105,6 +109,7 @@ from app.state.conversation_state import (
     PendingAction,
     PendingControlRequest,
 )
+from app.timing import correlation_context, log_stage_timing
 
 
 logger = logging.getLogger(__name__)
@@ -440,13 +445,16 @@ async def retry_pending_control_request(
                         preserved.pop("account_type", None)
                         preserved.pop("last4", None)
                     state.entities = preserved
-                    options_text = format_account_selection_options(matched_accounts)
+                    options_text = format_account_selection_options(
+                        matched_accounts,
+                        language=state.current_language,
+                    )
                     if match_status == "not_found" and options_text:
                         return build_localized_event_response(
                             event,
                             state,
                             ResponseKey.ASK_ACCOUNT_SELECTION_UNMATCHED,
-                            ResponseType.MISSING_INFORMATION,
+                            ResponseType.ACCOUNT_SELECTION_REQUIRED,
                             options=options_text,
                         )
                     if options_text:
@@ -454,14 +462,14 @@ async def retry_pending_control_request(
                             event,
                             state,
                             ResponseKey.ASK_ACCOUNT_SELECTION_WITH_OPTIONS,
-                            ResponseType.MISSING_INFORMATION,
+                            ResponseType.ACCOUNT_SELECTION_REQUIRED,
                             options=options_text,
                         )
                     return build_localized_event_response(
                         event,
                         state,
                         ResponseKey.ASK_ACCOUNT_TYPE_OR_LAST_FOUR,
-                        ResponseType.MISSING_INFORMATION,
+                        ResponseType.ACCOUNT_SELECTION_REQUIRED,
                     )
                 _complete_workflow(state)
                 return build_localized_event_response(
@@ -517,7 +525,7 @@ async def retry_pending_control_request(
                         event,
                         state,
                         ResponseKey.ASK_CARD_TYPE_OR_LAST_FOUR,
-                        ResponseType.MISSING_INFORMATION,
+                        ResponseType.CARD_SELECTION_REQUIRED,
                     )
                 _complete_workflow(state)
                 return build_localized_event_response(
@@ -710,7 +718,9 @@ async def _handle_mobile_identification_step(
     client: ControlClient,
 ) -> AgentResponseEvent | None:
     """Deterministically handle spoken mobile capture when awaiting_mobile_number is active."""
-    if _CANCEL_OR_STOP_HINT.search(event.transcript):
+    if _CANCEL_OR_STOP_HINT.search(event.transcript) or is_natural_cancellation_utterance(
+        event.transcript
+    ):
         return None
     mobile_no = extract_mobile_number(event.transcript)
     if mobile_no is not None:
@@ -924,6 +934,7 @@ async def _resolve_account_and_submit_transactions(
     *,
     arguments: dict[str, Any],
     language: str,
+    ordinal_index: int | None = None,
 ) -> AgentResponseEvent:
     """Fetch GET_ACCOUNTS_SUMMARY, match account_ref, and submit GET_TRANSACTIONS or clarify."""
     try:
@@ -969,7 +980,19 @@ async def _resolve_account_and_submit_transactions(
         summary_resp.data,
         account_type=state.entities.get("account_type"),
         last4=state.entities.get("last4"),
+        transcript=event.transcript,
     )
+    ordinal_out_of_range = False
+    if (
+        match_status == "ambiguous"
+        and ordinal_index is not None
+        and matched_accounts
+    ):
+        if 0 <= ordinal_index < len(matched_accounts):
+            account_ref = str(matched_accounts[ordinal_index]["account_ref"])
+            match_status = "matched"
+        else:
+            ordinal_out_of_range = True
     if match_status == "matched" and account_ref is not None:
         submit_args = {**arguments, "account_ref": account_ref}
         return await submit_control_for_operation(
@@ -998,9 +1021,9 @@ async def _resolve_account_and_submit_transactions(
     state.current_intent = Intent.PERSONAL_BANKING_QUERY.value
     state.current_step = "selecting_account"
     state.entities["personal_query_type"] = PersonalQueryType.TRANSACTIONS.value
-    options_text = format_account_selection_options(matched_accounts)
+    options_text = format_account_selection_options(matched_accounts, language=language)
 
-    if match_status == "not_found":
+    if match_status == "not_found" or ordinal_out_of_range:
         state.entities.pop("account_type", None)
         state.entities.pop("last4", None)
         if options_text:
@@ -1008,7 +1031,7 @@ async def _resolve_account_and_submit_transactions(
                 event,
                 state,
                 ResponseKey.ASK_ACCOUNT_SELECTION_UNMATCHED,
-                ResponseType.MISSING_INFORMATION,
+                ResponseType.ACCOUNT_SELECTION_REQUIRED,
                 nlu_language=language,
                 options=options_text,
             )
@@ -1016,7 +1039,7 @@ async def _resolve_account_and_submit_transactions(
             event,
             state,
             ResponseKey.ASK_ACCOUNT_TYPE_OR_LAST_FOUR,
-            ResponseType.MISSING_INFORMATION,
+            ResponseType.ACCOUNT_SELECTION_REQUIRED,
             nlu_language=language,
         )
 
@@ -1026,7 +1049,7 @@ async def _resolve_account_and_submit_transactions(
             event,
             state,
             ResponseKey.ASK_ACCOUNT_LAST_FOUR,
-            ResponseType.MISSING_INFORMATION,
+            ResponseType.ACCOUNT_SELECTION_REQUIRED,
             nlu_language=language,
         )
 
@@ -1035,7 +1058,7 @@ async def _resolve_account_and_submit_transactions(
             event,
             state,
             ResponseKey.ASK_ACCOUNT_SELECTION_WITH_OPTIONS,
-            ResponseType.MISSING_INFORMATION,
+            ResponseType.ACCOUNT_SELECTION_REQUIRED,
             nlu_language=language,
             options=options_text,
         )
@@ -1043,7 +1066,7 @@ async def _resolve_account_and_submit_transactions(
         event,
         state,
         ResponseKey.ASK_ACCOUNT_TYPE_OR_LAST_FOUR,
-        ResponseType.MISSING_INFORMATION,
+        ResponseType.ACCOUNT_SELECTION_REQUIRED,
         nlu_language=language,
     )
 
@@ -1085,7 +1108,7 @@ async def _handle_personal_banking_query_turn(
                 event,
                 state,
                 ResponseKey.SECURITY_WARNING,
-                ResponseType.MISSING_INFORMATION,
+                ResponseType.ACCOUNT_SELECTION_REQUIRED,
                 nlu_language=language,
             )
 
@@ -1100,6 +1123,9 @@ async def _handle_personal_banking_query_turn(
             inferred_type = extract_account_type_hint(event.transcript)
             if inferred_type is not None:
                 state.entities["account_type"] = inferred_type
+        ordinal_index: int | None = None
+        if extracted_suffix is None and "last4" not in state.entities and "account_type" not in state.entities:
+            ordinal_index = extract_account_ordinal(event.transcript)
         return await _resolve_account_and_submit_transactions(
             event,
             result,
@@ -1107,6 +1133,7 @@ async def _handle_personal_banking_query_turn(
             client,
             arguments=arguments,
             language=language,
+            ordinal_index=ordinal_index,
         )
 
     operation, arguments = build_personal_banking_request(
@@ -1272,7 +1299,7 @@ async def _handle_card_operation_turn(
                 event,
                 state,
                 ResponseKey.ASK_CARD_TYPE_OR_LAST_FOUR,
-                ResponseType.MISSING_INFORMATION,
+                ResponseType.CARD_SELECTION_REQUIRED,
                 nlu_language=result.language,
             )
         clear_pending_control_state(state)
@@ -1582,20 +1609,44 @@ async def process_turn(
     *,
     control_client: ControlClient | None = None,
     on_before_action_submit: Callable[[ConversationState], None] | None = None,
+    on_kb_processing_started: Callable[[str], Awaitable[None]] | None = None,
 ) -> AgentResponseEvent:
     """Classify a turn, handle deterministic escalation, check Section C auth, and route."""
-    cooldown_before = state.escalation_declined_cooldown
-    response = await _process_turn_inner(
-        event,
-        state,
-        control_client=control_client,
-        on_before_action_submit=on_before_action_submit,
-    )
-    if cooldown_before > 0 and state.escalation_declined_cooldown == cooldown_before:
-        tick_escalation_cooldown(state)
-    if response.response_type != ResponseType.HUMAN_TRANSFER:
-        state.handoff_flow_active = False
-    return response
+    started = time.perf_counter()
+    outcome = "error"
+    try:
+        with correlation_context(
+            call_session_id=event.call_session_id,
+            turn_id=event.turn_id,
+        ):
+            cooldown_before = state.escalation_declined_cooldown
+            response = await _process_turn_inner(
+                event,
+                state,
+                control_client=control_client,
+                on_before_action_submit=on_before_action_submit,
+                on_kb_processing_started=on_kb_processing_started,
+            )
+            if cooldown_before > 0 and state.escalation_declined_cooldown == cooldown_before:
+                tick_escalation_cooldown(state)
+            if response.response_type != ResponseType.HUMAN_TRANSFER:
+                state.handoff_flow_active = False
+            outcome = "success"
+            return response
+    except asyncio.CancelledError:
+        outcome = "cancelled"
+        raise
+    except TimeoutError:
+        outcome = "timeout"
+        raise
+    finally:
+        log_stage_timing(
+            stage="process_turn",
+            duration_ms=(time.perf_counter() - started) * 1000.0,
+            outcome=outcome,
+            call_session_id=event.call_session_id,
+            turn_id=event.turn_id,
+        )
 
 
 async def _process_turn_inner(
@@ -1604,6 +1655,7 @@ async def _process_turn_inner(
     *,
     control_client: ControlClient | None = None,
     on_before_action_submit: Callable[[ConversationState], None] | None = None,
+    on_kb_processing_started: Callable[[str], Awaitable[None]] | None = None,
 ) -> AgentResponseEvent:
     """Core turn pipeline with deterministic escalation preceding confirmations and NLU."""
     active_control_client = (
@@ -1752,6 +1804,7 @@ async def _process_turn_inner(
                         continuing=False,
                         query_override=corrected_query,
                         skip_clarification=True,
+                        on_kb_processing_started=on_kb_processing_started,
                     )
                 else:
                     saved_nlu_failures = state.nlu_failures
@@ -1762,6 +1815,7 @@ async def _process_turn_inner(
                         active_control_client,
                         query_override=corrected_query,
                         skip_clarification=True,
+                        on_kb_processing_started=on_kb_processing_started,
                     )
                     # Do not let a successful KB fallback erase the NLU failure telemetry.
                     if nlu_failed_on_clarification:
@@ -1894,6 +1948,13 @@ async def _process_turn_inner(
                 nlu_language=result.language,
             )
 
+    if (
+        state.current_step == "awaiting_mobile_number"
+        and result.intent != Intent.CANCELLATION
+        and is_natural_cancellation_utterance(event.transcript)
+    ):
+        result = result.model_copy(update={"intent": Intent.CANCELLATION})
+
     allow_specialist_info_route = (
         detect_handoff_reason_from_text(event.transcript) is None
         and not detect_explicit_human_request(event.transcript)
@@ -2020,6 +2081,7 @@ async def _process_turn_inner(
         result,
         state,
         active_control_client,
+        on_kb_processing_started=on_kb_processing_started,
     )
     if step3c_response is not None:
         return _finalize_frustration_state(

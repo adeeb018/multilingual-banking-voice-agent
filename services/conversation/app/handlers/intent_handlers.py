@@ -78,6 +78,8 @@ _DECISION_BY_RESPONSE_TYPE: dict[ResponseType, Decision] = {
     ResponseType.CONFIRMATION_CLARIFICATION: Decision.CLARIFY,
     ResponseType.MISSING_INFORMATION: Decision.CLARIFY,
     ResponseType.IDENTIFICATION_REQUIRED: Decision.CLARIFY,
+    ResponseType.ACCOUNT_SELECTION_REQUIRED: Decision.CLARIFY,
+    ResponseType.CARD_SELECTION_REQUIRED: Decision.CLARIFY,
     ResponseType.VERIFICATION_REQUIRED: Decision.CLARIFY,
     ResponseType.WORKFLOW_UNAVAILABLE: Decision.WORKFLOW_UNAVAILABLE,
     ResponseType.KB_QUERY: Decision.KB_QUERY,
@@ -309,6 +311,47 @@ _ACCOUNT_TYPE_SYNONYMS: dict[str, frozenset[str]] = {
 }
 
 
+_ORDINAL_ACCOUNT_PATTERNS: tuple[tuple[int, re.Pattern[str]], ...] = (
+    (
+        0,
+        re.compile(
+            r"(?<!\w)(?:first|1st|pahla|pehla|pahli|pehli"
+            r"|पहला|पहली|प्रथम|ഒന്നാമത്തെ|ആദ്യത്തെ|ഒന്നാമത്)(?!\w)",
+            flags=re.IGNORECASE,
+        ),
+    ),
+    (
+        1,
+        re.compile(
+            r"(?<!\w)(?:second|2nd|doosra|dusra|doosri|dusri"
+            r"|दूसरा|दूसरी|द्वितीय|രണ്ടാമത്തെ|രണ്ടാമത്)(?!\w)",
+            flags=re.IGNORECASE,
+        ),
+    ),
+    (
+        2,
+        re.compile(
+            r"(?<!\w)(?:third|3rd|teesra|tisra|teesri|tisri"
+            r"|तीसरा|तीसरी|तृतीय|മൂന്നാമത്തെ|മൂന്നാമത്)(?!\w)",
+            flags=re.IGNORECASE,
+        ),
+    ),
+)
+
+
+def extract_account_ordinal(text: str) -> int | None:
+    """Deterministically extract a 0-based account ordinal (1st/2nd/3rd) in supported languages."""
+    if contains_credential_keyword(text) or contains_explicit_credential(text):
+        return None
+    matches: list[int] = []
+    for index, pattern in _ORDINAL_ACCOUNT_PATTERNS:
+        if pattern.search(text):
+            matches.append(index)
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
 def extract_account_type_hint(text: str) -> str | None:
     """Deterministically detect an account type keyword in multilingual transcripts."""
     lowered = text.lower()
@@ -325,19 +368,86 @@ def extract_account_type_hint(text: str) -> str | None:
     return None
 
 
-def format_account_selection_options(accounts: list[dict[str, Any]]) -> str:
-    """Format safe account options using only account_type and masked_account_no."""
+def _extract_last4_from_masked(masked_no: str) -> str:
+    """Return only the trailing 4 digits from a masked account number, never XXXXXX."""
+    digits = "".join(ch for ch in masked_no if ch.isdigit())
+    if len(digits) >= 4:
+        return digits[-4:]
+    return ""
+
+
+def format_account_selection_options(
+    accounts: list[dict[str, Any]],
+    language: str = "en",
+) -> str:
+    """Format safe account options using only account_type and final 4 digits."""
+    from app.response.banking_formatter import format_account_display
+
+    lang = language if language in {"en", "hi", "hinglish", "ml"} else "en"
     labels: list[str] = []
     for item in accounts:
         acct_type = str(item.get("account_type", "")).strip()
-        masked_no = str(item.get("masked_account_no", "")).strip()
-        if acct_type and masked_no:
-            labels.append(f"{acct_type.title()} ({masked_no})")
-        elif masked_no:
-            labels.append(masked_no)
-        elif acct_type:
-            labels.append(acct_type.title())
+        type_label = acct_type.title() if acct_type else ""
+        formatted = format_account_display(
+            item.get("masked_account_no"),
+            language=lang,
+            account_type=type_label or None,
+        )
+        if formatted is not None:
+            labels.append(formatted)
+        elif type_label:
+            if lang == "hi":
+                labels.append(f"{type_label} खाता")
+            elif lang == "ml":
+                labels.append(f"{type_label} അക്കൗണ്ട്")
+            else:
+                labels.append(f"{type_label} account")
     return ", ".join(labels)
+
+
+def _match_account_type_from_transcript(
+    transcript: str | None,
+    valid_accounts: list[dict[str, Any]],
+) -> str | None:
+    """Data-driven match of a unique account_type from Section C's returned accounts."""
+    if not isinstance(transcript, str) or not transcript.strip():
+        return None
+    norm = re.sub(r"[^\w\s]", " ", transcript.lower())
+    norm = re.sub(r"\s+", " ", norm).strip()
+    if not norm:
+        return None
+
+    distinct_types: list[str] = []
+    seen_types: set[str] = set()
+    for item in valid_accounts:
+        raw_type = str(item.get("account_type", "")).strip().lower()
+        if raw_type and raw_type not in seen_types:
+            seen_types.add(raw_type)
+            distinct_types.append(raw_type)
+
+    if not distinct_types:
+        return None
+
+    # 1. Match full normalized account_type names returned by Section C
+    matched_types: list[str] = []
+    for acct_type in distinct_types:
+        if re.search(rf"(?<!\w){re.escape(acct_type)}(?!\w)", norm):
+            matched_types.append(acct_type)
+    if len(matched_types) == 1:
+        return matched_types[0]
+    if len(matched_types) > 1:
+        return None
+
+    # 2. Match distinctive non-generic tokens from Section C account_type names
+    stop_tokens = {"account", "acct", "the", "one", "my", "au", "bank"}
+    token_matched: list[str] = []
+    for acct_type in distinct_types:
+        tokens = [t for t in re.split(r"[\s_-]+", acct_type) if len(t) >= 3 and t not in stop_tokens]
+        if any(re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", norm) for tok in tokens):
+            token_matched.append(acct_type)
+    if len(token_matched) == 1:
+        return token_matched[0]
+    return None
 
 
 def match_account_ref_from_summary(
@@ -345,6 +455,7 @@ def match_account_ref_from_summary(
     *,
     account_type: str | None = None,
     last4: str | None = None,
+    transcript: str | None = None,
 ) -> tuple[str | None, str, list[dict[str, Any]]]:
     """Match a unique Section C opaque `account_ref` from a GET_ACCOUNTS_SUMMARY payload."""
     if not isinstance(summary_data, dict):
@@ -367,9 +478,11 @@ def match_account_ref_from_summary(
         account_type.strip().lower()
         if isinstance(account_type, str)
         and account_type.strip()
-        and account_type.strip().upper() != "UNKNOWN"
+        and account_type.strip().upper() not in {"UNKNOWN", "OTHER"}
         else None
     )
+    if expected_type is None and transcript:
+        expected_type = _match_account_type_from_transcript(transcript, valid_accounts)
     expected_last4 = (
         last4.strip()
         if isinstance(last4, str) and last4.strip()
@@ -420,13 +533,16 @@ _AFFIRMATIVE_EXACT = frozenset(
         "yep",
         "yup",
         "sure",
-        "ok",
-        "okay",
         "confirm",
         "confirmed",
         "proceed",
         "go ahead",
         "do it",
+        "that's correct",
+        "thats correct",
+        "that is correct",
+        "that's right",
+        "thats right",
         "yes please",
         "yes confirm",
         "yes proceed",
@@ -434,6 +550,7 @@ _AFFIRMATIVE_EXACT = frozenset(
         "yes block it",
         "yes go ahead",
         "please proceed",
+        "please go ahead",
         "haan",
         "ha",
         "han",
@@ -449,8 +566,9 @@ _AFFIRMATIVE_EXACT = frozenset(
         "thik hai",
         "confirm karo",
         "confirm kar do",
-        "ok kar do",
         "yes kar do",
+        "bilkul kar do",
+        "bilkul sahi",
         "हाँ",
         "हां",
         "जी",
@@ -466,6 +584,7 @@ _AFFIRMATIVE_EXACT = frozenset(
         "कन्फर्म",
         "पुष्टि",
         "आगे बढ़ें",
+        "ബിൽക്കുൽ",
         "അതെ",
         "ആണ്",
         "ശരി",
@@ -483,11 +602,17 @@ _NEGATIVE_EXACT = frozenset(
         "nah",
         "cancel",
         "cancel it",
+        "cancel this",
         "abort",
         "stop",
         "decline",
         "never mind",
         "nevermind",
+        "leave it",
+        "forget it",
+        "drop it",
+        "i changed my mind",
+        "changed my mind",
         "do not",
         "dont",
         "don't",
@@ -502,10 +627,13 @@ _NEGATIVE_EXACT = frozenset(
         "mat karo",
         "cancel karo",
         "cancel kar do",
+        "rehne do",
+        "rahne do",
+        "chhodo",
+        "chhod do",
         "band karo",
         "ruko",
         "nahi chahiye",
-        "no cancel",
         "नहीं",
         "ना",
         "मत",
@@ -515,6 +643,8 @@ _NEGATIVE_EXACT = frozenset(
         "रद्द करो",
         "रद्द करें",
         "रद्द कर दो",
+        "रहने दो",
+        "छोड़ दो",
         "बंद करो",
         "ഇല്ല",
         "വേണ്ട",
@@ -527,28 +657,151 @@ _NEGATIVE_EXACT = frozenset(
     }
 )
 _AFFIRMATIVE_CUES = frozenset(
-    {"yes", "yeah", "yep", "yup", "confirm", "confirmed", "proceed", "haan", "हाँ", "हां", "അതെ", "ശരി"}
+    {
+        "yes",
+        "yeah",
+        "yep",
+        "yup",
+        "sure",
+        "confirm",
+        "confirmed",
+        "proceed",
+        "correct",
+        "right",
+        "haan",
+        "ha",
+        "han",
+        "हाँ",
+        "हां",
+        "അതെ",
+        "ശരി",
+    }
 )
 _NEGATIVE_CUES = frozenset(
-    {"no", "nope", "nah", "cancel", "abort", "stop", "decline", "never", "nahi", "mat", "नहीं", "मत", "रद्द", "ഇല്ല", "വേണ്ട", "റദ്ദാക്കുക"}
+    {
+        "no",
+        "nope",
+        "nah",
+        "not",
+        "dont",
+        "don't",
+        "never",
+        "cancel",
+        "abort",
+        "stop",
+        "decline",
+        "leave",
+        "forget",
+        "nahi",
+        "mat",
+        "rehne",
+        "rahne",
+        "chhod",
+        "chhodo",
+        "नहीं",
+        "मत",
+        "रद्द",
+        "रहने",
+        "छोड़",
+        "ഇല്ല",
+        "വേണ്ട",
+        "അല്ല",
+        "റദ്ദാക്കുക",
+    }
 )
 _QUESTION_HINTS = re.compile(
     r"\?|\b(?:what|when|where|why|how|which|who|fee|fees|charge|charges|balance|rate|kya|kab|kaise|kitna)\b"
     r"|क्या|कब|कैसे|कितना|എന്ത്|എപ്പോൾ|എങ്ങനെ",
     flags=re.IGNORECASE,
 )
+_NATURAL_AFFIRMATIVE_PATTERNS = (
+    re.compile(
+        r"^(?:(?:yes|yeah|yep|yup|sure|please|haan|ha|han|ji(?:\s+haan)?|हाँ|हां|അതെ)\s+)*"
+        r"(?:go\s+ahead|proceed|confirm|confirmed|do\s+it|block\s+it|enable\s+it|disable\s+it)"
+        r"(?:\s+(?:and\s+)?(?:proceed|confirm|do\s+it|block\s+it|enable\s+it|disable\s+it|please|it|this|that|kar\s*do|kardo|kar\s+dijiye|कर\s+दो|कर\s+दीजिए|ചെയ്യൂ))*$"
+    ),
+    re.compile(
+        r"^(?:(?:yes|yeah|yep|yup|haan|हाँ|हां)\s+)?(?:that'?s|that\s+is)\s+(?:correct|right|fine)(?:\s+please)?$"
+    ),
+    re.compile(
+        r"^(?:haan|ha|han|ji(?:\s+haan)?|bilkul)\s+"
+        r"(?:(?:ise|isko|isey|card|mera\s+card|debit\s+card|credit\s+card)\s+)?"
+        r"(?:(?:block|band|confirm|enable|disable|proceed)\s+)?"
+        r"(?:kar\s*do|kardo|kar\s+dijiye|karo)$"
+    ),
+    re.compile(
+        r"^(?:हाँ|हां|जी(?:\s+हाँ)?|बिल्कुल)\s+"
+        r"(?:(?:इसे|इसको|कार्ड|मेरा\s+कार्ड|डेबिट\s+कार्ड|क्रेडिट\s+कार्ड)\s+)?"
+        r"(?:(?:ब्लॉक|बंद|कन्फर्म|चालू|आगे)\s+)?"
+        r"(?:कर\s+दो|कर\s+दीजिए|बढ़ें)$"
+    ),
+)
+_NATURAL_CANCELLATION_PATTERNS = (
+    re.compile(
+        r"^(?:(?:no|nope|nah|please|nahi|नहीं)\s+)*"
+        r"(?:cancel|abort|stop|decline|never\s*mind|nevermind|leave\s+it|forget\s+it|drop\s+it)"
+        r"(?:\s+(?:this|it|that|request|this\s+request|the\s+request|the\s+block|karo|kar\s*do|kardo|करो|कर\s+दो|प्लीज|please))*$"
+    ),
+    re.compile(
+        r"^(?:(?:no|please)\s+)?(?:don'?t|do\s+not)\s+(?:block|disable|enable|change|proceed|do)(?:\s+(?:it|this|that|(?:my|the)\s+(?:debit\s+|credit\s+)?card))?(?:\s+please)?$"
+    ),
+    re.compile(r"^(?:i\s+)?changed\s+my\s+mind$"),
+    re.compile(
+        r"^(?:(?:nahi|na)\s+)?(?:rehne|rahne|chhod|chhodo)\s*(?:do|de)?$"
+    ),
+    re.compile(
+        r"^(?:(?:nahi|na)\s+)?(?:block|band|cancel)?\s*mat\s+(?:karo|karna|kardo)$"
+    ),
+    re.compile(
+        r"^(?:नहीं\s+)?(?:इसे\s+|यह\s+)?(?:रद्द|कैंसल)\s+(?:करो|कर\s+दो|कर\s+दीजिए)$"
+    ),
+    re.compile(r"^(?:मेरा\s+मन\s+बदल\s+गया|रहने\s+दो|छोड़\s+दो|मत\s+(?:करो|ब्लॉक\s+करो))$"),
+)
+_WITHDRAWAL_PATTERNS = (
+    re.compile(
+        r"\b(?:i\s+(?:don'?t|do\s+not)\s+want\s+to\s+(?:share|give|provide|continue|proceed|do\s+this)"
+        r"|never\s*mind|leave\s+it|forget\s+it|cancel\s+(?:this|it|the\s+request)|changed\s+my\s+mind)\b",
+        flags=re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:rehne\s+do|nahi\s+(?:batana|dena|karna)|रद्द\s+(?:करो|कर\s+दो)|रहने\s+दो|नहीं\s+करना)",
+        flags=re.IGNORECASE,
+    ),
+)
+
+
+def is_natural_cancellation_utterance(transcript: str) -> bool:
+    """Return True when the utterance clearly expresses cancellation or withdrawal."""
+    if not isinstance(transcript, str):
+        return False
+    normalized = transcript.replace("’", "'").replace("‘", "'")
+    cleaned = re.sub(r"[\s,!?.।॥\"()]+", " ", normalized.strip().lower()).strip()
+    if not cleaned or "?" in transcript or _QUESTION_HINTS.search(transcript):
+        return False
+    if contains_credential_keyword(transcript) or contains_explicit_credential(transcript):
+        return False
+    if cleaned in _NEGATIVE_EXACT:
+        return True
+    if any(pattern.fullmatch(cleaned) for pattern in _NATURAL_CANCELLATION_PATTERNS):
+        return True
+    return any(pattern.search(cleaned) for pattern in _WITHDRAWAL_PATTERNS)
 
 
 def classify_confirmation_utterance(transcript: str) -> ConfirmationSignal:
     """Deterministically classify unambiguous YES/NO confirmation replies without NLU."""
     if not isinstance(transcript, str):
         return ConfirmationSignal.UNCLEAR
-    cleaned = re.sub(r"[\s,!?.।॥\"'()]+", " ", transcript.strip().lower()).strip()
+    normalized = transcript.replace("’", "'").replace("‘", "'")
+    cleaned = re.sub(r"[\s,!?.।॥\"()]+", " ", normalized.strip().lower()).strip()
     if not cleaned:
         return ConfirmationSignal.UNCLEAR
     if "?" in transcript or _QUESTION_HINTS.search(transcript):
         return ConfirmationSignal.UNCLEAR
-    if contains_credential_keyword(transcript) or is_ambiguous_four_digit_input(transcript):
+    if (
+        contains_credential_keyword(transcript)
+        or contains_explicit_credential(transcript)
+        or is_ambiguous_four_digit_input(transcript)
+    ):
         return ConfirmationSignal.UNCLEAR
 
     tokens = set(cleaned.split())
@@ -562,24 +815,10 @@ def classify_confirmation_utterance(transcript: str) -> ConfirmationSignal:
     if cleaned in _NEGATIVE_EXACT and not has_pos_cue:
         return ConfirmationSignal.NO
 
-    if len(cleaned.split()) <= 5:
-        if (
-            re.fullmatch(
-                r"(?:yes|yeah|yep|yup|sure|ok|okay|haan|ha|han|ji haan|हाँ|हां|അതെ)"
-                r"(?:\s+(?:please|confirm|confirmed|proceed|go ahead|do it|block it|kar do|kardo|ചെയ്യൂ))*",
-                cleaned,
-            )
-            and not has_neg_cue
-        ):
+    if len(cleaned.split()) <= 8:
+        if not has_neg_cue and any(pattern.fullmatch(cleaned) for pattern in _NATURAL_AFFIRMATIVE_PATTERNS):
             return ConfirmationSignal.YES
-        if (
-            re.fullmatch(
-                r"(?:no|nope|nah|nahi|नहीं|ഇല്ല|വേണ്ട)"
-                r"(?:\s+(?:thanks|thank you|please|cancel|cancel it|cancel karo|mat karo|don't|do not|रद्द करो))*",
-                cleaned,
-            )
-            and not has_pos_cue
-        ):
+        if not has_pos_cue and any(pattern.fullmatch(cleaned) for pattern in _NATURAL_CANCELLATION_PATTERNS):
             return ConfirmationSignal.NO
 
     return ConfirmationSignal.UNCLEAR
@@ -685,7 +924,7 @@ def apply_non_auth_control_response(
                 state,
                 text=prompt.text,
                 language=prompt.language,
-                response_type=ResponseType.MISSING_INFORMATION,
+                response_type=ResponseType.CARD_SELECTION_REQUIRED,
             )
 
         if (
@@ -714,7 +953,7 @@ def apply_non_auth_control_response(
                 state,
                 text=prompt.text,
                 language=prompt.language,
-                response_type=ResponseType.MISSING_INFORMATION,
+                response_type=ResponseType.ACCOUNT_SELECTION_REQUIRED,
             )
 
         handoff_reason = derive_handoff_reason(state, explicit_reason="fraud")
@@ -876,18 +1115,20 @@ def collect_card_operation_inputs(
     state.current_intent = origin_intent.value
 
     if not _has_entity(state, "card_last4") and prior_step != "resuming_after_identification":
-        bare_four_digits = (
+        allow_bare = (
             prior_step == "selecting_card"
             and origin_intent in {Intent.BLOCK_CARD, Intent.CARD_CONTROL}
-            and is_ambiguous_four_digit_input(event.transcript)
         )
-        has_credential_issue = contains_credential_keyword(event.transcript) or (
-            contains_explicit_credential(event.transcript)
-            and extract_card_suffix(event.transcript) is None
+        extracted_suffix = extract_card_suffix(
+            event.transcript,
+            allow_bare_four_digits=allow_bare,
         )
-        if has_credential_issue or (
-            is_ambiguous_four_digit_input(event.transcript) and not bare_four_digits
-        ):
+        has_credential_issue = (
+            contains_credential_keyword(event.transcript)
+            or (contains_explicit_credential(event.transcript) and extracted_suffix is None)
+            or (is_ambiguous_four_digit_input(event.transcript) and extracted_suffix is None)
+        )
+        if has_credential_issue:
             state.current_step = "selecting_card"
             return _response(
                 event,
@@ -896,12 +1137,8 @@ def collect_card_operation_inputs(
                 ResponseKey.SECURITY_WARNING,
                 ResponseType.MISSING_INFORMATION,
             )
-        if bare_four_digits:
-            state.entities["card_last4"] = event.transcript.strip().translate(_ASCII_TRANSLATION)
-        else:
-            extracted_suffix = extract_card_suffix(event.transcript)
-            if extracted_suffix is not None:
-                state.entities["card_last4"] = extracted_suffix
+        if extracted_suffix is not None:
+            state.entities["card_last4"] = extracted_suffix
 
     card_type = state.entities.get("card_type")
     if origin_intent is Intent.CARD_CONTROL and card_type == "CREDIT":
@@ -935,7 +1172,7 @@ def collect_card_operation_inputs(
                 result,
                 state,
                 ResponseKey.ASK_CARD_TYPE_OR_LAST_FOUR,
-                ResponseType.MISSING_INFORMATION,
+                ResponseType.CARD_SELECTION_REQUIRED,
             )
         if not is_lost_or_stolen and not _has_entity(state, "card_last4"):
             state.current_step = "selecting_card"
@@ -944,7 +1181,7 @@ def collect_card_operation_inputs(
                 result,
                 state,
                 ResponseKey.ASK_CARD_LAST_FOUR,
-                ResponseType.MISSING_INFORMATION,
+                ResponseType.CARD_SELECTION_REQUIRED,
             )
         return None
 
@@ -977,7 +1214,7 @@ def collect_card_operation_inputs(
             result,
             state,
             ResponseKey.ASK_CARD_LAST_FOUR,
-            ResponseType.MISSING_INFORMATION,
+            ResponseType.CARD_SELECTION_REQUIRED,
         )
     return None
 
@@ -999,6 +1236,8 @@ def build_personal_banking_request(
         if value == "UNKNOWN":
             continue
         if preserving_tx_selection and key == "personal_query_type":
+            continue
+        if preserving_tx_selection and key == "account_type" and value == "OTHER":
             continue
         merged[key] = value
     if preserving_tx_selection:
@@ -1217,6 +1456,21 @@ def _continue_workflow(
 ) -> AgentResponseEvent:
     workflow_intent = decision.workflow_intent
     if state.current_step == "awaiting_mobile_number":
+        if (
+            is_natural_cancellation_utterance(event.transcript)
+            or (
+                result.intent == Intent.CONFIRMATION
+                and result.confirmation_signal == ConfirmationSignal.NO
+            )
+        ):
+            _clear_local_workflow(state)
+            return _response(
+                event,
+                result,
+                state,
+                ResponseKey.CANCELLED,
+                ResponseType.CANCELLED,
+            )
         return _response(
             event,
             result,
@@ -1440,7 +1694,10 @@ def _collect_card_selection_entities(
         )
 
     if not _has_entity(state, "card_last4"):
-        extracted_suffix = extract_card_suffix(event.transcript)
+        extracted_suffix = extract_card_suffix(
+            event.transcript,
+            allow_bare_four_digits=(state.current_step == "selecting_card"),
+        )
         if extracted_suffix is not None:
             state.entities["card_last4"] = extracted_suffix
 
@@ -1451,7 +1708,7 @@ def _collect_card_selection_entities(
             result,
             state,
             ResponseKey.ASK_CARD_TYPE_OR_LAST_FOUR,
-            ResponseType.MISSING_INFORMATION,
+            ResponseType.CARD_SELECTION_REQUIRED,
         )
     if not _has_entity(state, "card_last4"):
         state.current_step = "selecting_card"
@@ -1460,7 +1717,7 @@ def _collect_card_selection_entities(
             result,
             state,
             ResponseKey.ASK_CARD_LAST_FOUR,
-            ResponseType.MISSING_INFORMATION,
+            ResponseType.CARD_SELECTION_REQUIRED,
         )
     return None
 
@@ -1593,19 +1850,50 @@ def _response(
     )
 
 
+_INPUT_LANGUAGE_ALIASES = {
+    "en": "en",
+    "hi": "hi",
+    "hinglish": "hinglish",
+    "ml": "ml",
+    "ml-en": "ml",
+}
+
+
+def _normalize_supported_language(raw_language: object) -> str | None:
+    """Map supported language codes (including ml-en and BCP-47 tags) to canonical codes."""
+    if not isinstance(raw_language, str):
+        return None
+    cleaned = raw_language.strip().lower().replace("_", "-")
+    if not cleaned:
+        return None
+    if cleaned in _INPUT_LANGUAGE_ALIASES:
+        return _INPUT_LANGUAGE_ALIASES[cleaned]
+    base = cleaned.split("-", 1)[0]
+    return _INPUT_LANGUAGE_ALIASES.get(base)
+
+
 def _preferred_language(
     nlu_language: object,
     detected_language: str,
     fallback_language: str = "en",
 ) -> str:
-    supported = {language.value for language in SupportedLanguage}
-    if isinstance(nlu_language, str) and nlu_language in supported:
-        return nlu_language
-    if detected_language in supported:
-        return detected_language
-    if fallback_language in supported:
-        return fallback_language
-    return "en"
+    has_explicit_language = False
+    if isinstance(nlu_language, str) and nlu_language.strip():
+        has_explicit_language = True
+        normalized_nlu = _normalize_supported_language(nlu_language)
+        if normalized_nlu is not None:
+            return normalized_nlu
+    if isinstance(detected_language, str) and detected_language.strip():
+        cleaned_detected = detected_language.strip().lower()
+        if cleaned_detected not in {"unknown", "und"}:
+            has_explicit_language = True
+        normalized_detected = _normalize_supported_language(detected_language)
+        if normalized_detected is not None:
+            return normalized_detected
+    if has_explicit_language:
+        return "en"
+    normalized_fallback = _normalize_supported_language(fallback_language)
+    return normalized_fallback if normalized_fallback is not None else "en"
 
 
 def _handle_workflow_switch_confirmation(

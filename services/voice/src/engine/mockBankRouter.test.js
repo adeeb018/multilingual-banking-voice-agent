@@ -72,3 +72,12 @@ test('preserves explicitly stated card suffixes while masking other numbers', ()
   assert.equal(redact('Debit card block karo, PIN 7787.'), 'Debit card block karo, PIN [REDACTED].')
   assert.equal(redact('3257'), '[REDACTED]')
 })
+
+test('redacts three-digit CVV/CVC labels while preserving ordinary three-digit numbers', () => {
+  assert.equal(redact('CVV 123'), 'CVV [REDACTED]')
+  assert.equal(redact('CVC 456'), 'CVC [REDACTED]')
+  assert.equal(redact('My CVV is 123.'), 'My CVV is [REDACTED].')
+  assert.equal(redact('FD for 180 days'), 'FD for 180 days')
+  assert.equal(redact('500 rupees'), '500 rupees')
+  assert.equal(redact('123'), '123')
+})
