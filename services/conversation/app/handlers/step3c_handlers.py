@@ -13,6 +13,7 @@ from contracts import (
     Operation,
     ResponseType,
     UserTranscriptEvent,
+    WarmTransfer,
 )
 
 from app.control_client import ControlClient, ControlClientError
@@ -26,6 +27,7 @@ from app.handlers.context_manager import (
     update_topic_context,
 )
 from app.handlers.escalation import (
+    build_call_summary,
     can_offer_proactive_escalation,
     clear_pending_escalation,
     derive_handoff_reason,
@@ -237,14 +239,18 @@ def _build_handoff_arguments(
         if isinstance(context_intent, str) and _VALID_HANDOFF_INTENT.fullmatch(context_intent)
         else Intent.HUMAN_TRANSFER.value
     )
+    reason = _derive_handoff_reason(
+        state,
+        transcript=transcript,
+        explicit_reason=explicit_reason,
+    )
+    # Build call summary for the human agent
+    call_summary = build_call_summary(state, reason=reason, language=language)
     return {
-        "reason": _derive_handoff_reason(
-            state,
-            transcript=transcript,
-            explicit_reason=explicit_reason,
-        ),
+        "reason": reason,
         "intent": intent_arg,
         "language": language,
+        "call_summary": call_summary,
     }
 
 
@@ -338,12 +344,23 @@ async def handle_human_handoff(
             state.frustration_offer_made = False
             reset_failure_counters(state)
             localized = banking_formatter.format_human_handoff(ctrl_resp, language)
+            # Build warm transfer info for the Voice panel
+            call_summary = build_call_summary(
+                state, reason=handoff_args["reason"], language=language
+            )
+            warm_transfer = WarmTransfer(
+                queue=state.handoff_queue,
+                reason=handoff_args["reason"],
+                handoff_id=state.handoff_id,
+                call_summary=call_summary,
+            )
             return build_text_response(
                 event,
                 state,
                 text=localized.text,
                 language=localized.language,
                 response_type=ResponseType.HUMAN_TRANSFER,
+                warm_transfer=warm_transfer,
             )
 
     if ctrl_resp.status is ControlStatus.UNKNOWN:
