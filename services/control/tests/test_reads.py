@@ -1,6 +1,6 @@
 from contracts import ControlStatus, Operation
 
-from conftest import RAHUL, ask, verified
+from conftest import RAHUL, ask, start, verified
 
 FULL_NUMBERS = ("10020030001", "10020030002", "10020030008", "7107420369", "8558990517")
 
@@ -45,6 +45,19 @@ def test_fds_and_loans(service):
     assert ask(service, Operation.GET_FDS).data["fds"][0]["interest_rate"] == "6.62"
     loan = ask(service, Operation.GET_LOANS).data["loans"][0]
     assert (loan["emis_paid"], loan["emis_left"]) == (15, 37)
+
+
+def test_relationship_summary_requires_verification_and_combines_owned_records(service):
+    start(service, call="anonymous")
+    assert ask(service, Operation.GET_RELATIONSHIP_SUMMARY, call="anonymous").status is ControlStatus.REQUIRES
+    verified(service)
+    response = ask(service, Operation.GET_RELATIONSHIP_SUMMARY)
+    assert response.status is ControlStatus.SUCCESS
+    assert response.data["total_balance"] == "1386108"
+    assert response.data["fds"][0]["interest_rate"] == "6.62"
+    assert response.data["loans"][0]["emis_left"] == 37
+    assert response.data["cards"][1]["available_limit"] == "89215"
+    assert_masked(response)
 
 
 def test_transactions_need_an_account_when_there_are_several(service):

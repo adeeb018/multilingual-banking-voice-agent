@@ -910,6 +910,15 @@ def format_account_display(
     last4 = extract_account_last4(value)
     if last4 is None:
         return None
+    regional = {
+        "kn": f"ಕೊನೆಯ ನಾಲ್ಕು ಅಂಕೆಗಳು {last4} ಇರುವ ಖಾತೆ",
+        "ta": f"கடைசி நான்கு இலக்கங்கள் {last4} கொண்ட கணக்கு",
+        "bn": f"শেষ চার অঙ্ক {last4} যুক্ত অ্যাকাউন্ট",
+        "od": f"ଶେଷ ଚାରି ଅଙ୍କ {last4} ଥିବା ଆକାଉଣ୍ଟ",
+    }
+    if language in regional:
+        type_label = _safe_str(account_type)
+        return f"{type_label} {regional[language]}" if type_label else regional[language]
     lang = language if language in {"en", "hi", "hinglish", "ml"} else "en"
     type_label = _safe_str(account_type)
     if type_label:
@@ -953,9 +962,9 @@ def _card_description(item: Mapping[str, Any], language: str, *, include_last4: 
     card_type = _safe_str(item.get("card_type"))
     variant = _safe_text_value(item.get("variant"))
     base = (
-        _lookup_label(_CARD_TYPE_LABELS, card_type, language, _GENERIC_CARD_LABELS[language])
+        _lookup_label(_CARD_TYPE_LABELS, card_type, language, _GENERIC_CARD_LABELS.get(language, _GENERIC_CARD_LABELS["en"]))
         if card_type
-        else _GENERIC_CARD_LABELS[language]
+        else _GENERIC_CARD_LABELS.get(language, _GENERIC_CARD_LABELS["en"])
     )
     desc = f"{variant} {base}".strip() if variant else base
     if not include_last4:
@@ -1010,7 +1019,7 @@ def _localize_applies_to(
             "hi": "1 करोड़ से 3 करोड़ से कम नॉन-कॉलेबल जमा पर",
             "hinglish": "1 crore se 3 crore se kam non-callable deposits par",
             "ml": "1 കോടി മുതൽ 3 കോടിക്ക് താഴെയുള്ള നോൺ-കോളബിൾ നിക്ഷേപങ്ങൾക്ക്",
-        }[language]
+        }.get(language, text)
     if "below 3 crore" in lowered:
         if senior_citizen:
             return {
@@ -1018,20 +1027,20 @@ def _localize_applies_to(
                 "hi": "सीनियर सिटीज़न के लिए 3 करोड़ से कम जमा पर लागू",
                 "hinglish": "senior citizens ke liye 3 crore se kam deposits par laagu",
                 "ml": "മുതിർന്ന പൗരന്മാർക്ക് 3 കോടിക്ക് താഴെയുള്ള നിക്ഷേപങ്ങൾക്ക് ബാധകം",
-            }[language]
+            }.get(language, text)
         return {
             "en": text,
             "hi": "3 करोड़ से कम जमा पर लागू",
             "hinglish": "3 crore se kam deposits par laagu",
             "ml": "3 കോടിക്ക് താഴെയുള്ള നിക്ഷേപങ്ങൾക്ക് ബാധകം",
-        }[language]
+        }.get(language, text)
     if senior_citizen:
         return {
             "en": f"senior citizens ({text})",
             "hi": f"सीनियर सिटीज़न ({text})",
             "hinglish": f"senior citizens ({text})",
             "ml": f"മുതിർന്ന പൗരന്മാർക്ക് ({text})",
-        }[language]
+        }.get(language, text)
     return text
 
 
@@ -1110,6 +1119,12 @@ class BankingResponseFormatter:
             return self.format_knowledge_search(response, language)
         if operation is Operation.GET_ACCOUNTS_SUMMARY:
             return self.format_account_summary(response, language)
+        if operation is Operation.GET_RELATIONSHIP_SUMMARY:
+            if not all(key in response.data for key in ("accounts", "fds", "loans", "cards")):
+                return self._render(ResponseKey.PERSONAL_DATA_UNAVAILABLE, language)
+            parts = [self.format_account_summary(response, language), self.format_fds(response, language),
+                     self.format_loans(response, language), self.format_cards(response, language)]
+            return LocalizedResponse(" ".join(part.text for part in parts), parts[0].language)
         if operation is Operation.GET_CARDS:
             return self.format_cards(response, language)
         if operation is Operation.GET_FDS:
@@ -1153,7 +1168,7 @@ class BankingResponseFormatter:
                 _ACCOUNT_TYPE_LABELS,
                 account.get("account_type"),
                 used_lang,
-                _ACCOUNT_TYPE_LABELS["savings"][used_lang],
+                _ACCOUNT_TYPE_LABELS["savings"].get(used_lang, _ACCOUNT_TYPE_LABELS["savings"]["en"]),
             )
             account_display = format_account_display(
                 account.get("masked_account_no"),
@@ -1216,7 +1231,7 @@ class BankingResponseFormatter:
                 _CARD_STATUS_LABELS,
                 card.get("status"),
                 used_lang,
-                _UNAVAILABLE_FALLBACK[used_lang],
+                _UNAVAILABLE_FALLBACK.get(used_lang, _UNAVAILABLE_FALLBACK["en"]),
             )
             last4_display = last4 if last4 is not None else "****"
 
@@ -1392,7 +1407,7 @@ class BankingResponseFormatter:
                 _TXN_TYPE_LABELS,
                 txn.get("type"),
                 used_lang,
-                _TXN_TYPE_LABELS["debit"][used_lang],
+                _TXN_TYPE_LABELS["debit"].get(used_lang, _TXN_TYPE_LABELS["debit"]["en"]),
             )
             item_resp = self._render(
                 ResponseKey.TRANSACTION_ITEM,
@@ -1472,6 +1487,12 @@ class BankingResponseFormatter:
         if tenure is None or rate_pct is None:
             return self._render(ResponseKey.RATE_UNAVAILABLE, language)
 
+        if used_lang == "hi":
+            tenure = re.sub(r"\bmonths?\b", "महीने", tenure, flags=re.I)
+            tenure = re.sub(r"\bdays?\b", "दिन", tenure, flags=re.I)
+            tenure = re.sub(r"\byears?\b", "वर्ष", tenure, flags=re.I)
+            tenure = re.sub(r"\bto\b", "से", tenure, flags=re.I)
+            tenure = re.sub(r"\bless than\b", "से कम", tenure, flags=re.I)
         senior_applied = payload.get("senior_citizen_rate_applied") is True
         applies_to = _localize_applies_to(
             _safe_text_value(payload.get("applies_to")),
@@ -1647,7 +1668,7 @@ class BankingResponseFormatter:
         loan_name = (
             _safe_text_value(payload.get("name"))
             or _safe_text_value(payload.get("loan"))
-            or _GENERIC_LOAN_LABELS[used_lang]
+            or _GENERIC_LOAN_LABELS.get(used_lang, _GENERIC_LOAN_LABELS["en"])
         )
         rate_printed = _safe_text_value(payload.get("rate_as_printed"))
         max_rate_pct = _format_rate_pct(payload.get("max_rate_pct"))
@@ -1659,7 +1680,7 @@ class BankingResponseFormatter:
                 "hi": f"अधिकतम {max_rate_pct}% तक",
                 "hinglish": f"{max_rate_pct}% tak",
                 "ml": f"പരമാവധി {max_rate_pct}% വരെ",
-            }[used_lang]
+            }.get(used_lang, f"up to {max_rate_pct}%")
         else:
             return self._render(ResponseKey.RATE_UNAVAILABLE, language)
 
@@ -1737,7 +1758,7 @@ class BankingResponseFormatter:
                 prompt = self._render(ResponseKey.ASK_CONFIRMATION, used_lang)
             else:
                 channel_name = _lookup_label(_CHANNEL_LABELS, channel, used_lang, channel)
-                action_verb = _ACTION_VERBS[enabled][used_lang]
+                action_verb = _ACTION_VERBS[enabled].get(used_lang, _ACTION_VERBS[enabled]["en"])
                 prompt = self._render(
                     ResponseKey.CONFIRM_CARD_CONTROL,
                     used_lang,
@@ -1748,7 +1769,7 @@ class BankingResponseFormatter:
         elif op == Operation.REQUEST_CARD_BLOCK.value:
             reason_raw = _safe_str(read_back.get("reason"))
             if reason_raw and reason_raw.lower() in _REASON_LABELS:
-                reason = _REASON_LABELS[reason_raw.lower()][used_lang]
+                reason = _REASON_LABELS[reason_raw.lower()].get(used_lang, _REASON_LABELS[reason_raw.lower()]["en"])
                 prompt = self._render(
                     ResponseKey.CONFIRM_CARD_BLOCK_WITH_REASON,
                     used_lang,
@@ -1794,10 +1815,10 @@ class BankingResponseFormatter:
                     _BLOCK_ACTION_SUMMARY,
                     op_value,
                     used_lang,
-                    _GENERIC_ACTION_SUMMARY[used_lang],
+                    _GENERIC_ACTION_SUMMARY.get(used_lang, _GENERIC_ACTION_SUMMARY["en"]),
                 )
                 if op_value
-                else _GENERIC_ACTION_SUMMARY[used_lang]
+                else _GENERIC_ACTION_SUMMARY.get(used_lang, _GENERIC_ACTION_SUMMARY["en"])
             )
             success = self._render(
                 ResponseKey.ACTION_SUCCESS_WITH_REF,
@@ -1894,9 +1915,9 @@ class BankingResponseFormatter:
             return self._render(ResponseKey.HUMAN_TRANSFER_UNAVAILABLE, used_lang)
 
         queue_name = (
-            _lookup_label(_QUEUE_LABELS, queue, used_lang, _QUEUE_LABELS[HandoffQueue.SPECIALIST.value][used_lang])
+            _lookup_label(_QUEUE_LABELS, queue, used_lang, _QUEUE_LABELS[HandoffQueue.SPECIALIST.value].get(used_lang, _QUEUE_LABELS[HandoffQueue.SPECIALIST.value]["en"]))
             if queue
-            else _QUEUE_LABELS[HandoffQueue.SPECIALIST.value][used_lang]
+            else _QUEUE_LABELS[HandoffQueue.SPECIALIST.value].get(used_lang, _QUEUE_LABELS[HandoffQueue.SPECIALIST.value]["en"])
         )
         if handoff_id is not None:
             return self._render(

@@ -1,4 +1,4 @@
-import { spokenAccountSuffix, spokenCardSuffix, spokenMobileNumber } from './services/spokenIdentification.js'
+import { correctedBalanceTranscript, spokenAccountSuffix, spokenCardSuffix, spokenMobileNumber } from './services/spokenIdentification.js'
 import { canOpenControlKeypad, requestsVerification } from './services/verificationPrompt.js'
 import { endControlSession, startControlSession, verifyControlPin } from './services/controlClient.js'
 import { useEffect, useRef, useState } from 'react'
@@ -169,6 +169,16 @@ export default function useVoiceDesk() {
     rt.awaitingMobile = reply.response_type === 'identification_required'
     rt.awaitingAccountSelection = reply.response_type === 'account_selection_required'
     rt.awaitingCardSelection = reply.response_type === 'card_selection_required'
+    if (reply.card_display && /^[0-9]{4}$/.test(reply.card_display.last4)) {
+      const previous = rt.bank.remoteCard
+      const sameCard = previous?.last4 === reply.card_display.last4 && previous?.card_type === reply.card_display.card_type
+      rt.bank = { ...rt.bank, remoteCard: {
+        ...(sameCard ? previous : {}), ...reply.card_display,
+        status: reply.card_display.status ?? (sameCard ? previous.status : null),
+        channels: { ...(sameCard ? previous.channels : {}), ...reply.card_display.channels },
+      } }
+      setBank(rt.bank)
+    }
     if (requestOnlyPin && rt.controlId && requestsVerification(reply) && canOpenControlKeypad(rt.controlStatus, true, true)) {
       setVerificationPrompt(true, reply.turn_id)
     }
@@ -201,7 +211,10 @@ export default function useVoiceDesk() {
     })
     // Keep the raw mobile, account suffix, or card suffix out of React state, the inspector, and the audit feed.
     const mobile = spokenMobileNumber(event.transcript, rt.awaitingMobile)
-    const accountSuffix = spokenAccountSuffix(event.transcript, rt.awaitingAccountSelection)
+    const accountSuffix = spokenAccountSuffix(event.transcript, rt.awaitingAccountSelection && ['L2', 'L3'].includes(rt.bank.auth_level))
+    const correctedBalance = !rt.awaitingAccountSelection
+      ? correctedBalanceTranscript(event.transcript, packet.transcript, ['L2', 'L3'].includes(rt.bank.auth_level))
+      : null
     const cardSuffix = spokenCardSuffix(event.transcript, rt.awaitingCardSelection)
     rt.awaitingMobile = false
     rt.awaitingAccountSelection = false
@@ -210,7 +223,7 @@ export default function useVoiceDesk() {
     phase('waiting')
     try {
       if (!rt.conversation) throw new Error('Section B is disconnected. End the call and reconnect.')
-      const forwardedTranscript = mobile ?? accountSuffix ?? cardSuffix
+      const forwardedTranscript = mobile ?? accountSuffix ?? cardSuffix ?? correctedBalance
       const replyPending = rt.conversation.send(
         forwardedTranscript ? { ...packet, transcript: forwardedTranscript } : packet
       )

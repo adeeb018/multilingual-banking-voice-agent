@@ -142,6 +142,10 @@ RULES:
    - `hi`: Natural Hindi (Devanagari script)
    - `hinglish`: Conversational Roman-script Hinglish
    - `ml`: Natural Malayalam
+   - `kn`: Natural Kannada
+   - `ta`: Natural Tamil
+   - `bn`: Natural Bengali
+   - `od`: Natural Odia
 2. Query focus and brevity:
    - Answer ONLY what `question` asks, targeting 1-2 short spoken sentences
      (20-40 words) suitable for voice playback.

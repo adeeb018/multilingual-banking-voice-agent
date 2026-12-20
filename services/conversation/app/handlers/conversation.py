@@ -63,7 +63,9 @@ from app.handlers.intent_handlers import (
     collect_card_operation_inputs,
     extract_account_ordinal,
     extract_account_type_hint,
+    extract_corrected_account_suffix,
     format_account_selection_options,
+    selected_account_suffix,
     handle_requires_auth_level,
     handle_route,
     is_card_ref_non_debit,
@@ -633,6 +635,10 @@ _CANCEL_OR_STOP_HINT = re.compile(
     r"|रद्द|बंद|रोक|വേണ്ട|റദ്ദാക്ക)(?!\w)",
     flags=re.IGNORECASE,
 )
+_CANCEL_ACCOUNT_SELECTION = re.compile(
+    r"\b(?:cancel|stop|abort|never\s*mind|(?:do\s+not|don['’]t)\s+(?:show|check|continue|retrieve|read|tell))\b",
+    re.IGNORECASE,
+)
 _AUTH_REQUIRED_TARGETS = frozenset(
     {RouteTarget.PERSONAL_BANKING_QUERY, RouteTarget.BLOCK_CARD, RouteTarget.CARD_CONTROL}
 )
@@ -721,7 +727,10 @@ async def _handle_mobile_identification_step(
     if _CANCEL_OR_STOP_HINT.search(event.transcript) or is_natural_cancellation_utterance(
         event.transcript
     ):
-        return None
+        clear_pending_control_state(state)
+        _complete_workflow(state)
+        state.current_step = "awaiting_transcript"
+        return build_localized_response(event, state, ResponseKey.LOCAL_CANCELLATION_NOTICE, ResponseType.CANCELLED)
     mobile_no = extract_mobile_number(event.transcript)
     if mobile_no is not None:
         if not client.is_configured:
@@ -1094,9 +1103,10 @@ async def _handle_personal_banking_query_turn(
 
     prior_step = state.current_step
     if prior_step == "selecting_account":
-        extracted_suffix = extract_account_suffix(
-            event.transcript,
-            allow_bare_four_digits=True,
+        extracted_suffix = (
+            selected_account_suffix(event.transcript, state)
+            if state.entities.get("personal_query_type") == PersonalQueryType.ACCOUNTS_SUMMARY.value
+            else extract_account_suffix(event.transcript, allow_bare_four_digits=True)
         )
         has_credential_issue = contains_credential_keyword(event.transcript) or (
             contains_explicit_credential(event.transcript) and extracted_suffix is None
@@ -1119,6 +1129,21 @@ async def _handle_personal_banking_query_turn(
         )
         if extracted_suffix is not None:
             state.entities["last4"] = extracted_suffix
+        if operation is Operation.GET_ACCOUNTS_SUMMARY:
+            if extracted_suffix is not None:
+                state.entities.pop("account_type", None)
+            inferred_type = extract_account_type_hint(event.transcript, balance_selection=True)
+            if inferred_type is not None:
+                state.entities["account_type"] = inferred_type
+                if extracted_suffix is None:
+                    state.entities.pop("last4", None)
+            state.entities["single_balance"] = True
+            return await submit_control_for_operation(
+                event, result, state, client, operation=operation, arguments=arguments,
+                origin_intent=Intent.PERSONAL_BANKING_QUERY,
+                response_type=ResponseType.PERSONAL_BANKING_QUERY,
+                workflow_step="submitting_personal_banking_query",
+            )
         if "account_type" not in state.entities:
             inferred_type = extract_account_type_hint(event.transcript)
             if inferred_type is not None:
@@ -1151,14 +1176,31 @@ async def _handle_personal_banking_query_turn(
             ResponseType.MISSING_INFORMATION,
             nlu_language=language,
         )
-    if "account_type" not in state.entities:
-        inferred_type = extract_account_type_hint(event.transcript)
-        if inferred_type is not None:
-            state.entities["account_type"] = inferred_type
+    inferred_type = extract_account_type_hint(event.transcript, balance_selection=operation is Operation.GET_ACCOUNTS_SUMMARY)
+    if inferred_type is not None and (operation is Operation.GET_ACCOUNTS_SUMMARY or "account_type" not in state.entities):
+        state.entities["account_type"] = inferred_type
     if "last4" not in state.entities:
         inferred_last4 = extract_account_suffix(event.transcript, allow_bare_four_digits=False)
         if inferred_last4 is not None:
             state.entities["last4"] = inferred_last4
+
+    if operation is Operation.GET_ACCOUNTS_SUMMARY:
+        text = event.transcript.casefold()
+        corrected_suffix = extract_corrected_account_suffix(event.transcript)
+        if corrected_suffix is not None:
+            state.entities["last4"] = corrected_suffix
+            state.entities.pop("account_type", None)
+        other = bool(state.last_balance_last4 and re.search(r"\b(?:the\s+)?other\s+account\b", text))
+        single = other or bool(state.entities.get("last4")) or bool(inferred_type and inferred_type not in {"SAVINGS", "CURRENT", "CHECKING"}) or bool(
+            re.search(r"\b(?:my\s+balance|my\s+account\s+balance|balance\s+of\s+my\s+account)\b", text)
+            and not re.search(r"\b(?:total|all|summary|combined|accounts)\b", text)
+        )
+        if single:
+            state.entities["single_balance"] = True
+        if other:
+            state.entities["other_balance"] = True
+            state.entities.pop("account_type", None)
+            state.entities.pop("last4", None)
 
     response = await submit_control_for_operation(
         event,
@@ -1899,7 +1941,9 @@ async def _process_turn_inner(
                     ResponseKey.SECURITY_WARNING,
                     ResponseType.MISSING_INFORMATION,
                 )
-            signal = classify_confirmation_utterance(event.transcript)
+            signal = classify_confirmation_utterance(
+                event.transcript, operation=state.pending_action.operation if state.pending_action else None
+            )
             return await execute_pending_action_confirmation(
                 event,
                 state,
@@ -1908,11 +1952,52 @@ async def _process_turn_inner(
                 on_before_submit=on_before_action_submit,
             )
 
+        if state.current_step == "selecting_account" and _CANCEL_ACCOUNT_SELECTION.search(event.transcript):
+            clear_pending_control_state(state)
+            _complete_workflow(state)
+            return build_localized_response(event, state, ResponseKey.LOCAL_CANCELLATION_NOTICE, ResponseType.CANCELLED)
+
+        if (state.current_step == "selecting_account"
+                and state.entities.get("personal_query_type") == PersonalQueryType.ACCOUNTS_SUMMARY.value
+                and state.account_option_suffixes
+                and not _CANCEL_OR_STOP_HINT.search(event.transcript)
+                and not contains_credential_keyword(event.transcript)
+                and selected_account_suffix(event.transcript, state) in state.account_option_suffixes):
+            selection = NLUResult(
+                intent=Intent.PERSONAL_BANKING_QUERY,
+                confidence=1.0,
+                language=_preferred_language(None, event.detected_language, state.current_language),
+                entities=NLUEntities(),
+                sentiment=Sentiment.NEUTRAL,
+                confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
+            )
+            return await _handle_personal_banking_query_turn(event, selection, state, active_control_client)
+
     result = await nlu_service.analyze(
         transcript=event.transcript,
         detected_language=event.detected_language,
         state=state,
     )
+    text = event.transcript.casefold()
+    detected = event.detected_language.lower().split("-")[0]
+    if (detected == "hi" and result.language == "hi" and not re.search(r"[\u0900-\u097f]", text)
+            and re.search(r"\b(?:mera|meri|mere|mujhe|batao|bataye|kitna|kitni)\b", text)
+            and re.search(r"\b(?:account|balance|card|deposit|loan|fd|emi|transaction)\b", text)):
+        result = result.model_copy(update={"language": "hinglish"})
+    relationship_terms = (r"\b(?:savings|accounts?)\b", r"\b(?:deposits?|fds?)\b", r"\bloans?\b", r"\b(?:cards?|dues?)\b")
+    relationship_requested = (
+        bool(re.search(r"\b(?:my|mine|I have)\b", text, re.I))
+        and (all(re.search(pattern, text) for pattern in relationship_terms)
+             or bool(re.search(r"\b(?:financial summary|relationship summary|all (?:the )?products I have|all my (?:banking )?products)\b", text, re.I)))
+    )
+    if relationship_requested and not _CANCEL_OR_STOP_HINT.search(text):
+        result = result.model_copy(update={"intent": Intent.PERSONAL_BANKING_QUERY, "confidence": 1.0,
+            "entities": result.entities.model_copy(update={"personal_query_type": PersonalQueryType.RELATIONSHIP_SUMMARY})})
+    elif state.last_balance_last4 and re.fullmatch(r"[\s,.]*(?:and\s+)?(?:the\s+)?other\s+account[\s?.!]*", text):
+        result = result.model_copy(update={"intent": Intent.PERSONAL_BANKING_QUERY, "confidence": 1.0,
+            "entities": result.entities.model_copy(update={"personal_query_type": PersonalQueryType.ACCOUNTS_SUMMARY})})
+    elif re.search(r"\bmutual\s+funds?\b", text) and re.search(r"\b(?:guaranteed?|risk|returns?)\b", text):
+        result = result.model_copy(update={"intent": Intent.KB_QUERY, "confidence": 1.0})
     state.nlu_failures = 0
     turn_frustrated = detect_frustration_signal(event.transcript) or bool(
         result.semantic is not None and result.semantic.frustration_detected

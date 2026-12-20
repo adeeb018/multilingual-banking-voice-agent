@@ -2,7 +2,7 @@
 
 import re
 from collections.abc import Awaitable, Callable, Mapping
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 
 from contracts import (
@@ -139,6 +139,25 @@ def _update_rate_query_scope(state: ConversationState, query: str, result: NLURe
             state.entities["_rate_question"] = combined_q[:_MAX_KB_QUERY_LENGTH]
 _VALID_HANDOFF_INTENT = re.compile(r"^[A-Z][A-Z_]{2,40}$")
 _VALID_LOAN_KEY = re.compile(r"^[a-z0-9_]*[a-z][a-z0-9_]*$")
+_FD_FUTURE = re.compile(r"\b(?:next\s+(?:month|week|year)|future\s+rate|ag(?:le|la)\s+mahin[ea])\b|अगले\s+महीने|अगले\s+माह", re.I)
+_FD_MATURITY = re.compile(r"\b(?:maturity|mature|compounded|compounding)\b|मैच्योरिटी|परिपक्वता|चक्रवृद्धि", re.I)
+_ANNUAL_COMPOUND = re.compile(r"\b(?:annual(?:ly)?\s+compound(?:ed|ing)?|compound(?:ed|ing)?\s+annual(?:ly)?|once\s+a\s+year)\b|साल\s+में\s+एक\s+बार|वार्षिक\s+चक्रवृद्धि", re.I)
+
+
+def _explicit_fd_amount(text: str, parsed_amount: float | None) -> Decimal | None:
+    """Use a public deposit amount only when the caller explicitly states one."""
+    normalized = text.translate(str.maketrans("०१२३४५६७८९", "0123456789"))
+    lakh = re.search(r"(?<!\w)(one|ek|एक|[0-9]+(?:\.[0-9]+)?)\s*(?:lakh|lac|लाख)(?!\w)", normalized, re.I)
+    try:
+        if lakh:
+            amount = Decimal(1 if lakh[1].lower() in {"one", "ek", "एक"} else lakh[1]) * 100000
+        elif parsed_amount is not None and re.search(r"₹|\b(?:rupees?|inr|rs\.?|lakh|lac)\b|रुपये|लाख", normalized, re.I):
+            amount = Decimal(str(parsed_amount))
+        else:
+            return None
+        return amount if amount.is_finite() and 0 < amount < 30000000 else None
+    except InvalidOperation:
+        return None
 _REDACTED_ONLY_CHECK = re.compile(r"\[REDACTED\]|\W+")
 _RATE_INTENT_CUE_RE = re.compile(
     r"(?:\b(?:interest|rate|rates|roi|apr|slab|slabs|yield|yields|byaj|byaaj|vyaj)\b"
@@ -589,6 +608,18 @@ async def _execute_rate_lookup(
         )
 
     reset_failure_counters(state)
+    state.fd_quote = None
+    if product == "fixed_deposit" and isinstance(ctrl_resp.data, Mapping):
+        principal = _explicit_fd_amount(event.transcript, result.entities.amount)
+        try:
+            rate = Decimal(str(ctrl_resp.data.get("rate_pct")))
+            if rate.is_finite() and 0 < rate <= 100:
+                state.fd_quote = {"rate": float(rate), "months": arguments["tenure_months"],
+                                  "days": arguments["tenure_days"]}
+                if principal is not None:
+                    state.fd_quote["principal"] = float(principal)
+        except InvalidOperation:
+            pass
     rate_product_label = {
         "fixed_deposit": "Fixed Deposit",
         "nre_fd": "NRE Fixed Deposit",
@@ -684,9 +715,11 @@ async def _execute_kb_search(
             nlu_language=nlu_lang,
         )
 
-    if skip_clarification:
+    mutual_fund_risk = bool(re.search(r"\bmutual\s+funds?\b", sanitized_raw, re.I)
+                            and re.search(r"\b(?:risk|returns?|guaranteed?)\b", sanitized_raw, re.I))
+    if skip_clarification or mutual_fund_risk:
         sanitized_query = sanitized_raw
-        active_product_hint = state.dialogue_context.active_product or state.active_product
+        active_product_hint = "AU Mutual Funds" if mutual_fund_risk else state.dialogue_context.active_product or state.active_product
         comparison_options: list[str] | None = None
         kb_limit = _KB_LIMIT
         inferred_topic: str | None = state.dialogue_context.topic or state.current_topic
@@ -805,6 +838,17 @@ async def _execute_kb_search(
             ResponseType.KB_QUERY,
             nlu_language=nlu_lang,
         )
+
+    if (mutual_fund_risk and ctrl_resp.status is ControlStatus.SUCCESS
+            and re.search(r"\b(?:risk|guaranteed?)\b", sanitized_raw, re.I)):
+        passages = ctrl_resp.data.get("passages", [])
+        if isinstance(passages, list) and any(
+            isinstance(passage, dict) and "mutual fund investments are subject to market risks" in str(passage.get("text", "")).casefold()
+            for passage in passages
+        ):
+            reset_failure_counters(state)
+            update_topic_context(state, topic="mutual_funds", product="AU Mutual Funds")
+            return build_localized_response(event, state, ResponseKey.MUTUAL_FUND_RISK, ResponseType.KB_QUERY, nlu_language=nlu_lang)
 
     try:
         kb_result = await kb_responder.generate_answer(
@@ -937,6 +981,30 @@ async def _handle_kb_or_rate_turn(
     skip_clarification: bool = False,
     on_kb_processing_started: Callable[[str], Awaitable[None]] | None = None,
 ) -> AgentResponseEvent:
+    query = query_override if query_override is not None else event.transcript
+    fd_context = state.dialogue_context.topic == "fixed_deposit" or result.entities.rate_product is not None or bool(re.search(r"\bfd\b|fixed\s+deposit|एफडी|फिक्स्ड\s+डिपॉजिट", query, re.I))
+    if fd_context and _FD_FUTURE.search(query) and _RATE_INTENT_CUE_RE.search(query):
+        _complete_workflow(state)
+        return build_localized_response(event, state, ResponseKey.FD_FUTURE_RATE_UNAVAILABLE, ResponseType.KB_QUERY, nlu_language=result.language)
+    if fd_context and _FD_MATURITY.search(query) and not re.search(r"\bmy\s+(?:existing\s+)?fd\b|मेरी\s+एफडी", query, re.I):
+        quote = state.fd_quote if state.dialogue_context.topic == "fixed_deposit" else None
+        key = ResponseKey.FD_MATURITY_TERMS_REQUIRED
+        values = {}
+        principal = _explicit_fd_amount(query, result.entities.amount)
+        if principal is None and quote and "principal" in quote:
+            principal = Decimal(str(quote["principal"]))
+        requested_months = result.entities.tenure_months
+        requested_days = result.entities.tenure_days
+        if (quote and principal is not None and _ANNUAL_COMPOUND.search(query)
+                and quote["days"] == 0 and quote["months"] > 0 and quote["months"] % 12 == 0
+                and requested_months in (None, quote["months"]) and requested_days in (None, 0)):
+            rate = Decimal(str(quote["rate"]))
+            years = int(quote["months"]) // 12
+            maturity = (principal * (1 + rate / 100) ** years).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            key = ResponseKey.FD_MATURITY_ESTIMATE
+            values = {"principal": f"INR {principal:,.2f}", "rate": str(rate), "years": years, "maturity": f"INR {maturity:,.2f}"}
+        _complete_workflow(state)
+        return build_localized_response(event, state, key, ResponseType.KB_QUERY, nlu_language=result.language, **values)
     if continuing:
         incoming_product = result.entities.rate_product
         existing_product = state.entities.get("rate_product")

@@ -235,6 +235,10 @@ def test_1_and_2_and_12_yes_executes_with_stored_token_reports_ref_and_never_lea
         assert done_reply.response_type is ResponseType.OTHER_BANKING_ACTION
         assert "done." in done_reply.spoken_response.lower()
         assert "reference id:" in done_reply.spoken_response.lower()
+        assert done_reply.card_display is not None
+        assert done_reply.card_display.last4 == "3257"
+        assert done_reply.card_display.channels == {"ECOM": True}
+        assert done_reply.card_display.reference_id is not None
         assert secret_token not in done_reply.spoken_response
 
         st = state_manager.get_state(call_id)

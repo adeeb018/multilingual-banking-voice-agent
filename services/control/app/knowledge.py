@@ -4,6 +4,7 @@ The tables `kb_chunks` and `kb_index` are written by
 `services/conversation/app/kb/indexing` and only read here.
 """
 
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -84,7 +85,10 @@ _SEARCH = f"""
 WITH vec AS (
     SELECT chunk_id, 1 - (embedding <=> %(v)s::vector) AS similarity,
            row_number() OVER (ORDER BY embedding <=> %(v)s::vector) AS r
-    FROM kb_chunks ORDER BY embedding <=> %(v)s::vector LIMIT {CANDIDATES}
+    FROM kb_chunks
+    WHERE (%(product_pattern)s::text IS NULL OR product ILIKE %(product_pattern)s)
+      AND (%(product_scope)s::text[] IS NULL OR product = ANY(%(product_scope)s))
+    ORDER BY embedding <=> %(v)s::vector LIMIT {CANDIDATES}
 ), q AS (
     SELECT to_tsquery('english', coalesce(nullif(array_to_string(array(
         SELECT quote_literal(lexeme) FROM unnest(tsvector_to_array(to_tsvector('english', %(text)s))) lexeme
@@ -92,10 +96,13 @@ WITH vec AS (
 ), kw AS (
     SELECT chunk_id, row_number() OVER (ORDER BY ts_rank(search, q.query) DESC) AS r
     FROM kb_chunks, q WHERE search @@ q.query
+      AND (%(product_pattern)s::text IS NULL OR product ILIKE %(product_pattern)s)
+      AND (%(product_scope)s::text[] IS NULL OR product = ANY(%(product_scope)s))
     ORDER BY ts_rank(search, q.query) DESC LIMIT {CANDIDATES}
 )
 SELECT c.chunk_id, c.text, c.source_document, c.section, v.similarity,
-       coalesce(1.0 / ({RRF_K} + v.r), 0) + coalesce(1.0 / ({RRF_K} + k.r), 0) AS score
+       coalesce(1.0 / ({RRF_K} + v.r), 0) + coalesce(1.0 / ({RRF_K} + k.r), 0) AS score,
+       c.product
 FROM vec v FULL JOIN kw k USING (chunk_id) JOIN kb_chunks c USING (chunk_id)
 ORDER BY score DESC, c.chunk_id
 """
@@ -127,6 +134,22 @@ class PostgresKnowledge:
     def search(self, query: str, limit: int) -> list[Passage]:
         import psycopg
 
+        lower = query.casefold()
+        comparison = bool(re.search(r"\b(?:compare|comparison|versus|vs|difference|both)\b", lower))
+        mutual_funds = bool(re.search(r"\bmutual\s+funds?\b", lower)) and not comparison
+        savings_documents = bool(
+            re.search(r"\bsavings\s+accounts?\b", lower)
+            and re.search(r"\b(?:documents?|kyc|paperwork)\b", lower)
+            and not re.search(r"\b(?:institution|trust|business|company|nri|minor|kids|platinum|royale|senior|women|kisan|aarambh|vikaas|swadesh|bsbda)\b", lower)
+        )
+        named_savings = None if comparison else re.search(r"\b(digital|value|platinum|royale)\s+(?:world\s+program|savings\s+account)\b", lower)
+        product_pattern = "AU Mutual Funds" if mutual_funds else None
+        if named_savings:
+            product_pattern = f"AU {named_savings[1]}%"
+        product_scope = None
+        if savings_documents and not named_savings:
+            product_scope = ["AU Digital Savings Account", "AU Value Savings Account", "AU Royale Savings Account",
+                             "AU Platinum World Program", "AU BSBDA Savings Account"]
         search_started = time.perf_counter()
         search_outcome = "error"
         try:
@@ -150,7 +173,7 @@ class PostgresKnowledge:
                     vec_started = time.perf_counter()
                     vec_outcome = "error"
                     try:
-                        rows = conn.execute(_SEARCH, {"v": vector, "text": query}).fetchall()
+                        rows = conn.execute(_SEARCH, {"v": vector, "text": query, "product_pattern": product_pattern, "product_scope": product_scope}).fetchall()
                         vec_outcome = "success"
                     finally:
                         log_stage_timing(
@@ -166,6 +189,13 @@ class PostgresKnowledge:
             best = max((r[4] for r in rows if r[4] is not None), default=None)
             if best is None or best < MIN_SIMILARITY:
                 return []
+            # Prefer the named product over incidental matches in other documents.
+            # For a generic savings-document request, individual rather than
+            # institution onboarding is the appropriate default.
+            if mutual_funds and re.search(r"\b(?:risk|returns?|guaranteed?)\b", lower):
+                rows.sort(key=lambda row: "market risks" not in row[1].casefold())
+            elif (savings_documents or named_savings) and re.search(r"\b(?:documents?|kyc|paperwork)\b", lower):
+                rows.sort(key=lambda row: "documents required" not in str(row[3]).casefold())
             return [Passage(r[0], r[1], r[2], r[3]) for r in rows[:limit]]
         finally:
             log_stage_timing(

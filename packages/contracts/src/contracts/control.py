@@ -27,6 +27,7 @@ class Operation(StrEnum):
     SEARCH_KNOWLEDGE = "search_knowledge"
     GET_RATE = "get_rate"
     GET_ACCOUNTS_SUMMARY = "get_accounts_summary"
+    GET_RELATIONSHIP_SUMMARY = "get_relationship_summary"
     GET_CARDS = "get_cards"
     GET_FDS = "get_fds"
     GET_LOANS = "get_loans"

@@ -1116,3 +1116,92 @@ def test_generic_data_driven_account_type_matching_and_nlu_other(
         assert [r for r in cl3.requests if r.operation is Operation.GET_TRANSACTIONS] == []
 
     asyncio.run(_run())
+
+
+def test_balance_correction_reuses_account_selection_contract(monkeypatch):
+    call_id = "CALL-BALANCE-CORRECTION"
+    state = _make_state(call_id)
+    client = _FakeControlClient(accounts=[
+        {"account_ref": "acct-plat", "account_type": "Platinum", "masked_account_no": "XXXXXX0017", "balance": "255934"},
+        {"account_ref": "acct-dig", "account_type": "Digital", "masked_account_no": "XXXXXX0018", "balance": "1599528"},
+    ], auth_level=AuthLevel.L2_VERIFIED)
+    _stub_nlu(monkeypatch, [NLUResult(
+        intent=Intent.PERSONAL_BANKING_QUERY,
+        entities=NLUEntities(personal_query_type=PersonalQueryType.ACCOUNTS_SUMMARY),
+        language="en", sentiment=Sentiment.NEUTRAL, confidence=.95,
+        confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
+    ) for _ in range(3)])
+
+    async def run():
+        first = await process_turn(_transcript("What is my balance?", call_id=call_id, turn_id="1"), state, control_client=client)
+        assert first.response_type is ResponseType.ACCOUNT_SELECTION_REQUIRED
+        corrected = await process_turn(_transcript("Platinum, sorry, I meant Digital", call_id=call_id, turn_id="2"), state, control_client=client)
+        assert "0018" in corrected.spoken_response and "0017" not in corrected.spoken_response
+        other = await process_turn(_transcript("And the other account?", call_id=call_id, turn_id="3"), state, control_client=client)
+        assert "0017" in other.spoken_response and "0018" not in other.spoken_response
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("utterance", ["Cancel, account ending 0001", "Do not show account ending 0001"])
+def test_cancel_account_selection_does_not_read_transactions(monkeypatch, utterance):
+    call_id = "CALL-CANCEL-ACCOUNT"
+    state = _make_state(call_id)
+    state.current_intent = Intent.PERSONAL_BANKING_QUERY.value
+    state.current_step = "selecting_account"
+    state.entities = {"personal_query_type": PersonalQueryType.TRANSACTIONS.value, "transaction_count": 5}
+    client = _FakeControlClient(accounts=[], auth_level=AuthLevel.L2_VERIFIED)
+
+    async def unexpected_nlu(*args, **kwargs):
+        raise AssertionError("Explicit cancellation must be handled before NLU")
+
+    monkeypatch.setattr(nlu_service, "analyze", unexpected_nlu)
+    reply = asyncio.run(process_turn(_transcript(utterance, call_id=call_id, turn_id="1"), state, control_client=client))
+    assert reply.response_type is ResponseType.CANCELLED
+    assert state.current_step == "completed"
+    assert not client.requests
+
+
+@pytest.mark.parametrize("utterance", [
+    "Tell me the balance in the account ending in 4521. Sorry, I meant 4512.",
+    "Tell me the balance in the account ending in [REDACTED]. Sorry, I meant 4512.",
+])
+def test_au_numeric_account_correction_returns_only_final_account(monkeypatch, utterance):
+    call_id = "CALL-AU-NUMERIC-CORRECTION"
+    state = _make_state(call_id)
+    client = _FakeControlClient(accounts=[
+        {"account_ref": "first", "account_type": "Savings", "masked_account_no": "XXXXXX4521", "balance": "10000"},
+        {"account_ref": "second", "account_type": "Savings", "masked_account_no": "XXXXXX4512", "balance": "5000"},
+    ], auth_level=AuthLevel.L2_VERIFIED)
+    _stub_nlu(monkeypatch, [NLUResult(
+        intent=Intent.PERSONAL_BANKING_QUERY,
+        entities=NLUEntities(personal_query_type=PersonalQueryType.ACCOUNTS_SUMMARY),
+        language="en", sentiment=Sentiment.NEUTRAL, confidence=.99,
+        confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
+    )])
+    reply = asyncio.run(process_turn(_transcript(utterance, call_id=call_id, turn_id="1"), state, control_client=client))
+    assert reply.response_type is ResponseType.PERSONAL_BANKING_QUERY
+    assert "4512" in reply.spoken_response and "4521" not in reply.spoken_response
+
+
+@pytest.mark.parametrize(("utterance", "locale", "reply_language"), [
+    ("എന്റെ അക്കൗണ്ടിലെ ബാലൻസ് എത്രയാണ് എന്ന് പറയൂ.", "ml-IN", "ml"),
+    ("എന്റെ അക്കൗണ്ടിലെ ബാക്കി തുക പറയാമോ?", "ml-IN", "ml"),
+    ("ദയവായി എന്റെ അക്കൗണ്ടിലെ ബാലൻസ് പറയൂ.", "ml-IN", "ml"),
+    ("ଦୟାକରି ମୋ ଆକାଉଣ୍ଟର ବାଲାନ୍ସ କହନ୍ତୁ।", "od-IN", "od"),
+    ("ମୋ ଖାତାର ବାଲାନ୍ସ କେତେ?", "od-IN", "od"),
+])
+def test_regional_balance_remains_auth_gated(monkeypatch, utterance, locale, reply_language):
+    call_id = "CALL-REGIONAL-BALANCE"
+    state = _make_state(call_id)
+    client = _FakeControlClient(accounts=[], auth_level=AuthLevel.L1_IDENTIFIED)
+    _stub_nlu(monkeypatch, [NLUResult(
+        intent=Intent.PERSONAL_BANKING_QUERY,
+        entities=NLUEntities(personal_query_type=PersonalQueryType.ACCOUNTS_SUMMARY),
+        language="en", sentiment=Sentiment.NEUTRAL,
+        confidence=.95, confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
+    )])
+    reply = asyncio.run(process_turn(_transcript(utterance, call_id=call_id, turn_id="1", lang=locale), state, control_client=client))
+    assert reply.response_type is ResponseType.VERIFICATION_REQUIRED
+    assert reply.response_language == reply_language
+    assert all(request.operation is Operation.GET_ACCOUNTS_SUMMARY for request in client.requests)

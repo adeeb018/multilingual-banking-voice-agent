@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_serializer
 
 from .enums import AuthLevel, Decision, DtmfPurpose, EventType, ResponseType
 
@@ -51,6 +51,17 @@ class UserTranscriptEvent(EventEnvelope):
     barge_in: bool
 
 
+class CardDisplay(BaseModel):
+    """Masked card presentation from an authoritative Control response."""
+
+    model_config = ConfigDict(extra="forbid")
+    last4: Annotated[str, Field(pattern=r"^[0-9]{4}$")]
+    card_type: Literal["debit", "credit", "prepaid"]
+    status: Literal["active", "blocked"] | None = None
+    channels: dict[Literal["ECOM", "POS", "ATM"], bool] = Field(default_factory=dict)
+    reference_id: str | None = None
+
+
 class AgentResponseEvent(EventEnvelope):
     """Response payload with distinct high-level and specific classifications.
 
@@ -64,6 +75,15 @@ class AgentResponseEvent(EventEnvelope):
     response_language: NonEmptyString
     decision: Decision
     response_type: ResponseType
+    card_display: CardDisplay | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize_response(self, handler):
+        data = handler(self)
+        for name in ("card_display",):
+            if data.get(name) is None:
+                data.pop(name, None)
+        return data
 
 
 class KbProcessingStartedEvent(EventEnvelope):

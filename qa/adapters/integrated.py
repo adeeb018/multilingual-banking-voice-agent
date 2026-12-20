@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import httpx
 import psycopg
-from contracts import AgentResponseEvent, AuthLevel, Decision, DtmfEvent, DtmfPurpose, ErrorEvent, EventType, ResponseType
+from contracts import AgentResponseEvent, AuthLevel, Decision, DtmfEvent, DtmfPurpose, ErrorEvent, EventType, KbProcessingStartedEvent, ResponseType
 from contracts.events import EventEnvelope
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
@@ -52,7 +52,7 @@ class KeypadResult(BaseModel):
 
 class IntegratedAdapter(ConversationAdapter):
     mode = "integrated_text"
-    _response = TypeAdapter(VerificationPrompt | ErrorEvent)
+    _response = TypeAdapter(VerificationPrompt | ErrorEvent | KbProcessingStartedEvent)
 
     def __init__(self, ws_url: str, control_url: str, database_url: str, demo_pin: str, timeout: float = 25.0):
         super().__init__(ws_url, timeout)

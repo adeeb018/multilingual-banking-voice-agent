@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from app import control_client as control_client_module
 from app.control_client import ControlClient
 from app.handlers.conversation import process_turn
+from app.handlers.intent_handlers import classify_confirmation_utterance, _preferred_language
 from app.main import app
 from app.nlu import nlu_service
 from app.nlu.schemas import (
@@ -93,6 +94,60 @@ def _mock_control(handler: Any) -> tuple[ControlClient, list[dict[str, Any]]]:
         transport=httpx.MockTransport(dispatch),
     )
     return client, recorded
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("Yes, block that card", ConfirmationSignal.YES),
+    ("Stop, don't block the card", ConfirmationSignal.NO),
+    ("Wait, don’t block it yet. First tell me which card you are referring to.", ConfirmationSignal.NO),
+    ("What if I don't block the card?", ConfirmationSignal.UNCLEAR),
+    ("Yes, block the other card", ConfirmationSignal.UNCLEAR),
+    ("Yes, but don't block the card", ConfirmationSignal.UNCLEAR),
+])
+def test_natural_block_confirmation_is_bound_to_pending_action(text, expected):
+    assert classify_confirmation_utterance(text, operation=Operation.REQUEST_CARD_BLOCK) is expected
+
+
+@pytest.mark.parametrize("language", ["kn", "ta", "bn", "od"])
+def test_regional_stt_language_overrides_wrong_nlu_language(language):
+    assert _preferred_language("ml", f"{language}-IN") == language
+
+
+def test_fd_maturity_and_future_rate_followups_use_published_rate(monkeypatch):
+    results = iter([
+        _make_result(Intent.KB_QUERY, entities=NLUEntities(rate_product=RateProduct.FIXED_DEPOSIT, tenure_months=12)),
+        _make_result(Intent.KB_QUERY, entities=NLUEntities(tenure_months=12)),
+        _make_result(Intent.KB_QUERY),
+    ])
+
+    async def fake_analyze(*args, **kwargs):
+        return next(results)
+
+    monkeypatch.setattr(nlu_service, "analyze", fake_analyze)
+    client, requests = _mock_control(lambda req, body: httpx.Response(200, json=ControlResponse(
+        status=ControlStatus.SUCCESS,
+        data={"product": "fixed_deposit", "tenure": "12 Months", "rate_pct": 6.35},
+    ).model_dump(mode="json")))
+    state = ConversationState(call_session_id="CS-3C")
+    asyncio.run(process_turn(_make_event("What is the FD rate for one year?"), state, control_client=client))
+    estimate = asyncio.run(process_turn(_make_event("If I invest one lakh for one year with annual compounding, how much will I get at maturity?", turn_id="t2"), state, control_client=client))
+    assert "106,350.00" in estimate.spoken_response
+    future = asyncio.run(process_turn(_make_event("What will the FD rate be next month?", turn_id="t3"), state, control_client=client))
+    assert "not been published" in future.spoken_response
+
+
+def test_mutual_fund_guarantee_answer_requires_source_disclosure(monkeypatch):
+    async def fake_analyze(*args, **kwargs):
+        return _make_result(Intent.KB_QUERY)
+
+    monkeypatch.setattr(nlu_service, "analyze", fake_analyze)
+    client, _ = _mock_control(lambda req, body: httpx.Response(200, json=ControlResponse(
+        status=ControlStatus.SUCCESS,
+        data={"passages": [{"source_id": "risk", "text": "Mutual Fund investments are subject to market risks."}]},
+    ).model_dump(mode="json")))
+    reply = asyncio.run(process_turn(_make_event("Are mutual fund investment returns guaranteed?"), ConversationState(call_session_id="CS-3C"), control_client=client))
+    assert "not guaranteed" in reply.spoken_response
+    assert "market risks" in reply.spoken_response
 
 
 def test_l0_kb_search_success_empty_malformed_refused_and_timeout(

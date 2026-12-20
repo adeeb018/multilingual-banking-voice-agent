@@ -75,6 +75,21 @@ def _mock_control(*, identified: bool = False) -> ControlClient:
     return ControlClient(base_url="http://control.test", transport=httpx.MockTransport(_dispatch))
 
 
+def test_cancel_during_identification_does_not_submit_mobile(monkeypatch):
+    calls = []
+
+    def dispatch(request):
+        calls.append(request.method)
+        raise AssertionError("Cancellation must not call Control identification")
+
+    state = ConversationState(call_session_id="CS-ID-REQ", current_step="awaiting_mobile_number")
+    client = ControlClient(base_url="http://control.test", transport=httpx.MockTransport(dispatch))
+    response = asyncio.run(process_turn(_event("Cancel the request, my mobile is 7107420369."), state, control_client=client))
+    assert response.response_type is ResponseType.CANCELLED
+    assert state.current_step == "awaiting_transcript"
+    assert not calls
+
+
 def test_1_all_ask_mobile_number_paths_emit_identification_required(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -99,7 +114,7 @@ def test_1_all_ask_mobile_number_paths_emit_identification_required(
 
     # Verify serialized AgentResponseEvent structure has no extra fields
     dumped = r1.model_dump(mode="json")
-    assert set(dumped.keys()) == set(AgentResponseEvent.model_fields.keys())
+    assert set(dumped) == set(AgentResponseEvent.model_fields) - {"card_display"}
     assert dumped["response_type"] == "identification_required"
     assert dumped["decision"] == "clarify"
 
