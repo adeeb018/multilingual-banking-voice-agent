@@ -223,7 +223,7 @@ BANK_DEMO_TPIN=4821 AUDIT_DATABASE_URL=memory python3 -m uvicorn app.main:create
 # Terminal 2 (from services/conversation/)
 CONTROL_API_URL=http://127.0.0.1:8001 python3 -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 ```
-*(For Postgres-backed Bank/Audit/KB instead of in-memory demo mode, configure `BANK_DATABASE_URL` / `BANK_CONTROL_TOKEN` per `services/bank/README.md` and `services/control/README.md`, and index documents with `python -m app.kb.indexing --database-url ...`.)*
+*(For Postgres-backed Bank/Audit/KB instead of in-memory demo mode, configure `BANK_DATABASE_URL` / `BANK_CONTROL_TOKEN` per `services/bank/README.md` and `services/control/README.md`. Docker Compose builds the knowledge-base index on first start; to rebuild it by hand, run `python -m app.kb.indexing --database-url ...`.)*
 
 ### Test Commands
 

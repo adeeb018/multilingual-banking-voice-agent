@@ -220,12 +220,18 @@ layer and the conversation service, wired together. You need Docker Desktop.
    and add your model key.
 2. Copy `Inbound_Voice_Agent_Dummy_Data.xlsx` from the organisers' Use Case 3
    folder into `services/bank/data/`. It is not committed.
-3. Start everything, then load the demo customers:
+3. Copy the knowledge-base source documents into `services/conversation/data/`.
+   That folder needs the DOCX files under `source/` and the reviewed rate
+   chunks under `kb_review_inputs/`. These files are shared outside Git.
+4. Start everything, then load the demo customers:
 
    ```
    docker compose up -d --build
    docker compose run --rm seed
    ```
+
+   The first start builds the knowledge-base index if it is missing. Later
+   starts reuse the index already stored in Postgres.
 
 | Service | Address | Notes |
 | --- | --- | --- |
@@ -242,10 +248,10 @@ keeps the audit log. `docker compose down` stops everything and keeps the
 data; `docker compose down -v` also deletes the database and the downloaded
 model. Ports are bound to `127.0.0.1`, and the password is for local use only.
 
-The first start of the control layer downloads the embedding model (about
-470 MB) into a volume. Until it has loaded, and until Section B's index is
-built, knowledge questions return `knowledge_unavailable`; everything else
-works.
+The first start downloads the embedding model (about 470 MB) and builds the
+knowledge-base index. That can take a few minutes. Later starts skip indexing
+when the Postgres index is already present. Until the model has loaded,
+knowledge questions return `knowledge_unavailable`; everything else works.
 
 ---
 
