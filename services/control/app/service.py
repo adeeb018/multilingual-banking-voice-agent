@@ -495,6 +495,18 @@ class ControlService:
         if op is Operation.TRANSFER_TO_AGENT:
             return self._transfer(session, args)
 
+        if op is Operation.GET_RELATIONSHIP_SUMMARY:
+            # The composite operation is gated at L2 and all reads use the same
+            # identified session. A failed read propagates rather than implying
+            # an empty balance or an incomplete successful relationship summary.
+            sections = {}
+            for operation in (Operation.GET_ACCOUNTS_SUMMARY, Operation.GET_FDS, Operation.GET_LOANS, Operation.GET_CARDS):
+                response = self._dispatch(session, request.model_copy(update={"operation": operation, "arguments": {}}))
+                if response.status is not ControlStatus.SUCCESS:
+                    return response
+                sections.update(response.data)
+            return ControlResponse(status=ControlStatus.SUCCESS, data=sections)
+
         customer_id = session.customer_id
         assert customer_id is not None
         if op is Operation.GET_ACCOUNTS_SUMMARY:

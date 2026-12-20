@@ -128,15 +128,15 @@ def test_preferred_language_normalization_and_english_fallback() -> None:
     assert _preferred_language("hi-IN", "en-IN", "en") == "hi"
     assert _preferred_language("ml-IN", "en-IN", "en") == "ml"
 
-    # Unsupported NLU language must fall back to "en", even if prior state was hi/ml
-    assert _preferred_language("ta", "ta-IN", "hi") == "en"
-    assert _preferred_language("kn", "kn-IN", "ml") == "en"
+    # Regional languages now have response catalogs. Unsupported languages still fall back.
+    assert _preferred_language("ta", "ta-IN", "hi") == "ta"
+    assert _preferred_language("kn", "kn-IN", "ml") == "kn"
     assert _preferred_language("fr", "fr-FR", "hinglish") == "en"
 
     # Deterministic pre-NLU turn (nlu_language=None)
     assert _preferred_language(None, "ml-en", "en") == "ml"
     assert _preferred_language(None, "ml-IN", "en") == "ml"
-    assert _preferred_language(None, "ta-IN", "hi") == "en"
+    assert _preferred_language(None, "ta-IN", "hi") == "ta"
     assert _preferred_language(None, "unknown", "hi") == "hi"
     assert _preferred_language(None, "", "ml") == "ml"
 
@@ -278,7 +278,7 @@ def test_language_switching_and_unsupported_fallback_across_turns(
         NLUResult(
             intent=Intent.GREETING,
             confidence=0.95,
-            language="ta",  # Unsupported language after Hindi -> must fall back to "en"
+            language="ta",
             entities=NLUEntities(),
             sentiment=Sentiment.NEUTRAL,
             confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
@@ -311,8 +311,8 @@ def test_language_switching_and_unsupported_fallback_across_turns(
     assert r1.response_language == "hi"
 
     r2 = asyncio.run(process_turn(_event("வணக்கம்", call_session_id="CS-SWITCH", turn_id="t2", detected_language="ta-IN"), state, control_client=client))
-    assert r2.response_language == "en"
-    assert state.current_language == "en"
+    assert r2.response_language == "ta"
+    assert state.current_language == "ta"
 
     r3 = asyncio.run(process_turn(_event("Hello ji", call_session_id="CS-SWITCH", turn_id="t3", detected_language="hi-IN"), state, control_client=client))
     assert r3.response_language == "hinglish"

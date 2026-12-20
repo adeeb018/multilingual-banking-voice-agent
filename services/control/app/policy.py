@@ -27,6 +27,7 @@ RULES: dict[Operation, Rule] = {
     Operation.GET_RATE: Rule(AuthLevel.L0_ANONYMOUS),
     Operation.TRANSFER_TO_AGENT: Rule(AuthLevel.L0_ANONYMOUS),
     Operation.GET_ACCOUNTS_SUMMARY: Rule(AuthLevel.L2_VERIFIED),
+    Operation.GET_RELATIONSHIP_SUMMARY: Rule(AuthLevel.L2_VERIFIED),
     Operation.GET_CARDS: Rule(AuthLevel.L2_VERIFIED),
     Operation.GET_FDS: Rule(AuthLevel.L2_VERIFIED),
     Operation.GET_LOANS: Rule(AuthLevel.L2_VERIFIED),

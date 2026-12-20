@@ -114,5 +114,9 @@
   "card_lookup_locked": "I couldn't verify the card after multiple attempts, so card lookup is now locked for this call. Would you like me to record a request for our fraud support team?",
   "card_lookup_locked_no_offer": "I couldn't verify the card after multiple attempts, so card lookup is now locked for this call.",
   "card_control_debit_only": "Card usage controls for online, shop, and ATM payments are only available for debit cards. No changes have been made.",
-  "ask_personal_banking_query_type": "What personal banking details would you like to check—your account balance, recent transactions, fixed deposits, loans, or cards?"
+  "ask_personal_banking_query_type": "What personal banking details would you like to check—your account balance, recent transactions, fixed deposits, loans, or cards?",
+  "fd_future_rate_unavailable": "Next month's fixed deposit rate has not been published in my available bank information. I can provide the current published rate.",
+  "fd_maturity_estimate": "Assuming {principal} at {rate}% per annum with annual compounding for {years} year(s), the estimated maturity amount is {maturity}, before tax. Actual maturity depends on the deposit terms.",
+  "fd_maturity_terms_required": "Please confirm the deposit amount, term and compounding frequency so I can estimate maturity using the current published rate.",
+  "mutual_fund_risk": "Mutual fund returns are not guaranteed. Mutual fund investments are subject to market risks. Please read all scheme-related documents carefully before investing."
 }

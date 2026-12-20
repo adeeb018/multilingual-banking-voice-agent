@@ -56,6 +56,7 @@ class CardBlockReason(StrEnum):
 
 class PersonalQueryType(StrEnum):
     ACCOUNTS_SUMMARY = "ACCOUNTS_SUMMARY"
+    RELATIONSHIP_SUMMARY = "RELATIONSHIP_SUMMARY"
     CARDS = "CARDS"
     FDS = "FDS"
     LOANS = "LOANS"

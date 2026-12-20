@@ -5,21 +5,25 @@ const authNames = { L0: 'Anonymous', L1: 'Verification pending', L2: 'T-PIN veri
 export default function BankConsole({ desk }) {
   const { bank, audit, seconds } = desk
   const pending = bank.pending
+  const connected = desk.conversationEnabled
+  const remoteCard = bank.remoteCard
+  const status = connected ? remoteCard?.status?.toUpperCase() || 'UNKNOWN' : bank.card_status
+  const channels = connected ? (remoteCard?.channels || {}) : bank.channels
   return (
     <section className="panel bank">
       <h2 className="panel-title"><Smartphone size={18} /> Simulated bank app</h2>
       <div className="panel-body stack">
         <div className="bank-card">
-          <div className="bank-card-title"><CreditCard size={20} /><span>Demo debit card</span></div>
-          <div className="card-number">XXXX-4512</div>
-          <div className="card-meta"><span>AU Bank · Demo</span><span className={'pill ' + (bank.card_status === 'ACTIVE' ? 'green' : 'red')}>{bank.card_status}</span></div>
+          <div className="bank-card-title"><CreditCard size={20} /><span>{connected ? (remoteCard ? `${remoteCard.card_type} card` : 'Selected card') : 'Demo debit card'}</span></div>
+          <div className="card-number">{connected ? (remoteCard ? `Ending ${remoteCard.last4}` : 'No card selected') : 'XXXX-4512'}</div>
+          <div className="card-meta"><span>AU Bank · Demo</span><span className={'pill ' + (status === 'ACTIVE' ? 'green' : status === 'BLOCKED' ? 'red' : '')}>{status}</span></div>
         </div>
         <div className="state-row"><span><LockKeyhole size={15} /> Authentication</span><span className="pill" title={authNames[bank.auth_level]}>{bank.auth_level} · {authNames[bank.auth_level]}</span></div>
         <div className="section-line bank-channels">
           <h3>Card channels</h3>
-          {Object.entries(bank.channels).map(([channel, enabled]) =>
-            <div className="state-row" key={channel}><span>{channel === 'ATM' ? 'ATM withdrawals' : 'Online payments (ECOM)'}</span>
-              <span className={'channel-state ' + (enabled ? 'enabled' : '')}><i />{enabled ? 'On' : 'Off'}</span>
+          {(connected ? ['ATM', 'ECOM', 'POS'].map(channel => [channel, channels[channel]]) : Object.entries(channels)).map(([channel, enabled]) =>
+            <div className="state-row" key={channel}><span>{channel === 'ATM' ? 'ATM withdrawals' : channel === 'POS' ? 'Shop payments (POS)' : 'Online payments (ECOM)'}</span>
+              <span className={'channel-state ' + (enabled ? 'enabled' : '')}><i />{enabled === undefined ? 'Unknown' : enabled ? 'On' : 'Off'}</span>
             </div>)}
         </div>
 

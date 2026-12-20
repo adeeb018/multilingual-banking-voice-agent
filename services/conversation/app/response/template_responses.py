@@ -8,9 +8,17 @@ class SupportedLanguage(StrEnum):
     MALAYALAM = "ml"
     HINDI = "hi"
     HINGLISH = "hinglish"
+    KANNADA = "kn"
+    TAMIL = "ta"
+    BENGALI = "bn"
+    ODIA = "od"
 
 
 class ResponseKey(StrEnum):
+    MUTUAL_FUND_RISK = "mutual_fund_risk"
+    FD_FUTURE_RATE_UNAVAILABLE = "fd_future_rate_unavailable"
+    FD_MATURITY_ESTIMATE = "fd_maturity_estimate"
+    FD_MATURITY_TERMS_REQUIRED = "fd_maturity_terms_required"
     GREETING = "greeting"
     CLARIFICATION = "clarification"
     ASK_CARD_TYPE_OR_LAST_FOUR = "ask_card_type_or_last_four"

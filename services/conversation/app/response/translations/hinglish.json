@@ -114,5 +114,9 @@
   "card_lookup_locked": "Kai attempts ke baad bhi card verify nahi ho paaya, isliye is call ke liye card lookup lock ho gaya hai. Kya main hamari fraud support team ke liye aapka request record kar doon?",
   "card_lookup_locked_no_offer": "Kai attempts ke baad bhi card verify nahi ho paaya, isliye is call ke liye card lookup lock ho gaya hai.",
   "card_control_debit_only": "Online, shop aur ATM payments ke card controls sirf debit cards ke liye available hain. Koi change nahi kiya gaya hai.",
-  "ask_personal_banking_query_type": "Aap apni kaunsi personal banking details check karna chahte hain—account balance, recent transactions, fixed deposits, loans ya cards?"
+  "ask_personal_banking_query_type": "Aap apni kaunsi personal banking details check karna chahte hain—account balance, recent transactions, fixed deposits, loans ya cards?",
+  "fd_future_rate_unavailable": "Agle mahine ki FD rate abhi available bank information mein publish nahi hui hai. Main current published rate bata sakti hoon.",
+  "fd_maturity_estimate": "{principal} par {rate}% annual rate aur {years} year(s) ki annual compounding maan kar tax se pehle estimated maturity {maturity} hogi. Actual amount deposit terms par depend karega.",
+  "fd_maturity_terms_required": "Maturity estimate ke liye deposit amount, tenure aur compounding frequency confirm kar dijiye.",
+  "mutual_fund_risk": "Mutual fund returns guaranteed nahi hote. Mutual fund investments market risks ke adheen hain. Invest karne se pehle scheme ke saare documents dhyan se padhiye."
 }

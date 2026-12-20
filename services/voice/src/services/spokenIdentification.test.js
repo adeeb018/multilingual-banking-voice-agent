@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { redact } from '../engine/mockBankRouter.js'
 import { createTranscriptEvent } from './conversationClient.js'
-import { spokenAccountSuffix, spokenCardSuffix, spokenMobileNumber } from './spokenIdentification.js'
+import { correctedBalanceTranscript, spokenAccountCorrection, spokenAccountSuffix, spokenCardSuffix, spokenMobileNumber } from './spokenIdentification.js'
 
 test('extracts the full mobile only for a requested identification turn', () => {
   assert.equal(spokenMobileNumber('My mobile is 7107420369.', true), '7107420369')
@@ -130,4 +130,33 @@ test('card-selection state activates only for card_selection_required and keeps 
     assert.equal(outgoingPacket.event, 'user_transcript')
     assert.equal(outgoingPacket.transcript, '4821')
   }
+})
+
+test('leaves cancellation with a mobile number for conversation handling', () => {
+  assert.equal(spokenMobileNumber('Cancel the request, my mobile is 7107420369.', true), null)
+  assert.equal(spokenMobileNumber("I don't want to share my number 7107420369", true), null)
+  assert.equal(spokenCardSuffix('Cancel, card ending 3257', true), null)
+  for (const text of [
+    'Cancel, account ending 0001',
+    'Do not show account ending 0001',
+    'Don’t check account ending 0001',
+    'Never mind, account 0002',
+  ]) assert.equal(spokenAccountSuffix(text, true), null, text)
+  assert.equal(spokenAccountSuffix('Account ending 0002', true), '0002')
+  assert.equal(spokenAccountSuffix("I don't know the type, account ending 0002", true), '0002')
+  assert.equal(spokenAccountSuffix('नहीं, मेरा मतलब 0002 है', true), '0002')
+  assert.equal(spokenAccountSuffix('My OTP is 0002', true), null)
+})
+
+test('selects only the corrected suffix in the AU mid-conversation example', () => {
+  const question = 'Tell me the balance in the account ending in 4521. Sorry, I meant 4512.'
+  assert.equal(spokenAccountCorrection(question, true), '4512')
+  assert.equal(spokenAccountSuffix(question, true), '4512')
+  const masked = redact(question)
+  assert.equal(masked, 'Tell me the balance in the account ending in [REDACTED]. Sorry, I meant [REDACTED].')
+  assert.equal(correctedBalanceTranscript(question, masked, true), 'Tell me the balance in the account ending in [REDACTED]. Sorry, I meant 4512.')
+  assert.equal(correctedBalanceTranscript(question, masked, false), null)
+  assert.equal(spokenAccountCorrection(question, false), null)
+  assert.equal(spokenAccountCorrection('Account ending in 4521. My PIN is 4512.', true), null)
+  assert.equal(spokenAccountCorrection('Account ending in 4521 or 4512.', true), null)
 })

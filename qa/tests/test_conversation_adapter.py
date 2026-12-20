@@ -27,6 +27,7 @@ class ScriptedSocket:
         self.call_id = call_id
         self.fault = fault
         self.sent = []
+        self.progress_turns = set()
 
     def send(self, data):
         self.sent.append(UserTranscriptEvent.model_validate_json(data))
@@ -44,6 +45,11 @@ class ScriptedSocket:
             })
         if self.sent and self.fault == "mismatch":
             event["turn_id"] = "different-turn"
+        if self.sent and self.fault in ("progress", "progress_mismatch") and turn_id not in self.progress_turns:
+            self.progress_turns.add(turn_id)
+            if self.fault == "progress_mismatch":
+                event["turn_id"] = "different-turn"
+            return json.dumps(event | {"event": "kb_processing_started", "response_language": "hinglish"})
         classification = "greeting" if not self.sent else "kb_query"
         return json.dumps(event | {
             "event": "agent_response", "spoken_response": "Synthetic reply.",
@@ -57,6 +63,8 @@ class ScriptedSocket:
     ("HL", "hi-IN", None, "completed", "blocked"),
     ("HL", "hi-IN", "mismatch", "failed", "failed"),
     ("HL", "hi-IN", "unavailable", "blocked", "blocked"),
+    ("HL", "hi-IN", "progress", "completed", "blocked"),
+    ("HL", "hi-IN", "progress_mismatch", "failed", "failed"),
 ])
 def test_replay_reports_transport_and_evidence(
     monkeypatch, public_case, language_code, wire_code, fault, expected_replay_status, expected_case_status,
@@ -77,7 +85,7 @@ def test_replay_reports_transport_and_evidence(
     assert result.replay.status == expected_replay_status
     assert result.replay.greeting.turn_id == "initial"
     assert len(connections) == 1
-    if fault is None:
+    if fault in (None, "progress"):
         sent = connections[0].sent
         assert [event.transcript for event in sent] == [turn.utterance for turn in case.caller_turns]
         assert [event.turn_id for event in sent] == [str(n) for n in range(1, len(sent) + 1)]

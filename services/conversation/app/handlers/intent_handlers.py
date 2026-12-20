@@ -26,6 +26,7 @@ from contracts import (
     VerificationResultEvent,
 )
 from pydantic import ValidationError
+from contracts.events import CardDisplay
 
 from app.control_client import ControlClient, ControlClientError, SessionStatus
 from app.handlers.context_manager import is_incomplete_fragment
@@ -62,6 +63,7 @@ VERIFICATION_REQUIRED_RESPONSE_TYPE: ResponseType = ResponseType.VERIFICATION_RE
 
 _PERSONAL_OPERATION_BY_QUERY_TYPE: dict[str, Operation] = {
     "ACCOUNTS_SUMMARY": Operation.GET_ACCOUNTS_SUMMARY,
+    "RELATIONSHIP_SUMMARY": Operation.GET_RELATIONSHIP_SUMMARY,
     "CARDS": Operation.GET_CARDS,
     "FDS": Operation.GET_FDS,
     "LOANS": Operation.GET_LOANS,
@@ -164,6 +166,7 @@ def build_text_response(
     text: str,
     language: str,
     response_type: ResponseType,
+    card_display: CardDisplay | None = None,
 ) -> AgentResponseEvent:
     """Build an AgentResponseEvent from already-rendered localized text."""
     state.current_language = language
@@ -179,6 +182,7 @@ def build_text_response(
         response_language=language,
         decision=decision,
         response_type=response_type,
+        card_display=card_display,
     )
 
 
@@ -352,9 +356,14 @@ def extract_account_ordinal(text: str) -> int | None:
     return None
 
 
-def extract_account_type_hint(text: str) -> str | None:
+def extract_account_type_hint(text: str, *, balance_selection: bool = False) -> str | None:
     """Deterministically detect an account type keyword in multilingual transcripts."""
     lowered = text.lower()
+    if balance_selection:
+        correction = re.split(r"\b(?:i meant|sorry|instead)\b", lowered)[-1]
+        for name in ("digital", "value", "platinum", "royale", "ivy", "swadesh"):
+            if re.search(rf"\b{name}\b", correction):
+                return name
     if any(
         token in lowered
         for token in ("savings", "saving", "bachat", "सेविंग्स", "बचत", "സേവിംഗ്സ്")
@@ -383,7 +392,7 @@ def format_account_selection_options(
     """Format safe account options using only account_type and final 4 digits."""
     from app.response.banking_formatter import format_account_display
 
-    lang = language if language in {"en", "hi", "hinglish", "ml"} else "en"
+    lang = language if language in {item.value for item in SupportedLanguage} else "en"
     labels: list[str] = []
     for item in accounts:
         acct_type = str(item.get("account_type", "")).strip()
@@ -448,6 +457,37 @@ def _match_account_type_from_transcript(
     if len(token_matched) == 1:
         return token_matched[0]
     return None
+
+
+def remember_account_options(state: ConversationState, accounts: list[dict[str, Any]]) -> None:
+    state.account_option_suffixes = [
+        str(account.get("masked_account_no", ""))[-4:]
+        for account in accounts
+        if re.search(r"[0-9]{4}$", str(account.get("masked_account_no", "")))
+    ]
+
+
+def selected_account_suffix(text: str, state: ConversationState) -> str | None:
+    corrected = extract_corrected_account_suffix(text)
+    if corrected is not None:
+        return corrected
+    index = extract_account_ordinal(text)
+    if index is not None and index < len(state.account_option_suffixes):
+        return state.account_option_suffixes[index]
+    return extract_account_suffix(text, allow_bare_four_digits=True)
+
+
+def extract_corrected_account_suffix(text: str) -> str | None:
+    """Resolve an explicit final account-number correction without using the earlier suffix."""
+    if contains_credential_keyword(text) or contains_explicit_credential(text):
+        return None
+    correction = re.search(r"\bi\s+meant\s+(?:the\s+account\s+ending\s+in\s+)?([0-9]{4})\s*[.!?]*\s*$", text, re.I)
+    if correction is None:
+        return None
+    prefix = text[:correction.start()]
+    if not re.search(r"\baccount\s+ending(?:\s+in|\s+with)?\s+(?:[0-9]{4}|\[REDACTED\])", prefix, re.I):
+        return None
+    return extract_account_suffix(correction[1], allow_bare_four_digits=True)
 
 
 def match_account_ref_from_summary(
@@ -618,6 +658,10 @@ _NEGATIVE_EXACT = frozenset(
         "don't",
         "no thanks",
         "no cancel",
+        "stop don t block the card",
+        "stop do not block the card",
+        "रुकिए मेरा कार्ड ब्लॉक मत कीजिए",
+        "ruk jao block mat karna",
         "no don't",
         "no do not",
         "nahi",
@@ -787,7 +831,9 @@ def is_natural_cancellation_utterance(transcript: str) -> bool:
     return any(pattern.search(cleaned) for pattern in _WITHDRAWAL_PATTERNS)
 
 
-def classify_confirmation_utterance(transcript: str) -> ConfirmationSignal:
+def classify_confirmation_utterance(
+    transcript: str, *, operation: Operation | None = None
+) -> ConfirmationSignal:
     """Deterministically classify unambiguous YES/NO confirmation replies without NLU."""
     if not isinstance(transcript, str):
         return ConfirmationSignal.UNCLEAR
@@ -795,13 +841,19 @@ def classify_confirmation_utterance(transcript: str) -> ConfirmationSignal:
     cleaned = re.sub(r"[\s,!?.।॥\"()]+", " ", normalized.strip().lower()).strip()
     if not cleaned:
         return ConfirmationSignal.UNCLEAR
-    if "?" in transcript or _QUESTION_HINTS.search(transcript):
-        return ConfirmationSignal.UNCLEAR
     if (
         contains_credential_keyword(transcript)
         or contains_explicit_credential(transcript)
         or is_ambiguous_four_digit_input(transcript)
     ):
+        return ConfirmationSignal.UNCLEAR
+
+    if operation is Operation.REQUEST_CARD_BLOCK and re.match(
+        r"^(?:(?:wait|stop|no|please)\s+)*(?:don[' ]?t|do\s+not)\s+block\s+(?:it|the\s+card|that\s+card|my\s+card)\b",
+        cleaned.replace("’", " "),
+    ):
+        return ConfirmationSignal.NO
+    if "?" in transcript or _QUESTION_HINTS.search(transcript):
         return ConfirmationSignal.UNCLEAR
 
     tokens = set(cleaned.split())
@@ -815,6 +867,12 @@ def classify_confirmation_utterance(transcript: str) -> ConfirmationSignal:
     if cleaned in _NEGATIVE_EXACT and not has_pos_cue:
         return ConfirmationSignal.NO
 
+    if operation is Operation.REQUEST_CARD_BLOCK and cleaned in {
+        "yes block that card", "yes block the card", "हाँ उसी कार्ड को ब्लॉक कर दीजिए",
+        "हां उसी कार्ड को ब्लॉक कर दीजिए", "haan wahi card block kar do",
+    }:
+        return ConfirmationSignal.YES
+
     if len(cleaned.split()) <= 8:
         if not has_neg_cue and any(pattern.fullmatch(cleaned) for pattern in _NATURAL_AFFIRMATIVE_PATTERNS):
             return ConfirmationSignal.YES
@@ -822,6 +880,18 @@ def classify_confirmation_utterance(transcript: str) -> ConfirmationSignal:
             return ConfirmationSignal.NO
 
     return ConfirmationSignal.UNCLEAR
+
+
+def _card_display(data: Mapping[str, Any], *, status: str | None = None, reference_id: str | None = None) -> CardDisplay | None:
+    """Expose only masked, authoritative card details to the Voice console."""
+    channels = {}
+    if data.get("channel") in {"ECOM", "POS", "ATM"} and isinstance(data.get("enabled"), bool) and reference_id:
+        channels[data["channel"]] = data["enabled"]
+    try:
+        return CardDisplay(last4=data.get("last4"), card_type=data.get("card_type"),
+                           status=status, channels=channels, reference_id=reference_id)
+    except ValidationError:
+        return None
 
 
 def apply_non_auth_control_response(
@@ -887,6 +957,7 @@ def apply_non_auth_control_response(
                     text=localized.text,
                     language=localized.language,
                     response_type=ResponseType.MISSING_INFORMATION,
+                    card_display=_card_display(raw_read_back, status="active"),
                 )
             _complete_workflow(state)
             fallback = response_service.get_response(ResponseKey.ACTION_REFUSED, language)
@@ -1072,13 +1143,50 @@ def apply_non_auth_control_response(
             response_type=ResponseType.WORKFLOW_UNAVAILABLE,
         )
 
+    if operation is Operation.GET_ACCOUNTS_SUMMARY and state.entities.get("single_balance"):
+        accounts = ctrl_resp.data.get("accounts", [])
+        accounts = [item for item in accounts if isinstance(item, dict)] if isinstance(accounts, list) else []
+        if state.entities.get("other_balance") and state.last_balance_last4:
+            accounts = [a for a in accounts if str(a.get("masked_account_no", ""))[-4:] != state.last_balance_last4]
+        ref, match_status, matches = match_account_ref_from_summary(
+            {"accounts": accounts}, account_type=state.entities.get("account_type"), last4=state.entities.get("last4"),
+        )
+        if match_status == "matched" and ref is not None:
+            account = matches[0]
+            state.last_balance_last4 = str(account["masked_account_no"])[-4:]
+            ctrl_resp = ctrl_resp.model_copy(update={"data": {"accounts": [account]}})
+        elif matches:
+            clear_pending_control_state(state)
+            state.current_intent = Intent.PERSONAL_BANKING_QUERY.value
+            state.current_step = "selecting_account"
+            state.entities["personal_query_type"] = PersonalQueryType.ACCOUNTS_SUMMARY.value
+            state.entities.pop("account_type", None)
+            state.entities.pop("last4", None)
+            state.entities.pop("other_balance", None)
+            remember_account_options(state, matches)
+            localized = response_service.get_response(
+                ResponseKey.ASK_ACCOUNT_SELECTION_WITH_OPTIONS if match_status != "not_found" else ResponseKey.ASK_ACCOUNT_SELECTION_UNMATCHED,
+                language, options=format_account_selection_options(matches, language=language),
+            )
+            return build_text_response(event, state, text=localized.text, language=localized.language,
+                                       response_type=ResponseType.ACCOUNT_SELECTION_REQUIRED)
+        else:
+            ctrl_resp = ctrl_resp.model_copy(update={"data": {"accounts": []}})
+
     localized = banking_formatter.format_control_response(operation, ctrl_resp, language)
     out_text = localized.text
+    card_display = None
+    if operation in {Operation.REQUEST_CARD_BLOCK, Operation.REQUEST_CARD_CONTROL} and ctrl_resp.reference_id:
+        card_display = _card_display(
+            ctrl_resp.data, status="blocked" if operation is Operation.REQUEST_CARD_BLOCK else "active",
+            reference_id=ctrl_resp.reference_id,
+        )
     if operation in {
         Operation.GET_ACCOUNTS_SUMMARY,
         Operation.GET_FDS,
         Operation.GET_LOANS,
         Operation.GET_TRANSACTIONS,
+        Operation.GET_RELATIONSHIP_SUMMARY,
     }:
         out_text = format_spoken_text(out_text, localized.language)
     reset_failure_counters(state)
@@ -1090,6 +1198,7 @@ def apply_non_auth_control_response(
         text=out_text,
         language=localized.language,
         response_type=success_response_type,
+        card_display=card_display,
     )
 
 
@@ -1228,6 +1337,7 @@ def build_personal_banking_request(
     """Map PERSONAL_BANKING_QUERY entities to the corresponding Section C Operation."""
     merged = dict(initial_entities) if initial_entities else {}
     preserving_tx_selection = state.current_step == "selecting_account"
+    selected_query_type = state.entities.get("personal_query_type", PersonalQueryType.TRANSACTIONS.value)
     if preserving_tx_selection:
         for key, value in state.entities.items():
             if value is not None and value != "UNKNOWN":
@@ -1241,7 +1351,7 @@ def build_personal_banking_request(
             continue
         merged[key] = value
     if preserving_tx_selection:
-        merged["personal_query_type"] = PersonalQueryType.TRANSACTIONS.value
+        merged["personal_query_type"] = selected_query_type
     state.entities = merged
     query_type = merged.get("personal_query_type")
     if query_type is None:
@@ -1468,7 +1578,7 @@ def _continue_workflow(
                 event,
                 result,
                 state,
-                ResponseKey.CANCELLED,
+                ResponseKey.LOCAL_CANCELLATION_NOTICE,
                 ResponseType.CANCELLED,
             )
         return _response(
@@ -1856,6 +1966,11 @@ _INPUT_LANGUAGE_ALIASES = {
     "hinglish": "hinglish",
     "ml": "ml",
     "ml-en": "ml",
+    "kn": "kn",
+    "ta": "ta",
+    "bn": "bn",
+    "od": "od",
+    "or": "od",
 }
 
 
@@ -1877,6 +1992,9 @@ def _preferred_language(
     detected_language: str,
     fallback_language: str = "en",
 ) -> str:
+    normalized_detected = _normalize_supported_language(detected_language)
+    if normalized_detected in {"kn", "ta", "bn", "od", "ml"}:
+        return normalized_detected
     has_explicit_language = False
     if isinstance(nlu_language, str) and nlu_language.strip():
         has_explicit_language = True

@@ -3,7 +3,7 @@
 import math
 import re
 from collections.abc import Mapping
-from typing import Any
+from typing import Annotated, Any
 
 from contracts import AuthLevel, HandoffQueue, Operation
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -324,6 +324,9 @@ class ConversationState(BaseModel):
     current_topic: str | None = None
     active_product: str | None = None
     active_context_entities: dict[str, Any] = Field(default_factory=dict)
+    last_balance_last4: Annotated[str, Field(pattern=r"^[0-9]{4}$")] | None = None
+    account_option_suffixes: list[Annotated[str, Field(pattern=r"^[0-9]{4}$")]] = Field(default_factory=list)
+    fd_quote: dict[str, float | int] | None = None
     recent_options: list[str] = Field(default_factory=list)
     pending_clarification_product: str | None = None
     pending_clarification_query: str | None = None

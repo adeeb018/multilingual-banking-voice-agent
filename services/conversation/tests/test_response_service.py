@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from string import Formatter
 
 import pytest
 
@@ -9,7 +10,7 @@ from app.response import (
     ResponseNotFoundError,
     ResponseService,
 )
-from app.response.template_responses import ResponseKey
+from app.response.template_responses import ResponseKey, SUPPORTED_LANGUAGES
 
 
 @pytest.fixture
@@ -50,11 +51,17 @@ def test_all_supported_catalogs_have_the_initial_response_keys() -> None:
     )
     expected_keys = {key.value for key in ResponseKey}
 
-    for language in ("en", "ml", "hi", "hinglish"):
+    english = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
+    for language in SUPPORTED_LANGUAGES:
         catalog = json.loads(
             (translations_dir / f"{language}.json").read_text(encoding="utf-8")
         )
         assert set(catalog) == expected_keys
+        if language in {"kn", "ta", "bn", "od"}:
+            for key, template in catalog.items():
+                fields = sorted(field for _, field, _, _ in Formatter().parse(template) if field is not None)
+                expected_fields = sorted(field for _, field, _, _ in Formatter().parse(english[key]) if field is not None)
+                assert fields == expected_fields
 
 
 def test_missing_translation_falls_back_to_english() -> None:

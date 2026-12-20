@@ -6,7 +6,7 @@ from time import perf_counter
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from contracts import AgentResponseEvent, Decision, ErrorCode, ErrorEvent, EventType, UserTranscriptEvent
+from contracts import AgentResponseEvent, Decision, ErrorCode, ErrorEvent, EventType, KbProcessingStartedEvent, UserTranscriptEvent
 from pydantic import TypeAdapter, ValidationError
 from websockets.exceptions import ConnectionClosed, InvalidHandshake
 from websockets.sync.client import ClientConnection, connect
@@ -15,7 +15,7 @@ from qa.runner.models import BankingFixture, Case, Observation, ReplayReply, Web
 
 # Section A labels both Hindi and code-mixed Hindi speech as hi-IN.
 _LANGUAGES = {"english": "en-IN", "hindi": "hi-IN", "hinglish": "hi-IN"}
-_RESPONSE = TypeAdapter(AgentResponseEvent | ErrorEvent)
+_RESPONSE = TypeAdapter(AgentResponseEvent | ErrorEvent | KbProcessingStartedEvent)
 
 
 class ReplayProtocolError(Exception):
@@ -85,12 +85,21 @@ class ConversationAdapter:
         return reply
 
     def _receive(self, socket: ClientConnection, session_id: str, turn_id: str) -> ReplayReply:
-        try:
-            event = self._response.validate_json(socket.recv(timeout=self._timeout))
-        except ValidationError:
-            raise ReplayProtocolError(f"Turn {turn_id}: invalid response event.") from None
-        if event.call_session_id != session_id:
-            raise ReplayProtocolError(f"Turn {turn_id}: response session does not match the request.")
+        deadline = perf_counter() + self._timeout
+        while True:
+            remaining = deadline - perf_counter()
+            if remaining <= 0:
+                raise TimeoutError(f"Turn {turn_id}: final response timed out.")
+            try:
+                event = self._response.validate_json(socket.recv(timeout=remaining))
+            except ValidationError:
+                raise ReplayProtocolError(f"Turn {turn_id}: invalid response event.") from None
+            if event.call_session_id != session_id:
+                raise ReplayProtocolError(f"Turn {turn_id}: response session does not match the request.")
+            if not isinstance(event, KbProcessingStartedEvent):
+                break
+            if event.turn_id != turn_id or turn_id == "initial":
+                raise ReplayProtocolError(f"Turn {turn_id}: progress event does not match the request.")
         if isinstance(event, ErrorEvent):
             if event.turn_id is not None and event.turn_id != turn_id:
                 raise ReplayProtocolError(f"Turn {turn_id}: error turn ID does not match the request.")

@@ -316,6 +316,9 @@ def format_spoken_text(text: str, language: str = "en") -> str:
     """Convert numbers, INR amounts, and percentages to natural spoken forms safely."""
     if not isinstance(text, str) or not text:
         return text
+    if language in {"kn", "ta", "bn", "od"}:
+        # The speech provider reads numerals in the selected regional language.
+        return text
     lang = _norm_lang(language)
     parts: list[str] = []
     last_end = 0
