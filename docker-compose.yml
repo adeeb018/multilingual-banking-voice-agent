@@ -59,6 +59,7 @@ services:
     environment:
       KB_DATABASE_URL: *database-url
     volumes:
+      # Expects source/*.docx and kb_review_inputs/chunks.jsonl directly under data/.
       - ./services/conversation/data:/kb-data:ro
       - model-cache:/cache/huggingface
     depends_on:

@@ -26,22 +26,6 @@ PDF_DOCUMENT = "rates-at-a-glance_23rdApr'2026.pdf"
 PDF_SOURCE_FILES = ("charges.json", "deposit_savings_accounts.json", "loan_rates.json", "term_deposit_rates.json")
 
 
-def resolve_data_dir(data_dir: Path) -> Path:
-    """Use `data/` when present, or a nested `data/data/` extract of the same files."""
-    candidates = (data_dir, data_dir / "data")
-    for candidate in candidates:
-        documents = list((candidate / "source").glob("*.docx"))
-        reviewed = candidate / "kb_review_inputs" / "chunks.jsonl"
-        if documents and reviewed.exists():
-            return candidate
-    expected = data_dir / "source"
-    reviewed = data_dir / "kb_review_inputs" / "chunks.jsonl"
-    raise SystemExit(
-        f"expected DOCX files in {expected} and {reviewed}. "
-        "Copy the knowledge-base source documents into services/conversation/data/."
-    )
-
-
 def current_index(database_url: str) -> tuple[str, int, int] | None:
     """Return `(model, dimensions, chunk_count)` when an index is already stored."""
     import psycopg
@@ -61,11 +45,13 @@ def current_index(database_url: str) -> tuple[str, int, int] | None:
 
 def collect(data_dir: Path, max_tokens: int = 420) -> list[IndexedChunk]:
     pipeline = KBIngestionPipeline(max_tokens=max_tokens)
-    data_dir = resolve_data_dir(data_dir)
     documents = sorted((data_dir / "source").glob("*.docx"))
     reviewed = data_dir / "kb_review_inputs" / "chunks.jsonl"
     if not documents or not reviewed.exists():
-        raise SystemExit(f"expected DOCX files in {data_dir / 'source'} and {reviewed}")
+        raise SystemExit(
+            f"expected DOCX files in {data_dir / 'source'} and {reviewed}. "
+            "Copy the knowledge-base source documents into services/conversation/data/."
+        )
 
     items: list[IndexedChunk] = []
     for path in documents:
