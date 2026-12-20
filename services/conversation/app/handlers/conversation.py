@@ -67,6 +67,7 @@ from app.handlers.intent_handlers import (
     handle_requires_auth_level,
     handle_route,
     is_card_ref_non_debit,
+    is_natural_cancellation_utterance,
     match_account_ref_from_summary,
     match_card_ref_from_cards,
     restore_saved_workflow,
@@ -717,7 +718,9 @@ async def _handle_mobile_identification_step(
     client: ControlClient,
 ) -> AgentResponseEvent | None:
     """Deterministically handle spoken mobile capture when awaiting_mobile_number is active."""
-    if _CANCEL_OR_STOP_HINT.search(event.transcript):
+    if _CANCEL_OR_STOP_HINT.search(event.transcript) or is_natural_cancellation_utterance(
+        event.transcript
+    ):
         return None
     mobile_no = extract_mobile_number(event.transcript)
     if mobile_no is not None:
@@ -1944,6 +1947,13 @@ async def _process_turn_inner(
                 ResponseType.CLARIFICATION,
                 nlu_language=result.language,
             )
+
+    if (
+        state.current_step == "awaiting_mobile_number"
+        and result.intent != Intent.CANCELLATION
+        and is_natural_cancellation_utterance(event.transcript)
+    ):
+        result = result.model_copy(update={"intent": Intent.CANCELLATION})
 
     allow_specialist_info_route = (
         detect_handoff_reason_from_text(event.transcript) is None

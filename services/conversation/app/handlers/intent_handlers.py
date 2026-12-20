@@ -533,13 +533,16 @@ _AFFIRMATIVE_EXACT = frozenset(
         "yep",
         "yup",
         "sure",
-        "ok",
-        "okay",
         "confirm",
         "confirmed",
         "proceed",
         "go ahead",
         "do it",
+        "that's correct",
+        "thats correct",
+        "that is correct",
+        "that's right",
+        "thats right",
         "yes please",
         "yes confirm",
         "yes proceed",
@@ -547,6 +550,7 @@ _AFFIRMATIVE_EXACT = frozenset(
         "yes block it",
         "yes go ahead",
         "please proceed",
+        "please go ahead",
         "haan",
         "ha",
         "han",
@@ -562,8 +566,9 @@ _AFFIRMATIVE_EXACT = frozenset(
         "thik hai",
         "confirm karo",
         "confirm kar do",
-        "ok kar do",
         "yes kar do",
+        "bilkul kar do",
+        "bilkul sahi",
         "हाँ",
         "हां",
         "जी",
@@ -579,6 +584,7 @@ _AFFIRMATIVE_EXACT = frozenset(
         "कन्फर्म",
         "पुष्टि",
         "आगे बढ़ें",
+        "ബിൽക്കുൽ",
         "അതെ",
         "ആണ്",
         "ശരി",
@@ -596,11 +602,17 @@ _NEGATIVE_EXACT = frozenset(
         "nah",
         "cancel",
         "cancel it",
+        "cancel this",
         "abort",
         "stop",
         "decline",
         "never mind",
         "nevermind",
+        "leave it",
+        "forget it",
+        "drop it",
+        "i changed my mind",
+        "changed my mind",
         "do not",
         "dont",
         "don't",
@@ -615,10 +627,13 @@ _NEGATIVE_EXACT = frozenset(
         "mat karo",
         "cancel karo",
         "cancel kar do",
+        "rehne do",
+        "rahne do",
+        "chhodo",
+        "chhod do",
         "band karo",
         "ruko",
         "nahi chahiye",
-        "no cancel",
         "नहीं",
         "ना",
         "मत",
@@ -628,6 +643,8 @@ _NEGATIVE_EXACT = frozenset(
         "रद्द करो",
         "रद्द करें",
         "रद्द कर दो",
+        "रहने दो",
+        "छोड़ दो",
         "बंद करो",
         "ഇല്ല",
         "വേണ്ട",
@@ -640,28 +657,151 @@ _NEGATIVE_EXACT = frozenset(
     }
 )
 _AFFIRMATIVE_CUES = frozenset(
-    {"yes", "yeah", "yep", "yup", "confirm", "confirmed", "proceed", "haan", "हाँ", "हां", "അതെ", "ശരി"}
+    {
+        "yes",
+        "yeah",
+        "yep",
+        "yup",
+        "sure",
+        "confirm",
+        "confirmed",
+        "proceed",
+        "correct",
+        "right",
+        "haan",
+        "ha",
+        "han",
+        "हाँ",
+        "हां",
+        "അതെ",
+        "ശരി",
+    }
 )
 _NEGATIVE_CUES = frozenset(
-    {"no", "nope", "nah", "cancel", "abort", "stop", "decline", "never", "nahi", "mat", "नहीं", "मत", "रद्द", "ഇല്ല", "വേണ്ട", "റദ്ദാക്കുക"}
+    {
+        "no",
+        "nope",
+        "nah",
+        "not",
+        "dont",
+        "don't",
+        "never",
+        "cancel",
+        "abort",
+        "stop",
+        "decline",
+        "leave",
+        "forget",
+        "nahi",
+        "mat",
+        "rehne",
+        "rahne",
+        "chhod",
+        "chhodo",
+        "नहीं",
+        "मत",
+        "रद्द",
+        "रहने",
+        "छोड़",
+        "ഇല്ല",
+        "വേണ്ട",
+        "അല്ല",
+        "റദ്ദാക്കുക",
+    }
 )
 _QUESTION_HINTS = re.compile(
     r"\?|\b(?:what|when|where|why|how|which|who|fee|fees|charge|charges|balance|rate|kya|kab|kaise|kitna)\b"
     r"|क्या|कब|कैसे|कितना|എന്ത്|എപ്പോൾ|എങ്ങനെ",
     flags=re.IGNORECASE,
 )
+_NATURAL_AFFIRMATIVE_PATTERNS = (
+    re.compile(
+        r"^(?:(?:yes|yeah|yep|yup|sure|please|haan|ha|han|ji(?:\s+haan)?|हाँ|हां|അതെ)\s+)*"
+        r"(?:go\s+ahead|proceed|confirm|confirmed|do\s+it|block\s+it|enable\s+it|disable\s+it)"
+        r"(?:\s+(?:and\s+)?(?:proceed|confirm|do\s+it|block\s+it|enable\s+it|disable\s+it|please|it|this|that|kar\s*do|kardo|kar\s+dijiye|कर\s+दो|कर\s+दीजिए|ചെയ്യൂ))*$"
+    ),
+    re.compile(
+        r"^(?:(?:yes|yeah|yep|yup|haan|हाँ|हां)\s+)?(?:that'?s|that\s+is)\s+(?:correct|right|fine)(?:\s+please)?$"
+    ),
+    re.compile(
+        r"^(?:haan|ha|han|ji(?:\s+haan)?|bilkul)\s+"
+        r"(?:(?:ise|isko|isey|card|mera\s+card|debit\s+card|credit\s+card)\s+)?"
+        r"(?:(?:block|band|confirm|enable|disable|proceed)\s+)?"
+        r"(?:kar\s*do|kardo|kar\s+dijiye|karo)$"
+    ),
+    re.compile(
+        r"^(?:हाँ|हां|जी(?:\s+हाँ)?|बिल्कुल)\s+"
+        r"(?:(?:इसे|इसको|कार्ड|मेरा\s+कार्ड|डेबिट\s+कार्ड|क्रेडिट\s+कार्ड)\s+)?"
+        r"(?:(?:ब्लॉक|बंद|कन्फर्म|चालू|आगे)\s+)?"
+        r"(?:कर\s+दो|कर\s+दीजिए|बढ़ें)$"
+    ),
+)
+_NATURAL_CANCELLATION_PATTERNS = (
+    re.compile(
+        r"^(?:(?:no|nope|nah|please|nahi|नहीं)\s+)*"
+        r"(?:cancel|abort|stop|decline|never\s*mind|nevermind|leave\s+it|forget\s+it|drop\s+it)"
+        r"(?:\s+(?:this|it|that|request|this\s+request|the\s+request|the\s+block|karo|kar\s*do|kardo|करो|कर\s+दो|प्लीज|please))*$"
+    ),
+    re.compile(
+        r"^(?:(?:no|please)\s+)?(?:don'?t|do\s+not)\s+(?:block|disable|enable|change|proceed|do)(?:\s+(?:it|this|that|(?:my|the)\s+(?:debit\s+|credit\s+)?card))?(?:\s+please)?$"
+    ),
+    re.compile(r"^(?:i\s+)?changed\s+my\s+mind$"),
+    re.compile(
+        r"^(?:(?:nahi|na)\s+)?(?:rehne|rahne|chhod|chhodo)\s*(?:do|de)?$"
+    ),
+    re.compile(
+        r"^(?:(?:nahi|na)\s+)?(?:block|band|cancel)?\s*mat\s+(?:karo|karna|kardo)$"
+    ),
+    re.compile(
+        r"^(?:नहीं\s+)?(?:इसे\s+|यह\s+)?(?:रद्द|कैंसल)\s+(?:करो|कर\s+दो|कर\s+दीजिए)$"
+    ),
+    re.compile(r"^(?:मेरा\s+मन\s+बदल\s+गया|रहने\s+दो|छोड़\s+दो|मत\s+(?:करो|ब्लॉक\s+करो))$"),
+)
+_WITHDRAWAL_PATTERNS = (
+    re.compile(
+        r"\b(?:i\s+(?:don'?t|do\s+not)\s+want\s+to\s+(?:share|give|provide|continue|proceed|do\s+this)"
+        r"|never\s*mind|leave\s+it|forget\s+it|cancel\s+(?:this|it|the\s+request)|changed\s+my\s+mind)\b",
+        flags=re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:rehne\s+do|nahi\s+(?:batana|dena|karna)|रद्द\s+(?:करो|कर\s+दो)|रहने\s+दो|नहीं\s+करना)",
+        flags=re.IGNORECASE,
+    ),
+)
+
+
+def is_natural_cancellation_utterance(transcript: str) -> bool:
+    """Return True when the utterance clearly expresses cancellation or withdrawal."""
+    if not isinstance(transcript, str):
+        return False
+    normalized = transcript.replace("’", "'").replace("‘", "'")
+    cleaned = re.sub(r"[\s,!?.।॥\"()]+", " ", normalized.strip().lower()).strip()
+    if not cleaned or "?" in transcript or _QUESTION_HINTS.search(transcript):
+        return False
+    if contains_credential_keyword(transcript) or contains_explicit_credential(transcript):
+        return False
+    if cleaned in _NEGATIVE_EXACT:
+        return True
+    if any(pattern.fullmatch(cleaned) for pattern in _NATURAL_CANCELLATION_PATTERNS):
+        return True
+    return any(pattern.search(cleaned) for pattern in _WITHDRAWAL_PATTERNS)
 
 
 def classify_confirmation_utterance(transcript: str) -> ConfirmationSignal:
     """Deterministically classify unambiguous YES/NO confirmation replies without NLU."""
     if not isinstance(transcript, str):
         return ConfirmationSignal.UNCLEAR
-    cleaned = re.sub(r"[\s,!?.।॥\"'()]+", " ", transcript.strip().lower()).strip()
+    normalized = transcript.replace("’", "'").replace("‘", "'")
+    cleaned = re.sub(r"[\s,!?.।॥\"()]+", " ", normalized.strip().lower()).strip()
     if not cleaned:
         return ConfirmationSignal.UNCLEAR
     if "?" in transcript or _QUESTION_HINTS.search(transcript):
         return ConfirmationSignal.UNCLEAR
-    if contains_credential_keyword(transcript) or is_ambiguous_four_digit_input(transcript):
+    if (
+        contains_credential_keyword(transcript)
+        or contains_explicit_credential(transcript)
+        or is_ambiguous_four_digit_input(transcript)
+    ):
         return ConfirmationSignal.UNCLEAR
 
     tokens = set(cleaned.split())
@@ -675,24 +815,10 @@ def classify_confirmation_utterance(transcript: str) -> ConfirmationSignal:
     if cleaned in _NEGATIVE_EXACT and not has_pos_cue:
         return ConfirmationSignal.NO
 
-    if len(cleaned.split()) <= 5:
-        if (
-            re.fullmatch(
-                r"(?:yes|yeah|yep|yup|sure|ok|okay|haan|ha|han|ji haan|हाँ|हां|അതെ)"
-                r"(?:\s+(?:please|confirm|confirmed|proceed|go ahead|do it|block it|kar do|kardo|ചെയ്യൂ))*",
-                cleaned,
-            )
-            and not has_neg_cue
-        ):
+    if len(cleaned.split()) <= 8:
+        if not has_neg_cue and any(pattern.fullmatch(cleaned) for pattern in _NATURAL_AFFIRMATIVE_PATTERNS):
             return ConfirmationSignal.YES
-        if (
-            re.fullmatch(
-                r"(?:no|nope|nah|nahi|नहीं|ഇല്ല|വേണ്ട)"
-                r"(?:\s+(?:thanks|thank you|please|cancel|cancel it|cancel karo|mat karo|don't|do not|रद्द करो))*",
-                cleaned,
-            )
-            and not has_pos_cue
-        ):
+        if not has_pos_cue and any(pattern.fullmatch(cleaned) for pattern in _NATURAL_CANCELLATION_PATTERNS):
             return ConfirmationSignal.NO
 
     return ConfirmationSignal.UNCLEAR
@@ -1330,6 +1456,21 @@ def _continue_workflow(
 ) -> AgentResponseEvent:
     workflow_intent = decision.workflow_intent
     if state.current_step == "awaiting_mobile_number":
+        if (
+            is_natural_cancellation_utterance(event.transcript)
+            or (
+                result.intent == Intent.CONFIRMATION
+                and result.confirmation_signal == ConfirmationSignal.NO
+            )
+        ):
+            _clear_local_workflow(state)
+            return _response(
+                event,
+                result,
+                state,
+                ResponseKey.CANCELLED,
+                ResponseType.CANCELLED,
+            )
         return _response(
             event,
             result,
