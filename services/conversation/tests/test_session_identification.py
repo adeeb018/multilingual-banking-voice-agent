@@ -23,6 +23,7 @@ from app.nlu.schemas import (
     NLUEntities,
     NLUInput,
     NLUResult,
+    PersonalQueryType,
     Sentiment,
 )
 from app.sanitization import extract_mobile_number
@@ -173,7 +174,10 @@ def test_successful_mobile_identification_flow_without_exposing_raw_number(
     class SpyProvider:
         async def generate_json(self, nlu_input: NLUInput) -> str:
             nlu_inputs.append(nlu_input)
-            return _make_nlu_result(Intent.PERSONAL_BANKING_QUERY).model_dump_json()
+            return _make_nlu_result(
+                Intent.PERSONAL_BANKING_QUERY,
+                entities=NLUEntities(personal_query_type=PersonalQueryType.ACCOUNTS_SUMMARY),
+            ).model_dump_json()
 
     monkeypatch.setattr(nlu_service, "_provider_client", SpyProvider())
 

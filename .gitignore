@@ -35,6 +35,7 @@ dist/
 !.vscode/settings.json
 !.vscode/tasks.json
 !.vscode/launch.json
+uv.lock
 
 # Jupyter-generated checkpoint directories
 .ipynb_checkpoints/

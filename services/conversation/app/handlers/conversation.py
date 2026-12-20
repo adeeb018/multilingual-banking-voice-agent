@@ -59,8 +59,12 @@ from app.handlers.intent_handlers import (
     classify_confirmation_utterance,
     clear_pending_control_state,
     collect_card_operation_inputs,
+    extract_account_type_hint,
+    format_account_selection_options,
     handle_requires_auth_level,
     handle_route,
+    is_card_ref_non_debit,
+    match_account_ref_from_summary,
     match_card_ref_from_cards,
     restore_saved_workflow,
     submit_control_for_operation,
@@ -72,12 +76,26 @@ from app.handlers.step3c_handlers import (
     handle_step3c_turn,
 )
 from app.nlu import nlu_service
-from app.nlu.schemas import ConfirmationSignal, Intent, NLUEntities, NLUResult, Sentiment
+from app.nlu.schemas import (
+    ConfirmationSignal,
+    Intent,
+    NLUEntities,
+    NLUResult,
+    PersonalQueryType,
+    Sentiment,
+)
 from app.response import ResponseKey, banking_formatter, response_service
-from app.router.intent_router import RouteDecision, RouteTarget, route_intent
+from app.router.intent_router import (
+    RouteDecision,
+    RouteTarget,
+    is_unblock_card_request,
+    route_intent,
+)
 from app.sanitization import (
     _ASCII_TRANSLATION,
     contains_credential_keyword,
+    contains_explicit_credential,
+    extract_account_suffix,
     extract_mobile_number,
     is_ambiguous_four_digit_input,
 )
@@ -94,6 +112,14 @@ logger = logging.getLogger(__name__)
 
 class InvalidVerificationResultError(ValueError):
     """Raised when an inbound VerificationResultEvent is unexpected or contradictory."""
+
+
+def _card_not_found_response_key(cards_data: Any) -> ResponseKey:
+    """Return CARDS_EMPTY when GET_CARDS returned no cards, else CARD_NOT_FOUND."""
+    raw_cards = cards_data.get("cards") if isinstance(cards_data, dict) else None
+    if isinstance(raw_cards, list) and len(raw_cards) == 0:
+        return ResponseKey.CARDS_EMPTY
+    return ResponseKey.CARD_NOT_FOUND
 
 
 def _is_l1_lost_or_stolen_card_block(pending: PendingControlRequest) -> bool:
@@ -362,8 +388,90 @@ async def retry_pending_control_request(
         and "card_ref" not in retry_arguments
         and not _is_l1_lost_or_stolen_card_block(pending)
     )
+    needs_account_ref = (
+        pending.operation is Operation.GET_TRANSACTIONS
+        and "account_ref" not in retry_arguments
+    )
 
     try:
+        if needs_account_ref:
+            summary_resp = await active_control_client.submit_control(
+                ControlRequest(
+                    call_session_id=state.call_session_id,
+                    turn_id=turn_id,
+                    operation=Operation.GET_ACCOUNTS_SUMMARY,
+                    arguments={},
+                )
+            )
+            if summary_resp.status is ControlStatus.REQUIRES and summary_resp.requires is Requirement.AUTH_LEVEL:
+                clear_pending_control_state(state)
+                _complete_workflow(state)
+                return build_localized_event_response(
+                    event,
+                    state,
+                    ResponseKey.VERIFICATION_AUTH_NOT_CONFIRMED,
+                    ResponseType.WORKFLOW_UNAVAILABLE,
+                )
+            if summary_resp.status is not ControlStatus.SUCCESS:
+                state.control_retry_in_progress = False
+                return apply_non_auth_control_response(
+                    event,
+                    state,
+                    summary_resp,
+                    operation=pending.operation,
+                    arguments=retry_arguments,
+                    origin_intent=pending.origin_intent,
+                    success_response_type=_success_response_type_for_intent(pending.origin_intent),
+                    language=state.current_language,
+                )
+            account_ref, match_status, matched_accounts = match_account_ref_from_summary(
+                summary_resp.data,
+                account_type=pending.entities.get("account_type"),
+                last4=pending.entities.get("last4"),
+            )
+            if match_status != "matched" or account_ref is None:
+                clear_pending_control_state(state)
+                if matched_accounts:
+                    state.current_intent = pending.origin_intent.value
+                    state.current_step = "selecting_account"
+                    preserved = dict(pending.entities)
+                    preserved.setdefault("personal_query_type", PersonalQueryType.TRANSACTIONS.value)
+                    if match_status == "not_found":
+                        preserved.pop("account_type", None)
+                        preserved.pop("last4", None)
+                    state.entities = preserved
+                    options_text = format_account_selection_options(matched_accounts)
+                    if match_status == "not_found" and options_text:
+                        return build_localized_event_response(
+                            event,
+                            state,
+                            ResponseKey.ASK_ACCOUNT_SELECTION_UNMATCHED,
+                            ResponseType.MISSING_INFORMATION,
+                            options=options_text,
+                        )
+                    if options_text:
+                        return build_localized_event_response(
+                            event,
+                            state,
+                            ResponseKey.ASK_ACCOUNT_SELECTION_WITH_OPTIONS,
+                            ResponseType.MISSING_INFORMATION,
+                            options=options_text,
+                        )
+                    return build_localized_event_response(
+                        event,
+                        state,
+                        ResponseKey.ASK_ACCOUNT_TYPE_OR_LAST_FOUR,
+                        ResponseType.MISSING_INFORMATION,
+                    )
+                _complete_workflow(state)
+                return build_localized_event_response(
+                    event,
+                    state,
+                    ResponseKey.ACCOUNT_SUMMARY_EMPTY,
+                    ResponseType.PERSONAL_BANKING_QUERY,
+                )
+            retry_arguments["account_ref"] = account_ref
+
         if needs_card_ref:
             cards_resp = await active_control_client.submit_control(
                 ControlRequest(
@@ -415,7 +523,19 @@ async def retry_pending_control_request(
                 return build_localized_event_response(
                     event,
                     state,
-                    ResponseKey.ACTION_REFUSED,
+                    _card_not_found_response_key(cards_resp.data),
+                    ResponseType.WORKFLOW_UNAVAILABLE,
+                )
+            if (
+                pending.operation is Operation.REQUEST_CARD_CONTROL
+                and is_card_ref_non_debit(cards_resp.data, card_ref)
+            ):
+                clear_pending_control_state(state)
+                _complete_workflow(state)
+                return build_localized_event_response(
+                    event,
+                    state,
+                    ResponseKey.CARD_CONTROL_DEBIT_ONLY,
                     ResponseType.WORKFLOW_UNAVAILABLE,
                 )
             retry_arguments["card_ref"] = card_ref
@@ -683,6 +803,17 @@ async def _handle_mobile_identification_step(
                 operation, arguments = build_personal_banking_request(
                     resumed_result, state, initial_entities=state.entities
                 )
+                if operation is None:
+                    state.pending_auth_intent = None
+                    state.current_intent = Intent.PERSONAL_BANKING_QUERY.value
+                    state.current_step = "selecting_personal_query_type"
+                    return build_localized_response(
+                        event,
+                        state,
+                        ResponseKey.ASK_PERSONAL_BANKING_QUERY_TYPE,
+                        ResponseType.MISSING_INFORMATION,
+                        nlu_language=resumed_language,
+                    )
                 return await submit_control_for_operation(
                     event,
                     resumed_result,
@@ -743,7 +874,7 @@ def _needs_session_auth_check(
         return decision.intent
     if (
         decision.target == RouteTarget.CONTINUE_WORKFLOW
-        and decision.workflow_intent in {Intent.BLOCK_CARD, Intent.CARD_CONTROL}
+        and decision.workflow_intent in {Intent.PERSONAL_BANKING_QUERY, Intent.BLOCK_CARD, Intent.CARD_CONTROL}
         and state.current_step not in {"awaiting_confirmation", "awaiting_mobile_number", "awaiting_verification"}
         and state.pending_action is None
     ):
@@ -769,7 +900,7 @@ def _active_card_operation_intent(
         return decision.intent, None
     if (
         decision.target == RouteTarget.CONTINUE_WORKFLOW
-        and decision.workflow_intent in {Intent.BLOCK_CARD, Intent.CARD_CONTROL}
+        and decision.workflow_intent in {Intent.PERSONAL_BANKING_QUERY, Intent.BLOCK_CARD, Intent.CARD_CONTROL}
         and state.current_step not in {"awaiting_confirmation", "awaiting_mobile_number", "awaiting_verification"}
         and state.pending_action is None
     ):
@@ -783,6 +914,250 @@ def _active_card_operation_intent(
     ):
         return state.pending_switch.target_intent, dict(state.pending_switch.target_entities)
     return None, None
+
+
+async def _resolve_account_and_submit_transactions(
+    event: UserTranscriptEvent,
+    result: NLUResult,
+    state: ConversationState,
+    client: ControlClient,
+    *,
+    arguments: dict[str, Any],
+    language: str,
+) -> AgentResponseEvent:
+    """Fetch GET_ACCOUNTS_SUMMARY, match account_ref, and submit GET_TRANSACTIONS or clarify."""
+    try:
+        summary_resp = await client.submit_control(
+            ControlRequest(
+                call_session_id=state.call_session_id,
+                turn_id=event.turn_id,
+                operation=Operation.GET_ACCOUNTS_SUMMARY,
+                arguments={},
+            )
+        )
+    except ControlClientError as exc:
+        _complete_workflow(state)
+        return _control_error_response(event, state, exc)
+
+    if (
+        summary_resp.status is ControlStatus.REQUIRES
+        and summary_resp.requires is Requirement.AUTH_LEVEL
+    ):
+        return handle_requires_auth_level(
+            event,
+            state,
+            operation=Operation.GET_TRANSACTIONS,
+            arguments=arguments,
+            origin_intent=Intent.PERSONAL_BANKING_QUERY,
+            control_response=summary_resp,
+            language=language,
+            workflow_step="submitting_personal_banking_query",
+        )
+    if summary_resp.status is not ControlStatus.SUCCESS:
+        return apply_non_auth_control_response(
+            event,
+            state,
+            summary_resp,
+            operation=Operation.GET_TRANSACTIONS,
+            arguments=arguments,
+            origin_intent=Intent.PERSONAL_BANKING_QUERY,
+            success_response_type=ResponseType.PERSONAL_BANKING_QUERY,
+            language=language,
+        )
+
+    account_ref, match_status, matched_accounts = match_account_ref_from_summary(
+        summary_resp.data,
+        account_type=state.entities.get("account_type"),
+        last4=state.entities.get("last4"),
+    )
+    if match_status == "matched" and account_ref is not None:
+        submit_args = {**arguments, "account_ref": account_ref}
+        return await submit_control_for_operation(
+            event,
+            result,
+            state,
+            client,
+            operation=Operation.GET_TRANSACTIONS,
+            arguments=submit_args,
+            origin_intent=Intent.PERSONAL_BANKING_QUERY,
+            response_type=ResponseType.PERSONAL_BANKING_QUERY,
+            workflow_step="submitting_personal_banking_query",
+        )
+
+    if not matched_accounts:
+        clear_pending_control_state(state)
+        _complete_workflow(state)
+        return build_localized_response(
+            event,
+            state,
+            ResponseKey.ACCOUNT_SUMMARY_EMPTY,
+            ResponseType.PERSONAL_BANKING_QUERY,
+            nlu_language=language,
+        )
+
+    state.current_intent = Intent.PERSONAL_BANKING_QUERY.value
+    state.current_step = "selecting_account"
+    state.entities["personal_query_type"] = PersonalQueryType.TRANSACTIONS.value
+    options_text = format_account_selection_options(matched_accounts)
+
+    if match_status == "not_found":
+        state.entities.pop("account_type", None)
+        state.entities.pop("last4", None)
+        if options_text:
+            return build_localized_response(
+                event,
+                state,
+                ResponseKey.ASK_ACCOUNT_SELECTION_UNMATCHED,
+                ResponseType.MISSING_INFORMATION,
+                nlu_language=language,
+                options=options_text,
+            )
+        return build_localized_response(
+            event,
+            state,
+            ResponseKey.ASK_ACCOUNT_TYPE_OR_LAST_FOUR,
+            ResponseType.MISSING_INFORMATION,
+            nlu_language=language,
+        )
+
+    if state.entities.get("account_type"):
+        state.entities.pop("last4", None)
+        return build_localized_response(
+            event,
+            state,
+            ResponseKey.ASK_ACCOUNT_LAST_FOUR,
+            ResponseType.MISSING_INFORMATION,
+            nlu_language=language,
+        )
+
+    if options_text:
+        return build_localized_response(
+            event,
+            state,
+            ResponseKey.ASK_ACCOUNT_SELECTION_WITH_OPTIONS,
+            ResponseType.MISSING_INFORMATION,
+            nlu_language=language,
+            options=options_text,
+        )
+    return build_localized_response(
+        event,
+        state,
+        ResponseKey.ASK_ACCOUNT_TYPE_OR_LAST_FOUR,
+        ResponseType.MISSING_INFORMATION,
+        nlu_language=language,
+    )
+
+
+async def _handle_personal_banking_query_turn(
+    event: UserTranscriptEvent,
+    result: NLUResult,
+    state: ConversationState,
+    client: ControlClient,
+    *,
+    initial_entities: dict[str, Any] | None = None,
+) -> AgentResponseEvent:
+    """Handle personal banking queries including multi-turn account selection."""
+    language = _preferred_language(
+        result.language,
+        event.detected_language,
+        state.current_language,
+    )
+    if initial_entities is not None:
+        state.pending_switch = None
+        state.pending_action = None
+        clear_pending_control_state(state)
+        state.entities = {}
+        state.card_suffix_turn_ids = []
+
+    prior_step = state.current_step
+    if prior_step == "selecting_account":
+        extracted_suffix = extract_account_suffix(
+            event.transcript,
+            allow_bare_four_digits=True,
+        )
+        has_credential_issue = contains_credential_keyword(event.transcript) or (
+            contains_explicit_credential(event.transcript) and extracted_suffix is None
+        )
+        if has_credential_issue:
+            state.current_intent = Intent.PERSONAL_BANKING_QUERY.value
+            state.current_step = "selecting_account"
+            return build_localized_response(
+                event,
+                state,
+                ResponseKey.SECURITY_WARNING,
+                ResponseType.MISSING_INFORMATION,
+                nlu_language=language,
+            )
+
+        operation, arguments = build_personal_banking_request(
+            result,
+            state,
+            initial_entities=initial_entities,
+        )
+        if extracted_suffix is not None:
+            state.entities["last4"] = extracted_suffix
+        if "account_type" not in state.entities:
+            inferred_type = extract_account_type_hint(event.transcript)
+            if inferred_type is not None:
+                state.entities["account_type"] = inferred_type
+        return await _resolve_account_and_submit_transactions(
+            event,
+            result,
+            state,
+            client,
+            arguments=arguments,
+            language=language,
+        )
+
+    operation, arguments = build_personal_banking_request(
+        result,
+        state,
+        initial_entities=initial_entities,
+    )
+    if operation is None:
+        state.current_intent = Intent.PERSONAL_BANKING_QUERY.value
+        state.current_step = "selecting_personal_query_type"
+        return build_localized_response(
+            event,
+            state,
+            ResponseKey.ASK_PERSONAL_BANKING_QUERY_TYPE,
+            ResponseType.MISSING_INFORMATION,
+            nlu_language=language,
+        )
+    if "account_type" not in state.entities:
+        inferred_type = extract_account_type_hint(event.transcript)
+        if inferred_type is not None:
+            state.entities["account_type"] = inferred_type
+    if "last4" not in state.entities:
+        inferred_last4 = extract_account_suffix(event.transcript, allow_bare_four_digits=False)
+        if inferred_last4 is not None:
+            state.entities["last4"] = inferred_last4
+
+    response = await submit_control_for_operation(
+        event,
+        result,
+        state,
+        client,
+        operation=operation,
+        arguments=arguments,
+        origin_intent=Intent.PERSONAL_BANKING_QUERY,
+        response_type=ResponseType.PERSONAL_BANKING_QUERY,
+        workflow_step="submitting_personal_banking_query",
+    )
+    if (
+        operation is Operation.GET_TRANSACTIONS
+        and state.current_step == "selecting_account"
+        and (state.entities.get("account_type") or state.entities.get("last4"))
+    ):
+        return await _resolve_account_and_submit_transactions(
+            event,
+            result,
+            state,
+            client,
+            arguments=arguments,
+            language=language,
+        )
+    return response
 
 
 async def _handle_card_operation_turn(
@@ -905,7 +1280,21 @@ async def _handle_card_operation_turn(
         return build_localized_response(
             event,
             state,
-            ResponseKey.ACTION_REFUSED,
+            _card_not_found_response_key(cards_resp.data),
+            ResponseType.WORKFLOW_UNAVAILABLE,
+            nlu_language=result.language,
+        )
+
+    if (
+        target_operation is Operation.REQUEST_CARD_CONTROL
+        and is_card_ref_non_debit(cards_resp.data, card_ref)
+    ):
+        clear_pending_control_state(state)
+        _complete_workflow(state)
+        return build_localized_response(
+            event,
+            state,
+            ResponseKey.CARD_CONTROL_DEBIT_ONLY,
             ResponseType.WORKFLOW_UNAVAILABLE,
             nlu_language=result.language,
         )
@@ -1513,6 +1902,7 @@ async def _process_turn_inner(
         result,
         state,
         allow_specialist_info_route=allow_specialist_info_route,
+        is_unblock_request=is_unblock_card_request(event.transcript),
     )
 
     # An explicit new non-KB topic switch or cancellation supersedes any suspended KB side-turn workflow.
@@ -1593,24 +1983,12 @@ async def _process_turn_inner(
             and state.pending_switch is not None
         ):
             switch_entities = dict(state.pending_switch.target_entities)
-            state.pending_switch = None
-            state.pending_action = None
-            state.card_suffix_turn_ids = []
-        operation, arguments = build_personal_banking_request(
-            result,
-            state,
-            initial_entities=switch_entities,
-        )
-        response = await submit_control_for_operation(
+        response = await _handle_personal_banking_query_turn(
             event,
             result,
             state,
             active_control_client,
-            operation=operation,
-            arguments=arguments,
-            origin_intent=Intent.PERSONAL_BANKING_QUERY,
-            response_type=ResponseType.PERSONAL_BANKING_QUERY,
-            workflow_step="submitting_personal_banking_query",
+            initial_entities=switch_entities,
         )
         return _finalize_frustration_state(
             event,

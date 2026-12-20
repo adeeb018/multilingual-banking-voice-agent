@@ -488,7 +488,7 @@ def test_6_section_c_refusal_on_credit_card_control_returns_localized_refusal(
         reply = AgentResponseEvent.model_validate(ws.receive_json())
 
         assert reply.response_type is ResponseType.WORKFLOW_UNAVAILABLE
-        assert "cannot complete" in reply.spoken_response.lower()
+        assert "only available for debit cards" in reply.spoken_response.lower()
         assert "done." not in reply.spoken_response.lower()
 
 

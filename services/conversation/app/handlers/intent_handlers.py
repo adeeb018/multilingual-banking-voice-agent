@@ -36,15 +36,16 @@ from app.handlers.escalation import (
     offer_escalation,
     reset_failure_counters,
 )
-from app.nlu.schemas import ConfirmationSignal, Intent, NLUResult
+from app.nlu.schemas import ConfirmationSignal, Intent, NLUResult, PersonalQueryType
 from app.response import ResponseKey, SupportedLanguage, banking_formatter, response_service
 from app.response.spoken_numbers import format_spoken_text
-from app.router.intent_router import RouteDecision, RouteTarget
+from app.router.intent_router import RouteDecision, RouteTarget, is_unblock_card_request
 from app.settings import settings
 from app.sanitization import (
     _ASCII_TRANSLATION,
     contains_credential_keyword,
     contains_explicit_credential,
+    extract_account_suffix,
     extract_card_suffix,
     is_ambiguous_four_digit_input,
     redact_mobile_numbers,
@@ -285,6 +286,121 @@ def match_card_ref_from_cards(
     if len(active_matches) == 1:
         return str(active_matches[0]["card_ref"]), "matched"
     return None, "ambiguous"
+
+
+def is_card_ref_non_debit(cards_data: Any, card_ref: str) -> bool:
+    """Return True when a matched card_ref in GET_CARDS is explicitly non-debit."""
+    if not isinstance(cards_data, dict):
+        return False
+    raw_cards = cards_data.get("cards")
+    if not isinstance(raw_cards, list):
+        return False
+    for item in raw_cards:
+        if isinstance(item, dict) and item.get("card_ref") == card_ref:
+            card_type = str(item.get("card_type", "")).strip().lower()
+            return bool(card_type) and card_type != "debit"
+    return False
+
+
+_ACCOUNT_TYPE_SYNONYMS: dict[str, frozenset[str]] = {
+    "savings": frozenset({"savings"}),
+    "current": frozenset({"current", "checking"}),
+    "checking": frozenset({"checking", "current"}),
+}
+
+
+def extract_account_type_hint(text: str) -> str | None:
+    """Deterministically detect an account type keyword in multilingual transcripts."""
+    lowered = text.lower()
+    if any(
+        token in lowered
+        for token in ("savings", "saving", "bachat", "सेविंग्स", "बचत", "സേവിംഗ്സ്")
+    ):
+        return "SAVINGS"
+    if any(
+        token in lowered
+        for token in ("current", "checking", "chalu", "करंट", "चालू", "കറന്റ്")
+    ):
+        return "CURRENT"
+    return None
+
+
+def format_account_selection_options(accounts: list[dict[str, Any]]) -> str:
+    """Format safe account options using only account_type and masked_account_no."""
+    labels: list[str] = []
+    for item in accounts:
+        acct_type = str(item.get("account_type", "")).strip()
+        masked_no = str(item.get("masked_account_no", "")).strip()
+        if acct_type and masked_no:
+            labels.append(f"{acct_type.title()} ({masked_no})")
+        elif masked_no:
+            labels.append(masked_no)
+        elif acct_type:
+            labels.append(acct_type.title())
+    return ", ".join(labels)
+
+
+def match_account_ref_from_summary(
+    summary_data: Any,
+    *,
+    account_type: str | None = None,
+    last4: str | None = None,
+) -> tuple[str | None, str, list[dict[str, Any]]]:
+    """Match a unique Section C opaque `account_ref` from a GET_ACCOUNTS_SUMMARY payload."""
+    if not isinstance(summary_data, dict):
+        return None, "not_found", []
+    raw_accounts = summary_data.get("accounts")
+    if not isinstance(raw_accounts, list):
+        return None, "not_found", []
+
+    valid_accounts: list[dict[str, Any]] = [
+        item
+        for item in raw_accounts
+        if isinstance(item, dict)
+        and isinstance(item.get("account_ref"), str)
+        and item["account_ref"].strip()
+    ]
+    if not valid_accounts:
+        return None, "not_found", []
+
+    expected_type = (
+        account_type.strip().lower()
+        if isinstance(account_type, str)
+        and account_type.strip()
+        and account_type.strip().upper() != "UNKNOWN"
+        else None
+    )
+    expected_last4 = (
+        last4.strip()
+        if isinstance(last4, str) and last4.strip()
+        else None
+    )
+    type_aliases = (
+        _ACCOUNT_TYPE_SYNONYMS.get(expected_type, frozenset({expected_type}))
+        if expected_type is not None
+        else None
+    )
+
+    matches: list[dict[str, Any]] = []
+    for item in valid_accounts:
+        if type_aliases is not None:
+            item_type = str(item.get("account_type", "")).strip().lower()
+            if not item_type or not any(
+                alias == item_type or alias in item_type or item_type in alias
+                for alias in type_aliases
+            ):
+                continue
+        if expected_last4 is not None:
+            masked_no = str(item.get("masked_account_no", "")).strip()
+            if len(masked_no) < 4 or masked_no[-4:] != expected_last4:
+                continue
+        matches.append(item)
+
+    if not matches:
+        return None, "not_found", valid_accounts
+    if len(matches) == 1:
+        return str(matches[0]["account_ref"]), "matched", matches
+    return None, "ambiguous", matches
 
 
 def _preferred_response_language(
@@ -572,8 +688,57 @@ def apply_non_auth_control_response(
                 response_type=ResponseType.MISSING_INFORMATION,
             )
 
+        if (
+            ctrl_resp.error_code == "account_ref_required"
+            and origin_intent is Intent.PERSONAL_BANKING_QUERY
+        ):
+            saved_entities = dict(state.entities)
+            saved_entities.setdefault("personal_query_type", PersonalQueryType.TRANSACTIONS.value)
+            if (
+                "count" in arguments
+                and isinstance(arguments["count"], int)
+                and not isinstance(arguments["count"], bool)
+                and "transaction_count" not in saved_entities
+            ):
+                saved_entities["transaction_count"] = arguments["count"]
+            clear_pending_control_state(state)
+            state.current_intent = origin_intent.value
+            state.current_step = "selecting_account"
+            state.entities = saved_entities
+            prompt = response_service.get_response(
+                ResponseKey.ASK_ACCOUNT_TYPE_OR_LAST_FOUR,
+                language,
+            )
+            return build_text_response(
+                event,
+                state,
+                text=prompt.text,
+                language=prompt.language,
+                response_type=ResponseType.MISSING_INFORMATION,
+            )
+
+        handoff_reason = derive_handoff_reason(state, explicit_reason="fraud")
         clear_pending_control_state(state)
         _complete_workflow(state)
+        if ctrl_resp.error_code == "card_lookup_locked":
+            if can_offer_proactive_escalation(state, force=True):
+                offer_escalation(state, reason=handoff_reason)
+                locked_prompt = response_service.get_response(
+                    ResponseKey.CARD_LOOKUP_LOCKED,
+                    language,
+                )
+            else:
+                locked_prompt = response_service.get_response(
+                    ResponseKey.CARD_LOOKUP_LOCKED_NO_OFFER,
+                    language,
+                )
+            return build_text_response(
+                event,
+                state,
+                text=locked_prompt.text,
+                language=locked_prompt.language,
+                response_type=ResponseType.WORKFLOW_UNAVAILABLE,
+            )
         if ctrl_resp.error_code == "verification_locked":
             state.verification_locked = True
             if can_offer_proactive_escalation(state, force=True):
@@ -739,6 +904,16 @@ def collect_card_operation_inputs(
                 state.entities["card_last4"] = extracted_suffix
 
     card_type = state.entities.get("card_type")
+    if origin_intent is Intent.CARD_CONTROL and card_type == "CREDIT":
+        clear_pending_control_state(state)
+        _complete_workflow(state)
+        return _response(
+            event,
+            result,
+            state,
+            ResponseKey.CARD_CONTROL_DEBIT_ONLY,
+            ResponseType.WORKFLOW_UNAVAILABLE,
+        )
     if card_type == "PREPAID":
         clear_pending_control_state(state)
         _complete_workflow(state)
@@ -812,18 +987,29 @@ def build_personal_banking_request(
     state: ConversationState,
     *,
     initial_entities: dict[str, Any] | None = None,
-) -> tuple[Operation, dict[str, Any]]:
+) -> tuple[Operation | None, dict[str, Any]]:
     """Map PERSONAL_BANKING_QUERY entities to the corresponding Section C Operation."""
     merged = dict(initial_entities) if initial_entities else {}
+    preserving_tx_selection = state.current_step == "selecting_account"
+    if preserving_tx_selection:
+        for key, value in state.entities.items():
+            if value is not None and value != "UNKNOWN":
+                merged.setdefault(key, value)
     for key, value in result.entities.model_dump(mode="json", exclude_none=True).items():
-        if value != "UNKNOWN":
-            merged[key] = value
+        if value == "UNKNOWN":
+            continue
+        if preserving_tx_selection and key == "personal_query_type":
+            continue
+        merged[key] = value
+    if preserving_tx_selection:
+        merged["personal_query_type"] = PersonalQueryType.TRANSACTIONS.value
     state.entities = merged
     query_type = merged.get("personal_query_type")
-    operation = _PERSONAL_OPERATION_BY_QUERY_TYPE.get(
-        str(query_type) if query_type is not None else "ACCOUNTS_SUMMARY",
-        Operation.GET_ACCOUNTS_SUMMARY,
-    )
+    if query_type is None:
+        return None, {}
+    operation = _PERSONAL_OPERATION_BY_QUERY_TYPE.get(str(query_type))
+    if operation is None:
+        return None, {}
     arguments: dict[str, Any] = {}
     if operation is Operation.GET_TRANSACTIONS:
         tx_count = merged.get("transaction_count")
@@ -1154,11 +1340,16 @@ def _handle_new_intent(
             state,
         )
     if decision.target == RouteTarget.OTHER_BANKING_ACTION:
+        unsupported_key = (
+            ResponseKey.CARD_UNBLOCK_UNSUPPORTED
+            if is_unblock_card_request(event.transcript)
+            else ResponseKey.WORKFLOW_UNAVAILABLE
+        )
         response = _response(
             event,
             result,
             state,
-            ResponseKey.WORKFLOW_UNAVAILABLE,
+            unsupported_key,
             ResponseType.OTHER_BANKING_ACTION,
         )
         _complete_workflow(state)

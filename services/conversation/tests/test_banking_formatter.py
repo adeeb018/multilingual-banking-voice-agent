@@ -402,7 +402,12 @@ def test_action_outcomes_and_human_handoff_rules() -> None:
         ControlResponse(status=ControlStatus.REFUSED, error_code="no_change", message="Already set."),
         "en",
     )
-    assert "cannot complete" in refused.text.lower()
+    assert "already set" in refused.text.lower()
+    generic_refused = banking_formatter.format_action_outcome(
+        ControlResponse(status=ControlStatus.REFUSED, error_code="operation_not_allowed", message="Refused."),
+        "en",
+    )
+    assert "cannot complete" in generic_refused.text.lower()
 
     failed = banking_formatter.format_action_outcome(
         ControlResponse(status=ControlStatus.FAILED, error_code="bank_unavailable"),

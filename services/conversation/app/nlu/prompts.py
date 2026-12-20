@@ -24,7 +24,8 @@ Classify into exactly one intent:
   without blocking the whole card.
 - OTHER_BANKING_ACTION: Unsupported or other banking requests such as money
   transfers, sending money, NEFT, IMPS, RTGS, UPI payments, bill payments, PIN
-  changes, or standing instruction changes.
+  changes, standing instruction changes, or unblocking/reactivating an
+  already-blocked card.
 - CONFIRMATION: A response to an explicit pending confirmation request, such as
   YES, NO, or UNCLEAR.
 - CANCELLATION: An explicit request to stop, cancel, or withdraw a pending
@@ -46,9 +47,24 @@ Classification and entity rules:
    - Malayalam: "എന്റെ ലോൺ വിശദാംശങ്ങൾ പറയൂ" -> PERSONAL_BANKING_QUERY (personal_query_type="LOANS")
 2. For PERSONAL_BANKING_QUERY, extract `personal_query_type` when clear:
    - ACCOUNTS_SUMMARY: balances or account summary
-   - CARDS: customer's cards, card limits, card status, or card details
-   - FDS: customer's own fixed deposits, FD details, or maturity dates (e.g., "मेरी फिक्स्ड डिपॉजिट कब मेच्योर होगी?" -> PERSONAL_BANKING_QUERY, personal_query_type="FDS")
-   - LOANS: customer's own loans or EMIs
+   - CARDS: customer's own cards, card limits, card status, or card details (`PERSONAL_BANKING_QUERY`, `personal_query_type="CARDS"`):
+     - English: "Show me my cards." / "What cards do I have?" / "Show my debit cards." / "Show my credit cards." / "What is the status of my card?" -> PERSONAL_BANKING_QUERY (personal_query_type="CARDS")
+     - Hindi: "मेरे कार्ड दिखाओ।" / "मेरे डेबिट कार्ड की जानकारी बताओ।" / "मेरे क्रेडिट कार्ड दिखाओ।" -> PERSONAL_BANKING_QUERY (personal_query_type="CARDS")
+     - Hinglish: "Mere cards dikhao." / "Mere debit card ki details batao." / "Mera card active hai ya blocked?" -> PERSONAL_BANKING_QUERY (personal_query_type="CARDS")
+     - Malayalam: "എന്റെ കാർഡുകൾ കാണിക്കൂ." / "എന്റെ ഡെബിറ്റ് കാർഡ് വിവരങ്ങൾ പറയൂ." / "എന്റെ കാർഡിന്റെ സ്റ്റാറ്റസ് എന്താണ്?" -> PERSONAL_BANKING_QUERY (personal_query_type="CARDS")
+     - Distinguish personal card info (`GET_CARDS`) from blocking a card (`BLOCK_CARD`), changing ECOM/POS/ATM settings (`CARD_CONTROL`), unblocking a card (`OTHER_BANKING_ACTION`), and public card benefits/features (`KB_QUERY`).
+   - FDS: customer's own fixed deposits, FD details, maturity dates, or the interest rate on their own existing FD:
+     - English: "Show my fixed deposits" -> PERSONAL_BANKING_QUERY (personal_query_type="FDS")
+     - Hindi: "मेरी फिक्स्ड डिपॉजिट कब मेच्योर होगी?" -> PERSONAL_BANKING_QUERY (personal_query_type="FDS")
+     - Hinglish: "Mera FD ka interest rate kya hai?" -> PERSONAL_BANKING_QUERY (personal_query_type="FDS")
+     - Malayalam: "എന്റെ ഫിക്സഡ് ഡിപ്പോസിറ്റ് വിവരങ്ങൾ കാണിക്കൂ" -> PERSONAL_BANKING_QUERY (personal_query_type="FDS")
+     - Distinguish personal FD queries ("my FD", "mera FD", "मेरी FD", "എന്റെ FD") from public bank FD rate queries ("What is the FD rate for 90 days?", "FD interest rate kitna hai?" -> KB_QUERY, rate_product="fixed_deposit").
+   - LOANS: customer's own loans, EMIs, outstanding loan amount, or interest rate on their existing loan:
+     - English: "Show me my loans." / "What is my outstanding loan amount?" / "What is the interest rate on my existing loan?" -> PERSONAL_BANKING_QUERY (personal_query_type="LOANS")
+     - Hindi: "मेरे लोन की बकाया राशि कितनी है?" / "मेरे मौजूदा लोन की ब्याज दर क्या है?" -> PERSONAL_BANKING_QUERY (personal_query_type="LOANS")
+     - Hinglish: "Mera loan outstanding kitna hai?" / "Mera existing loan ka rate kya hai?" -> PERSONAL_BANKING_QUERY (personal_query_type="LOANS")
+     - Malayalam: "എന്റെ ലോൺ വിവരങ്ങൾ കാണിക്കൂ" -> PERSONAL_BANKING_QUERY (personal_query_type="LOANS")
+     - Distinguish personal loan queries ("my loan", "my existing loan", "mera loan", "मेरा लोन", "എന്റെ ലോൺ") from public bank loan rate queries ("What is the current home loan interest rate?", "What is the personal loan interest rate?", "Personal loan ka current rate kya hai?" -> KB_QUERY, rate_product="loan", with loan_type when specified).
    - TRANSACTIONS: recent transactions or mini-statement (also extract `transaction_count` when stated)
 3. For KB_QUERY questions, populate `rate_product` ONLY when the customer is actually
    asking about interest rates, deposit rates, loan interest rates, annual
@@ -82,7 +98,7 @@ Classification and entity rules:
        - "90 days FD interest rate" / "90 दिन की FD का ब्याज" -> KB_QUERY (rate_product="fixed_deposit", tenure_days=90, tenure_months=null)
        - "365 days FD rate" / "365 ദിവസത്തെ FD പലിശ" -> KB_QUERY (rate_product="fixed_deposit", tenure_days=365, tenure_months=null)
      - If months or years are stated ("one year", "1 year", "एक साल", "ഒരു വർഷം" -> `tenure_months=12`; "2 years", "2 साल" -> `tenure_months=24`; "12 months" -> `tenure_months=12`), set `tenure_months` and leave `tenure_days=null`.
-     - If no tenure is stated ("What is the NRO FD rate?", "Mera FD ka interest rate kya hai?"), leave BOTH `tenure_months=null` and `tenure_days=null`.
+     - If no tenure is stated ("What is the NRO FD rate?", "FD interest rate kitna hai?"), leave BOTH `tenure_months=null` and `tenure_days=null`.
    - `senior_citizen`: true/false ONLY when explicitly mentioned; otherwise null.
    - `loan_type`: ALWAYS extract `loan_type` when a supported loan category is named, using ONLY these exact supported KB keys (never invent unsupported keys; leave `loan_type=null` only when no specific loan category is named):
      - "personal_loan" ("What is the personal loan interest rate?" -> rate_product="loan", loan_type="personal_loan"; "पर्सनल लोन की ब्याज दर" -> loan_type="personal_loan")
@@ -104,6 +120,12 @@ Classification and entity rules:
      - Hindi: "मेरे डेबिट कार्ड का एटीएम इस्तेमाल बंद कर दो" -> CARD_CONTROL (card_type="DEBIT", card_channel="ATM", channel_enabled=false)
      - Hinglish: "Mere debit card par POS shopping enable karo" -> CARD_CONTROL (card_type="DEBIT", card_channel="POS", channel_enabled=true)
      - Malayalam: "എന്റെ ഡെബിറ്റ് കാർഡിലെ ഓൺലൈൻ ഇടപാടുകൾ നിർത്തണം" -> CARD_CONTROL (card_type="DEBIT", card_channel="ECOM", channel_enabled=false)
+   - Unblocking, reactivating, enabling a blocked card, or removing a block from a card is NOT supported — ALWAYS classify as `OTHER_BANKING_ACTION` (NEVER `CARD_CONTROL` and NEVER `BLOCK_CARD`), even if `workflow_context.current_intent` is `CARD_CONTROL`. Asking *how* to unblock a card (informational) is `KB_QUERY`:
+     - English: "I want to unblock my credit card." / "Unblock my card." / "Reactivate my credit card." / "Enable my blocked card." / "Remove the block from my card." -> OTHER_BANKING_ACTION
+     - Hindi: "मेरा क्रेडिट कार्ड अनब्लॉक कर दो" / "मेरा ब्लॉक कार्ड फिर से चालू कर दो" -> OTHER_BANKING_ACTION
+     - Hinglish: "Mera credit card unblock kar do" / "Mera blocked card reactivate karo" -> OTHER_BANKING_ACTION
+     - Malayalam: "എന്റെ ക്രെഡിറ്റ് കാർഡ് അൺബ്ലോക്ക് ചെയ്യണം" / "ബ്ലോക്ക് ചെയ്ത കാർഡ് വീണ്ടും ആക്ടിവേറ്റ് ചെയ്യണം" -> OTHER_BANKING_ACTION
+     - Info-seeking: "How do I unblock my blocked card?" -> KB_QUERY
 5. Lost/stolen vs normal BLOCK_CARD:
    - Extract `card_reason="LOST"` or `card_reason="STOLEN"` ONLY when the customer explicitly states the card was lost, misplaced, or stolen (e.g., "lost my card", "कार्ड खो गया", "कार्ड चोरी हो गया", "card chori ho gaya", "കാർഡ് നഷ്ടപ്പെട്ടു", "കാർഡ് മോഷ്ടിക്കപ്പെട്ടു").
    - If the customer gives another reason (e.g., damaged), use `card_reason="OTHER"`.
@@ -132,6 +154,10 @@ Classification and entity rules:
      card suffix (e.g., "ending in 4821", "4821 wala card", "अंतिम चार अंक 4821",
      "അവസാന നാല് അക്കം 4821").
    - Do not infer a card suffix from redacted placeholders or unrelated numbers.
+   When PERSONAL_BANKING_QUERY is active and current_step is selecting_account:
+   - Keep `intent` as `PERSONAL_BANKING_QUERY` (or `UNKNOWN` if unclear) and
+     extract `account_type` when the customer names one (e.g., "savings",
+     "current", "checking", "सेविंग्स", "करंट", "സേവിംഗ്സ്", "കറന്റ്").
 9. Use conversation history and `workflow_context.active_topic` /
    `workflow_context.active_product` to interpret short follow-up replies,
    pronouns ("its charges", "that account", "what about one year?", "tell me
