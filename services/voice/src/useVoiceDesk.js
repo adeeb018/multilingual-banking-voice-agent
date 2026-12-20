@@ -1,4 +1,4 @@
-import { spokenAccountSuffix, spokenMobileNumber } from './services/spokenIdentification.js'
+import { spokenAccountSuffix, spokenCardSuffix, spokenMobileNumber } from './services/spokenIdentification.js'
 import { canOpenControlKeypad, requestsVerification } from './services/verificationPrompt.js'
 import { endControlSession, startControlSession, verifyControlPin } from './services/controlClient.js'
 import { useEffect, useRef, useState } from 'react'
@@ -41,7 +41,7 @@ export default function useVoiceDesk() {
   const [sample, setSample] = useState('')
   const [seconds, setSeconds] = useState(0)
   const audio = useRef(null)
-  const rt = useRef({ bank: initialBank(), session: 0, status: 'idle', pin: '', sequence: 0, awaitingMobile: false, awaitingAccountSelection: false, activeTurnId: null, kbWaiting: null }).current
+  const rt = useRef({ bank: initialBank(), session: 0, status: 'idle', pin: '', sequence: 0, awaitingMobile: false, awaitingAccountSelection: false, awaitingCardSelection: false, activeTurnId: null, kbWaiting: null }).current
   if (!rt.kbWaiting) {
     rt.kbWaiting = createKbWaitingController({
       isOffline: () => latest.current.offline,
@@ -168,6 +168,7 @@ export default function useVoiceDesk() {
     stopSpeech(false)
     rt.awaitingMobile = reply.response_type === 'identification_required'
     rt.awaitingAccountSelection = reply.response_type === 'account_selection_required'
+    rt.awaitingCardSelection = reply.response_type === 'card_selection_required'
     if (requestOnlyPin && rt.controlId && requestsVerification(reply) && canOpenControlKeypad(rt.controlStatus, true, true)) {
       setVerificationPrompt(true, reply.turn_id)
     }
@@ -198,16 +199,18 @@ export default function useVoiceDesk() {
       language: event.language_code,
       bargeIn: Boolean(interruption),
     })
-    // Keep the raw mobile or account suffix out of React state, the inspector, and the audit feed.
+    // Keep the raw mobile, account suffix, or card suffix out of React state, the inspector, and the audit feed.
     const mobile = spokenMobileNumber(event.transcript, rt.awaitingMobile)
     const accountSuffix = spokenAccountSuffix(event.transcript, rt.awaitingAccountSelection)
+    const cardSuffix = spokenCardSuffix(event.transcript, rt.awaitingCardSelection)
     rt.awaitingMobile = false
     rt.awaitingAccountSelection = false
+    rt.awaitingCardSelection = false
     rt.activeTurnId = String(id)
     phase('waiting')
     try {
       if (!rt.conversation) throw new Error('Section B is disconnected. End the call and reconnect.')
-      const forwardedTranscript = mobile ?? accountSuffix
+      const forwardedTranscript = mobile ?? accountSuffix ?? cardSuffix
       const replyPending = rt.conversation.send(
         forwardedTranscript ? { ...packet, transcript: forwardedTranscript } : packet
       )
@@ -413,6 +416,7 @@ export default function useVoiceDesk() {
     rt.verificationTurnId = null
     rt.awaitingMobile = false
     rt.awaitingAccountSelection = false
+    rt.awaitingCardSelection = false
     rt.activeTurnId = null
     rt.kbWaiting?.reset()
     rt.pinRequested = false

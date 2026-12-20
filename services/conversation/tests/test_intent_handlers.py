@@ -104,7 +104,7 @@ def test_block_card_handler_requests_missing_information_without_action() -> Non
 
     response = handle_route(decision, make_event("Block my debit card"), result, state)
 
-    assert response.response_type == "missing_information"
+    assert response.response_type == "card_selection_required"
     assert "last four digits" in response.spoken_response
     assert state.current_intent == "BLOCK_CARD"
     assert state.current_step == "selecting_card"

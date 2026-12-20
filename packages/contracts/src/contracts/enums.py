@@ -45,6 +45,7 @@ class ResponseType(StrEnum):
     MISSING_INFORMATION = "missing_information"
     IDENTIFICATION_REQUIRED = "identification_required"
     ACCOUNT_SELECTION_REQUIRED = "account_selection_required"
+    CARD_SELECTION_REQUIRED = "card_selection_required"
     VERIFICATION_REQUIRED = "verification_required"
     WORKFLOW_UNAVAILABLE = "workflow_unavailable"
     KB_QUERY = "kb_query"

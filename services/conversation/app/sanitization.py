@@ -320,19 +320,62 @@ def _strip_credentials(text: str) -> str:
     return text
 
 
-def extract_card_suffix(text: str) -> str | None:
-    """Deterministically extract a 4-digit card suffix only from explicit multilingual phrases.
+_CARD_SELECTION_PHRASE_PATTERNS = (
+    # English: "credit card 4821", "debit card 4821", "card 4821", "the 4821 one", "4821 card"
+    re.compile(
+        rf"\b(?:(?:debit|credit|prepaid)\s+)?card\s+{_FOUR_DIGITS}",
+        flags=re.IGNORECASE,
+    ),
+    re.compile(
+        rf"\bthe\s+{_FOUR_DIGITS}\s+one\b",
+        flags=re.IGNORECASE,
+    ),
+    re.compile(
+        rf"(?<!{_DIGIT_CHAR}){_FOUR_DIGITS}\s+(?:card|one)\b",
+        flags=re.IGNORECASE,
+    ),
+)
 
-    Bare four-digit numbers, credentials, and digits inside full card/account numbers
-    are rejected and never extracted.
+
+def _extract_bare_or_spaced_four_digits(text: str) -> str | None:
+    bare_match = _BARE_OR_SPACED_FOUR_DIGITS_RE.fullmatch(text)
+    if not bare_match:
+        return None
+    raw = bare_match.group(1) or bare_match.group(2) or ""
+    digits = re.sub(r"\s+", "", raw).translate(_ASCII_TRANSLATION)
+    return digits if len(digits) == 4 else None
+
+
+def extract_card_suffix(
+    text: str,
+    *,
+    allow_bare_four_digits: bool = False,
+) -> str | None:
+    """Deterministically extract a 4-digit card suffix from safe card-suffix phrases.
+
+    When ``allow_bare_four_digits`` is False (default), bare four-digit numbers
+    and unlabeled phrases are rejected; only explicit multilingual card-suffix
+    phrases are extracted. Credentials and digits inside full card/account
+    numbers are always rejected.
     """
-    if is_ambiguous_four_digit_input(text):
+    if contains_credential_keyword(text) or contains_explicit_credential(text):
+        return None
+    if allow_bare_four_digits:
+        bare_digits = _extract_bare_or_spaced_four_digits(text)
+        if bare_digits is not None:
+            return bare_digits
+    elif is_ambiguous_four_digit_input(text):
         return None
     scrubbed = _strip_credentials(text)
     for pattern in _CARD_SUFFIX_PATTERNS:
         match = pattern.search(scrubbed)
         if match:
             return match.group(1).translate(_ASCII_TRANSLATION)
+    if allow_bare_four_digits:
+        for pattern in _CARD_SELECTION_PHRASE_PATTERNS:
+            match = pattern.search(scrubbed)
+            if match:
+                return match.group(1).translate(_ASCII_TRANSLATION)
     return None
 
 
@@ -386,12 +429,9 @@ def extract_account_suffix(
     if contains_credential_keyword(text) or contains_explicit_credential(text):
         return None
     if allow_bare_four_digits:
-        bare_match = _BARE_OR_SPACED_FOUR_DIGITS_RE.fullmatch(text)
-        if bare_match:
-            raw = bare_match.group(1) or bare_match.group(2) or ""
-            digits = re.sub(r"\s+", "", raw).translate(_ASCII_TRANSLATION)
-            if len(digits) == 4:
-                return digits
+        bare_digits = _extract_bare_or_spaced_four_digits(text)
+        if bare_digits is not None:
+            return bare_digits
     elif is_ambiguous_four_digit_input(text):
         return None
     card_like = extract_card_suffix(text)

@@ -524,7 +524,7 @@ async def retry_pending_control_request(
                         event,
                         state,
                         ResponseKey.ASK_CARD_TYPE_OR_LAST_FOUR,
-                        ResponseType.MISSING_INFORMATION,
+                        ResponseType.CARD_SELECTION_REQUIRED,
                     )
                 _complete_workflow(state)
                 return build_localized_event_response(
@@ -1296,7 +1296,7 @@ async def _handle_card_operation_turn(
                 event,
                 state,
                 ResponseKey.ASK_CARD_TYPE_OR_LAST_FOUR,
-                ResponseType.MISSING_INFORMATION,
+                ResponseType.CARD_SELECTION_REQUIRED,
                 nlu_language=result.language,
             )
         clear_pending_control_state(state)

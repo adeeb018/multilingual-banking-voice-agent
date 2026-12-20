@@ -79,6 +79,7 @@ _DECISION_BY_RESPONSE_TYPE: dict[ResponseType, Decision] = {
     ResponseType.MISSING_INFORMATION: Decision.CLARIFY,
     ResponseType.IDENTIFICATION_REQUIRED: Decision.CLARIFY,
     ResponseType.ACCOUNT_SELECTION_REQUIRED: Decision.CLARIFY,
+    ResponseType.CARD_SELECTION_REQUIRED: Decision.CLARIFY,
     ResponseType.VERIFICATION_REQUIRED: Decision.CLARIFY,
     ResponseType.WORKFLOW_UNAVAILABLE: Decision.WORKFLOW_UNAVAILABLE,
     ResponseType.KB_QUERY: Decision.KB_QUERY,
@@ -797,7 +798,7 @@ def apply_non_auth_control_response(
                 state,
                 text=prompt.text,
                 language=prompt.language,
-                response_type=ResponseType.MISSING_INFORMATION,
+                response_type=ResponseType.CARD_SELECTION_REQUIRED,
             )
 
         if (
@@ -988,18 +989,20 @@ def collect_card_operation_inputs(
     state.current_intent = origin_intent.value
 
     if not _has_entity(state, "card_last4") and prior_step != "resuming_after_identification":
-        bare_four_digits = (
+        allow_bare = (
             prior_step == "selecting_card"
             and origin_intent in {Intent.BLOCK_CARD, Intent.CARD_CONTROL}
-            and is_ambiguous_four_digit_input(event.transcript)
         )
-        has_credential_issue = contains_credential_keyword(event.transcript) or (
-            contains_explicit_credential(event.transcript)
-            and extract_card_suffix(event.transcript) is None
+        extracted_suffix = extract_card_suffix(
+            event.transcript,
+            allow_bare_four_digits=allow_bare,
         )
-        if has_credential_issue or (
-            is_ambiguous_four_digit_input(event.transcript) and not bare_four_digits
-        ):
+        has_credential_issue = (
+            contains_credential_keyword(event.transcript)
+            or (contains_explicit_credential(event.transcript) and extracted_suffix is None)
+            or (is_ambiguous_four_digit_input(event.transcript) and extracted_suffix is None)
+        )
+        if has_credential_issue:
             state.current_step = "selecting_card"
             return _response(
                 event,
@@ -1008,12 +1011,8 @@ def collect_card_operation_inputs(
                 ResponseKey.SECURITY_WARNING,
                 ResponseType.MISSING_INFORMATION,
             )
-        if bare_four_digits:
-            state.entities["card_last4"] = event.transcript.strip().translate(_ASCII_TRANSLATION)
-        else:
-            extracted_suffix = extract_card_suffix(event.transcript)
-            if extracted_suffix is not None:
-                state.entities["card_last4"] = extracted_suffix
+        if extracted_suffix is not None:
+            state.entities["card_last4"] = extracted_suffix
 
     card_type = state.entities.get("card_type")
     if origin_intent is Intent.CARD_CONTROL and card_type == "CREDIT":
@@ -1047,7 +1046,7 @@ def collect_card_operation_inputs(
                 result,
                 state,
                 ResponseKey.ASK_CARD_TYPE_OR_LAST_FOUR,
-                ResponseType.MISSING_INFORMATION,
+                ResponseType.CARD_SELECTION_REQUIRED,
             )
         if not is_lost_or_stolen and not _has_entity(state, "card_last4"):
             state.current_step = "selecting_card"
@@ -1056,7 +1055,7 @@ def collect_card_operation_inputs(
                 result,
                 state,
                 ResponseKey.ASK_CARD_LAST_FOUR,
-                ResponseType.MISSING_INFORMATION,
+                ResponseType.CARD_SELECTION_REQUIRED,
             )
         return None
 
@@ -1089,7 +1088,7 @@ def collect_card_operation_inputs(
             result,
             state,
             ResponseKey.ASK_CARD_LAST_FOUR,
-            ResponseType.MISSING_INFORMATION,
+            ResponseType.CARD_SELECTION_REQUIRED,
         )
     return None
 
@@ -1554,7 +1553,10 @@ def _collect_card_selection_entities(
         )
 
     if not _has_entity(state, "card_last4"):
-        extracted_suffix = extract_card_suffix(event.transcript)
+        extracted_suffix = extract_card_suffix(
+            event.transcript,
+            allow_bare_four_digits=(state.current_step == "selecting_card"),
+        )
         if extracted_suffix is not None:
             state.entities["card_last4"] = extracted_suffix
 
@@ -1565,7 +1567,7 @@ def _collect_card_selection_entities(
             result,
             state,
             ResponseKey.ASK_CARD_TYPE_OR_LAST_FOUR,
-            ResponseType.MISSING_INFORMATION,
+            ResponseType.CARD_SELECTION_REQUIRED,
         )
     if not _has_entity(state, "card_last4"):
         state.current_step = "selecting_card"
@@ -1574,7 +1576,7 @@ def _collect_card_selection_entities(
             result,
             state,
             ResponseKey.ASK_CARD_LAST_FOUR,
-            ResponseType.MISSING_INFORMATION,
+            ResponseType.CARD_SELECTION_REQUIRED,
         )
     return None
 
@@ -1707,19 +1709,50 @@ def _response(
     )
 
 
+_INPUT_LANGUAGE_ALIASES = {
+    "en": "en",
+    "hi": "hi",
+    "hinglish": "hinglish",
+    "ml": "ml",
+    "ml-en": "ml",
+}
+
+
+def _normalize_supported_language(raw_language: object) -> str | None:
+    """Map supported language codes (including ml-en and BCP-47 tags) to canonical codes."""
+    if not isinstance(raw_language, str):
+        return None
+    cleaned = raw_language.strip().lower().replace("_", "-")
+    if not cleaned:
+        return None
+    if cleaned in _INPUT_LANGUAGE_ALIASES:
+        return _INPUT_LANGUAGE_ALIASES[cleaned]
+    base = cleaned.split("-", 1)[0]
+    return _INPUT_LANGUAGE_ALIASES.get(base)
+
+
 def _preferred_language(
     nlu_language: object,
     detected_language: str,
     fallback_language: str = "en",
 ) -> str:
-    supported = {language.value for language in SupportedLanguage}
-    if isinstance(nlu_language, str) and nlu_language in supported:
-        return nlu_language
-    if detected_language in supported:
-        return detected_language
-    if fallback_language in supported:
-        return fallback_language
-    return "en"
+    has_explicit_language = False
+    if isinstance(nlu_language, str) and nlu_language.strip():
+        has_explicit_language = True
+        normalized_nlu = _normalize_supported_language(nlu_language)
+        if normalized_nlu is not None:
+            return normalized_nlu
+    if isinstance(detected_language, str) and detected_language.strip():
+        cleaned_detected = detected_language.strip().lower()
+        if cleaned_detected not in {"unknown", "und"}:
+            has_explicit_language = True
+        normalized_detected = _normalize_supported_language(detected_language)
+        if normalized_detected is not None:
+            return normalized_detected
+    if has_explicit_language:
+        return "en"
+    normalized_fallback = _normalize_supported_language(fallback_language)
+    return normalized_fallback if normalized_fallback is not None else "en"
 
 
 def _handle_workflow_switch_confirmation(

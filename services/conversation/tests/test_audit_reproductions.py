@@ -787,7 +787,7 @@ def test_workflow_switch_rejection_restores_previous_workflow_and_entities(
     }
 
     rejected = asyncio.run(process_turn(to_user_event("audit-switch-reject", "t2", "No"), state))
-    assert rejected.response_type == "missing_information"
+    assert rejected.response_type == "card_selection_required"
     assert state.pending_switch is None
     assert state.current_intent == "BLOCK_CARD"
     assert state.current_step == "selecting_card"

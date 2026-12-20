@@ -85,7 +85,7 @@ def test_new_block_card_intent_enters_selection_workflow(
     response = asyncio.run(process_turn(make_event("Block my debit card"), state))
 
     assert len(calls) == 1
-    assert response.response_type == "missing_information"
+    assert response.response_type == "card_selection_required"
     assert state.current_intent == "BLOCK_CARD"
     assert state.current_step == "selecting_card"
     assert state.entities == {"card_type": "DEBIT"}
@@ -109,7 +109,7 @@ def test_next_turn_continues_active_workflow_with_contextual_entity(
         process_turn(make_event("The one ending in 4821", "turn-2"), state)
     )
 
-    assert first.response_type == "missing_information"
+    assert first.response_type == "card_selection_required"
     assert second.response_type == "workflow_unavailable"
     assert "No changes have been made" in second.spoken_response
     assert state.current_intent == "BLOCK_CARD"
@@ -258,7 +258,7 @@ def test_no_rejects_switch_and_restores_previous_workflow(monkeypatch: pytest.Mo
     asyncio.run(process_turn(make_event("What is my account balance?", "turn-2"), state))
     response = asyncio.run(process_turn(make_event("No", "turn-3"), state))
 
-    assert response.response_type == "missing_information"
+    assert response.response_type == "card_selection_required"
     assert state.current_intent == "BLOCK_CARD"
     assert state.current_step == "selecting_card"
     assert state.entities == {"card_type": "DEBIT"}
@@ -318,7 +318,7 @@ def test_cancellation_during_switch_restores_previous_workflow(monkeypatch: pyte
     asyncio.run(process_turn(make_event("What is my account balance?", "turn-2"), state))
     response = asyncio.run(process_turn(make_event("Cancel", "turn-3"), state))
 
-    assert response.response_type == "missing_information"
+    assert response.response_type == "card_selection_required"
     assert state.pending_switch is None
     assert state.current_intent == "BLOCK_CARD"
     assert state.entities == {"card_type": "DEBIT"}
@@ -397,8 +397,8 @@ def test_ambiguous_four_digits_during_card_selection_clarifies_without_calling_p
 
     decision = route_intent(result, state)
     response = handle_route(decision, make_event("4821"), result, state)
-    assert response.response_type == "missing_information"
-    assert "card_last4" not in state.entities
+    assert response.response_type == "workflow_unavailable"
+    assert state.entities["card_last4"] == "4821"
 
 
 def test_pin_entered_during_card_selection_returns_security_warning_and_redacts(

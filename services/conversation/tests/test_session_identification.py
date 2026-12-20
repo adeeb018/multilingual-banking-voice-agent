@@ -803,7 +803,7 @@ def test_verification_locked_does_not_block_card_block_workflow(
         )
     )
 
-    assert resp.response_type == "missing_information"
+    assert resp.response_type == "card_selection_required"
     assert state.current_intent == "BLOCK_CARD"
     assert state.current_step == "selecting_card"
     assert state.identified is True

@@ -1,5 +1,6 @@
 const credentialWords = /\b(?:t[ -]?pin|pin|otp|cvv|passcode|password|card)\b|पिन|ओटीपी|सीवीवी|पासवर्ड|कार्ड/iu
 const accountCredentialWords = /\b(?:t[ -]?pin|pin|otp|cvv|passcode|password|card|account\s*(?:number|no\.?))\b|पिन|ओटीपी|सीवीवी|पासवर्ड|कार्ड|खाता\s*(?:नंबर|संख्या)|അക്കൗണ്ട്\s*നമ്പർ/iu
+const cardCredentialWords = /\b(?:t[ -]?pin|pin|otp|cvv|passcode|password|card\s*(?:number|no\.?)|account\s*(?:number|no\.?))\b|पिन|ओटीपी|सीवीवी|पासवर्ड|कार्ड\s*(?:नंबर|संख्या)|खाता\s*(?:नंबर|संख्या)|കാർഡ്\s*നമ്പർ|അക്കൗണ്ട്\s*നമ്പർ/iu
 const localDigitZeros = '०০੦୦௦೦൦'
 const englishDigits = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine']
 const spokenDigitRun = /(?<!\p{L})(?:(?:zero|one|two|three|four|five|six|seven|eight|nine)[\s,.-]+){3,}(?:zero|one|two|three|four|five|six|seven|eight|nine)(?!\p{L})/giu
@@ -24,9 +25,9 @@ export function spokenMobileNumber(transcript, awaitingMobile) {
   return null
 }
 
-export function spokenAccountSuffix(transcript, awaitingAccountSelection) {
-  if (!awaitingAccountSelection || typeof transcript !== 'string') return null
-  if (accountCredentialWords.test(transcript)) return null
+function extractSpokenFourDigitSuffix(transcript, credentialPattern) {
+  if (typeof transcript !== 'string') return null
+  if (credentialPattern.test(transcript)) return null
   const normalized = normalizeLocalDigits(transcript)
   if (/\p{Nd}(?:[\s.,-]*\p{Nd}){4,}/u.test(normalized)) return null
 
@@ -42,4 +43,14 @@ export function spokenAccountSuffix(transcript, awaitingAccountSelection) {
   const words = spokenMatches[0].toLowerCase().split(/[\s,.-]+/).filter(Boolean)
   if (words.length !== 4 || words.some((word) => !englishDigits.includes(word))) return null
   return words.map((word) => String(englishDigits.indexOf(word))).join('')
+}
+
+export function spokenAccountSuffix(transcript, awaitingAccountSelection) {
+  if (!awaitingAccountSelection) return null
+  return extractSpokenFourDigitSuffix(transcript, accountCredentialWords)
+}
+
+export function spokenCardSuffix(transcript, awaitingCardSelection) {
+  if (!awaitingCardSelection) return null
+  return extractSpokenFourDigitSuffix(transcript, cardCredentialWords)
 }
