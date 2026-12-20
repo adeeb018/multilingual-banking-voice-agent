@@ -1,7 +1,7 @@
 """Step 3C Section C integrations: L0 knowledge base, L0 interest rates, and human handoff."""
 
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from decimal import Decimal
 from typing import Any
 
@@ -532,6 +532,7 @@ async def _execute_kb_search(
     *,
     query_override: str | None = None,
     skip_clarification: bool = False,
+    on_kb_processing_started: Callable[[str], Awaitable[None]] | None = None,
 ) -> AgentResponseEvent:
     nlu_lang = result.language if result is not None else None
     language = _preferred_language(
@@ -647,6 +648,8 @@ async def _execute_kb_search(
         operation=Operation.SEARCH_KNOWLEDGE,
         arguments={"query": retrieval_query, "limit": kb_limit},
     )
+    if on_kb_processing_started is not None:
+        await on_kb_processing_started(language)
     try:
         ctrl_resp = await client.submit_control(request)
     except ControlClientError:
@@ -780,6 +783,7 @@ async def _handle_kb_or_rate_turn(
     initial_entities: dict[str, Any] | None = None,
     query_override: str | None = None,
     skip_clarification: bool = False,
+    on_kb_processing_started: Callable[[str], Awaitable[None]] | None = None,
 ) -> AgentResponseEvent:
     if continuing:
         incoming_product = result.entities.rate_product
@@ -833,6 +837,7 @@ async def _handle_kb_or_rate_turn(
         client,
         query_override=query_override,
         skip_clarification=skip_clarification,
+        on_kb_processing_started=on_kb_processing_started,
     )
 
 
@@ -842,6 +847,8 @@ async def handle_step3c_turn(
     result: NLUResult,
     state: ConversationState,
     client: ControlClient,
+    *,
+    on_kb_processing_started: Callable[[str], Awaitable[None]] | None = None,
 ) -> AgentResponseEvent | None:
     """Execute Step 3C L0 KB, rate, or human handoff operations when Control is configured."""
     if not client.is_configured:
@@ -857,6 +864,7 @@ async def handle_step3c_turn(
             state,
             client,
             continuing=False,
+            on_kb_processing_started=on_kb_processing_started,
         )
 
     if (
@@ -869,6 +877,7 @@ async def handle_step3c_turn(
             state,
             client,
             continuing=True,
+            on_kb_processing_started=on_kb_processing_started,
         )
         resumed_note = restore_saved_workflow(state, language=kb_response.response_language)
         if resumed_note:
@@ -955,6 +964,7 @@ async def handle_step3c_turn(
                 continuing=False,
                 initial_entities=pending_switch.target_entities,
                 query_override=pending_switch.target_query,
+                on_kb_processing_started=on_kb_processing_started,
             )
 
         resumed_note = restore_saved_workflow(state, language=kb_response.response_language)

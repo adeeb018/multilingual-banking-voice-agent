@@ -759,6 +759,8 @@ def test_l0_kb_query_remains_functional_when_section_c_is_unavailable(
                 turn_id="t1",
             )
         )
+        progress = ws.receive_json()
+        assert progress["event"] == "kb_processing_started"
         kb_reply = ws.receive_json()
         assert kb_reply["response_type"] == "kb_query"
         state = state_manager.get_state("CS-KB-OFFLINE")

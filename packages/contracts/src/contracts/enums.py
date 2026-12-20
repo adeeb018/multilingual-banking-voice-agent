@@ -12,6 +12,7 @@ class EventType(StrEnum):
 
     USER_TRANSCRIPT = "user_transcript"
     AGENT_RESPONSE = "agent_response"
+    KB_PROCESSING_STARTED = "kb_processing_started"
     VERIFICATION_RESULT = "verification_result"
     DTMF = "dtmf"
     ERROR = "error"

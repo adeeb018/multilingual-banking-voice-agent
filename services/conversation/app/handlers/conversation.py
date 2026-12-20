@@ -2,7 +2,7 @@
 
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from uuid import uuid4
 from typing import Any
@@ -1603,6 +1603,7 @@ async def process_turn(
     *,
     control_client: ControlClient | None = None,
     on_before_action_submit: Callable[[ConversationState], None] | None = None,
+    on_kb_processing_started: Callable[[str], Awaitable[None]] | None = None,
 ) -> AgentResponseEvent:
     """Classify a turn, handle deterministic escalation, check Section C auth, and route."""
     cooldown_before = state.escalation_declined_cooldown
@@ -1611,6 +1612,7 @@ async def process_turn(
         state,
         control_client=control_client,
         on_before_action_submit=on_before_action_submit,
+        on_kb_processing_started=on_kb_processing_started,
     )
     if cooldown_before > 0 and state.escalation_declined_cooldown == cooldown_before:
         tick_escalation_cooldown(state)
@@ -1625,6 +1627,7 @@ async def _process_turn_inner(
     *,
     control_client: ControlClient | None = None,
     on_before_action_submit: Callable[[ConversationState], None] | None = None,
+    on_kb_processing_started: Callable[[str], Awaitable[None]] | None = None,
 ) -> AgentResponseEvent:
     """Core turn pipeline with deterministic escalation preceding confirmations and NLU."""
     active_control_client = (
@@ -1773,6 +1776,7 @@ async def _process_turn_inner(
                         continuing=False,
                         query_override=corrected_query,
                         skip_clarification=True,
+                        on_kb_processing_started=on_kb_processing_started,
                     )
                 else:
                     saved_nlu_failures = state.nlu_failures
@@ -1783,6 +1787,7 @@ async def _process_turn_inner(
                         active_control_client,
                         query_override=corrected_query,
                         skip_clarification=True,
+                        on_kb_processing_started=on_kb_processing_started,
                     )
                     # Do not let a successful KB fallback erase the NLU failure telemetry.
                     if nlu_failed_on_clarification:
@@ -2041,6 +2046,7 @@ async def _process_turn_inner(
         result,
         state,
         active_control_client,
+        on_kb_processing_started=on_kb_processing_started,
     )
     if step3c_response is not None:
         return _finalize_frustration_state(

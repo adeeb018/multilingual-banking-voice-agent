@@ -14,6 +14,7 @@ from contracts import (
     ErrorCode,
     ErrorEvent,
     EventType,
+    KbProcessingStartedEvent,
     ResponseType,
     UserTranscriptEvent,
     VerificationResultEvent,
@@ -387,6 +388,28 @@ async def call_websocket(websocket: WebSocket, call_session_id: str) -> None:
                         raise RuntimeError("Failed to persist confirmation guard state.")
                     action_api_attempted = True
 
+                async def _send_kb_processing_started(response_language: str) -> None:
+                    try:
+                        progress = KbProcessingStartedEvent(
+                            event=EventType.KB_PROCESSING_STARTED,
+                            schema_version=1,
+                            message_id=uuid4(),
+                            call_session_id=call_session_id,
+                            turn_id=event.turn_id,
+                            occurred_at=datetime.now(UTC),
+                            response_language=response_language,
+                        )
+                        await websocket.send_json(progress.model_dump(mode="json"))
+                    except WebSocketDisconnect:
+                        raise
+                    except Exception as exc:
+                        logger.warning(
+                            "KB progress notification failed (error_class=%s, call_session_id=%s, turn_id=%s).",
+                            type(exc).__name__,
+                            call_session_id,
+                            event.turn_id,
+                        )
+
                 try:
                     if active_control_client.is_configured and (
                         working_state.current_step == "awaiting_confirmation"
@@ -399,9 +422,16 @@ async def call_websocket(websocket: WebSocket, call_session_id: str) -> None:
                             event,
                             working_state,
                             on_before_action_submit=_persist_before_action_submit,
+                            on_kb_processing_started=_send_kb_processing_started,
                         )
                     else:
-                        response = await process_turn(event, working_state)
+                        response = await process_turn(
+                            event,
+                            working_state,
+                            on_kb_processing_started=_send_kb_processing_started,
+                        )
+                except WebSocketDisconnect:
+                    raise
                 except NLUServiceError as exc:
                     error_class, provider_name, http_status = _resolve_nlu_error_log_fields(exc)
                     logger.warning(

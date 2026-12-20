@@ -66,6 +66,14 @@ class AgentResponseEvent(EventEnvelope):
     response_type: ResponseType
 
 
+class KbProcessingStartedEvent(EventEnvelope):
+    """Lightweight progress notification emitted before KB retrieval begins."""
+
+    event: Literal[EventType.KB_PROCESSING_STARTED]
+    turn_id: NonEmptyString
+    response_language: NonEmptyString
+
+
 class DtmfEvent(EventEnvelope):
     """Keypad digits captured by Section A, for Section C to check.
 
