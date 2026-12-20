@@ -440,7 +440,10 @@ async def retry_pending_control_request(
                         preserved.pop("account_type", None)
                         preserved.pop("last4", None)
                     state.entities = preserved
-                    options_text = format_account_selection_options(matched_accounts)
+                    options_text = format_account_selection_options(
+                        matched_accounts,
+                        language=state.current_language,
+                    )
                     if match_status == "not_found" and options_text:
                         return build_localized_event_response(
                             event,
@@ -998,7 +1001,7 @@ async def _resolve_account_and_submit_transactions(
     state.current_intent = Intent.PERSONAL_BANKING_QUERY.value
     state.current_step = "selecting_account"
     state.entities["personal_query_type"] = PersonalQueryType.TRANSACTIONS.value
-    options_text = format_account_selection_options(matched_accounts)
+    options_text = format_account_selection_options(matched_accounts, language=language)
 
     if match_status == "not_found":
         state.entities.pop("account_type", None)

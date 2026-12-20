@@ -325,18 +325,50 @@ def extract_account_type_hint(text: str) -> str | None:
     return None
 
 
-def format_account_selection_options(accounts: list[dict[str, Any]]) -> str:
-    """Format safe account options using only account_type and masked_account_no."""
+def _extract_last4_from_masked(masked_no: str) -> str:
+    """Return only the trailing 4 digits from a masked account number, never XXXXXX."""
+    digits = "".join(ch for ch in masked_no if ch.isdigit())
+    if len(digits) >= 4:
+        return digits[-4:]
+    return ""
+
+
+def format_account_selection_options(
+    accounts: list[dict[str, Any]],
+    language: str = "en",
+) -> str:
+    """Format safe account options using only account_type and final 4 digits."""
+    lang = language if language in {"en", "hi", "hinglish", "ml"} else "en"
     labels: list[str] = []
     for item in accounts:
         acct_type = str(item.get("account_type", "")).strip()
-        masked_no = str(item.get("masked_account_no", "")).strip()
-        if acct_type and masked_no:
-            labels.append(f"{acct_type.title()} ({masked_no})")
-        elif masked_no:
-            labels.append(masked_no)
-        elif acct_type:
-            labels.append(acct_type.title())
+        last4 = _extract_last4_from_masked(str(item.get("masked_account_no", "")).strip())
+        type_label = acct_type.title() if acct_type else ""
+        if type_label and last4:
+            if lang == "hi":
+                labels.append(f"{type_label} खाता, अंतिम चार अंक {last4}")
+            elif lang == "hinglish":
+                labels.append(f"{type_label} account, last four digits {last4}")
+            elif lang == "ml":
+                labels.append(f"{type_label} അക്കൗണ്ട്, അവസാന അക്കങ്ങൾ {last4}")
+            else:
+                labels.append(f"{type_label} account ending in {last4}")
+        elif last4:
+            if lang == "hi":
+                labels.append(f"अंतिम चार अंक {last4} वाला खाता")
+            elif lang == "hinglish":
+                labels.append(f"last four digits {last4} wala account")
+            elif lang == "ml":
+                labels.append(f"അവസാന അക്കങ്ങൾ {last4} ഉള്ള അക്കൗണ്ട്")
+            else:
+                labels.append(f"account ending in {last4}")
+        elif type_label:
+            if lang == "hi":
+                labels.append(f"{type_label} खाता")
+            elif lang == "ml":
+                labels.append(f"{type_label} അക്കൗണ്ട്")
+            else:
+                labels.append(f"{type_label} account")
     return ", ".join(labels)
 
 

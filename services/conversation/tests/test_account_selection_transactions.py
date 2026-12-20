@@ -24,6 +24,7 @@ from app.control_client import SessionStatus
 from app.handlers.conversation import handle_verification_result, process_turn, retry_pending_control_request
 from app.handlers.intent_handlers import (
     apply_non_auth_control_response,
+    format_account_selection_options,
     match_account_ref_from_summary,
 )
 from app.nlu import nlu_service
@@ -609,8 +610,106 @@ def test_account_selection_templates_localized_in_all_languages(lang: str) -> No
         rendered = response_service.get_response(
             key,
             lang,
-            options="Savings (XXXXXX1234), Current (XXXXXX5678)",
+            options="Savings account ending in 1234, Current account ending in 5678",
         )
         assert rendered.language == lang
-        assert "XXXXXX1234" in rendered.text
-        assert "XXXXXX5678" in rendered.text
+        assert "1234" in rendered.text
+        assert "5678" in rendered.text
+        assert "XXXXXX" not in rendered.text
+
+
+@pytest.mark.parametrize("lang", ["en", "hi", "hinglish", "ml"])
+def test_format_account_selection_options_all_languages_hides_mask_prefix(lang: str) -> None:
+    accounts = [
+        {
+            "account_ref": "acct-secret-1",
+            "account_type": "digital",
+            "masked_account_no": "XXXXXX0001",
+        },
+        {
+            "account_ref": "acct-secret-2",
+            "account_type": "digital",
+            "masked_account_no": "XXXXXX0002",
+        },
+    ]
+    formatted = format_account_selection_options(accounts, language=lang)
+    assert "0001" in formatted
+    assert "0002" in formatted
+    assert "XXXXXX" not in formatted
+    assert "acct-secret" not in formatted
+    if lang == "en":
+        assert formatted == "Digital account ending in 0001, Digital account ending in 0002"
+
+
+def test_serialized_agent_response_event_exposes_only_last4_and_preserves_selection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _run() -> None:
+        call_id = "CALL-MASK-SAFE"
+        state = _make_state(call_id)
+        client = _FakeControlClient(
+            accounts=[
+                {
+                    "account_ref": "acct-dig-1",
+                    "account_type": "digital",
+                    "masked_account_no": "XXXXXX0001",
+                    "balance": "10000.00",
+                },
+                {
+                    "account_ref": "acct-dig-2",
+                    "account_type": "digital",
+                    "masked_account_no": "XXXXXX0002",
+                    "balance": "5000.00",
+                },
+            ],
+            auth_level=AuthLevel.L1_IDENTIFIED,
+        )
+        _stub_nlu(
+            monkeypatch,
+            [
+                NLUResult(
+                    intent=Intent.PERSONAL_BANKING_QUERY,
+                    entities=NLUEntities(
+                        personal_query_type=PersonalQueryType.TRANSACTIONS,
+                        transaction_count=5,
+                    ),
+                    language="en",
+                    sentiment=Sentiment.NEUTRAL,
+                    confidence=0.95,
+                    confirmation_signal=ConfirmationSignal.NOT_APPLICABLE,
+                )
+            ],
+        )
+
+        resp1 = await process_turn(
+            _transcript("Show my last 5 transactions", call_id=call_id, turn_id="t1"),
+            state,
+            control_client=client,
+        )
+        assert resp1.response_type is ResponseType.VERIFICATION_REQUIRED
+
+        client.auth_level = AuthLevel.L2_VERIFIED
+        ver_event = _ver_event(call_id=call_id, turn_id="t1")
+        handle_verification_result(ver_event, state)
+        resp2 = await retry_pending_control_request(ver_event, state, control_client=client)
+
+        serialized = resp2.model_dump(mode="json")
+        spoken = serialized["spoken_response"]
+        assert "Digital account ending in 0001" in spoken
+        assert "Digital account ending in 0002" in spoken
+        assert "XXXXXX" not in spoken
+        assert "acct-dig-" not in spoken
+        assert state.current_step == "selecting_account"
+
+        # Selecting by final four digits still resolves acct-dig-1 internally
+        monkeypatch.undo()
+        resp3 = await process_turn(
+            _transcript("0001", call_id=call_id, turn_id="t2"),
+            state,
+            control_client=client,
+        )
+        assert resp3.response_type is ResponseType.PERSONAL_BANKING_QUERY
+        tx_calls = [r for r in client.requests if r.operation is Operation.GET_TRANSACTIONS]
+        assert tx_calls[-1].arguments == {"count": 5, "account_ref": "acct-dig-1"}
+
+    asyncio.run(_run())
