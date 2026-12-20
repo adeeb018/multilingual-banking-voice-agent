@@ -1,6 +1,6 @@
 import { correctedBalanceTranscript, spokenAccountSuffix, spokenCardSuffix, spokenMobileNumber } from './services/spokenIdentification.js'
 import { canOpenControlKeypad, requestsVerification } from './services/verificationPrompt.js'
-import { endControlSession, startControlSession, verifyControlPin } from './services/controlClient.js'
+import { endControlSession, getControlSession, getControlSnapshot, startControlSession, verifyControlPin } from './services/controlClient.js'
 import { useEffect, useRef, useState } from 'react'
 import { initialBank, redact, route, samples } from './engine/mockBankRouter.js'
 import { openCapture } from './services/capture.js'
@@ -104,6 +104,18 @@ export default function useVoiceDesk() {
       rt.playback = null
       rt.utterance = null
       phase('ready')
+      // Auto-open mic for continuous listening after greeting/speech finishes
+      if (!latest.current.offline && rt.session && latest.current.auto) {
+        if (!rt.capture) {
+          // Capture was closed (e.g. during PIN verification) - re-open it
+          rt.autoMicPending = false
+          setTimeout(() => rt.mic?.(), 0)
+        } else {
+          // Mic is already open - ensure we're ready for voice detection
+          // The capture module will call voice() when it detects speech
+          setLevel(0)
+        }
+      }
     }
     const began = () => {
       if (rt.playback !== playback) return
@@ -182,7 +194,12 @@ export default function useVoiceDesk() {
     if (requestOnlyPin && rt.controlId && requestsVerification(reply) && canOpenControlKeypad(rt.controlStatus, true, true)) {
       setVerificationPrompt(true, reply.turn_id)
     }
+    // Update bank state with warm transfer info when a human handoff occurs
+    if (reply.warm_transfer) {
+      setBank((prev) => ({ ...prev, transfer: reply.warm_transfer }))
+    }
     const outgoing = { ...reply, ttfa_ms: null, turn_latency_ms: elapsed(start) }
+    void refreshControlView(rt.session)
     const stamp = clock()
     setTurns((items) => {
       const completed = { id, stamp, incoming, outgoing, interruption }
@@ -406,7 +423,8 @@ export default function useVoiceDesk() {
       if (rt.session !== session) return capture.close()
       rt.capture = capture
       phase('ready')
-      beginRecording()
+      // In auto mode, wait for voice detection; otherwise start recording immediately
+      if (!latest.current.auto) beginRecording()
     } catch (cause) {
       if (rt.session !== session) return
       setError(cause.name === 'NotAllowedError' ? 'Microphone permission was denied. Allow access or try a sample.' : cause.message)
@@ -414,6 +432,7 @@ export default function useVoiceDesk() {
       phase('ready')
     }
   }
+  rt.mic = mic  // Store reference for deferred auto-open after greeting
 
   function tick() {
     if (rt.status === 'idle' || !rt.bank.pending) return
@@ -434,6 +453,7 @@ export default function useVoiceDesk() {
     rt.kbWaiting?.reset()
     rt.pinRequested = false
     rt.pinBusy = false
+    rt.autoMicPending = false
     rt.conversation?.close()
     rt.conversation = null
     rt.request?.abort()
@@ -461,10 +481,44 @@ export default function useVoiceDesk() {
       verified: result.auth_level === 'L2' || result.auth_level === 'L3',
       locked: result.verification_locked,
       attemptsLeft: result.attempts_left,
+      maskedMobile: result.masked_mobile ?? rt.controlStatus?.maskedMobile ?? null,
       message,
     })
     rt.bank = { ...rt.bank, auth_level: result.auth_level }
     setBank(rt.bank)
+  }
+
+  function applySnapshot(snapshot) {
+    const verified = snapshot.auth_level === 'L2' || snapshot.auth_level === 'L3'
+    const debit = snapshot.cards?.find((card) => card.card_type === 'debit')
+    rt.bank = {
+      ...rt.bank,
+      auth_level: snapshot.auth_level,
+      profile: verified && snapshot.cards ? snapshot : null,
+      card_status: debit ? String(debit.status).toUpperCase() : rt.bank.card_status,
+      channels: debit?.controls
+        ? { ATM: Boolean(debit.controls.ATM), POS: Boolean(debit.controls.POS), ECOM: Boolean(debit.controls.ECOM) }
+        : rt.bank.channels,
+    }
+    setBank(rt.bank)
+  }
+
+  async function refreshControlView(session) {
+    if (!rt.controlId || rt.session !== session) return
+    try {
+      const status = await getControlSession(rt.controlId)
+      if (rt.session !== session) return
+      updateControl(status, rt.controlStatus?.message || '')
+      if (status.auth_level === 'L2' || status.auth_level === 'L3') {
+        const snapshot = await getControlSnapshot(rt.controlId)
+        if (rt.session !== session) return
+        applySnapshot(snapshot)
+      }
+    } catch {
+      if (rt.session === session && (rt.controlStatus?.verified)) {
+        setError('Could not load the verified customer details from Control.')
+      }
+    }
   }
 
   async function startConnectedCall(session) {
@@ -486,6 +540,11 @@ export default function useVoiceDesk() {
       }
     }
     await connectConversation(session)
+    // Enable continuous listening for live calls (mic opens when greeting finishes)
+    if (rt.session === session && !latest.current.offline) {
+      setAuto(true)
+      rt.autoMicPending = true
+    }
   }
 
   async function submitControlPin(digits) {
@@ -505,6 +564,7 @@ export default function useVoiceDesk() {
             : 'Control could not verify the T-PIN.'
       const resolved = result.verified || result.verification_locked || result.reason === 'not_identified'
       updateControl(result, message)
+      if (result.verified) await refreshControlView(session)
       if (resolved) {
         setVerificationPrompt(false)
       }

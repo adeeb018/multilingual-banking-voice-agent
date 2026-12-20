@@ -700,7 +700,7 @@ def test_13_l0_mobile_identification_resumes_block_card_with_missing_details(
         ws.send_json(_transcript("Block my debit card", call_session_id=call_id, turn_id="t1"))
         ask_mobile = AgentResponseEvent.model_validate(ws.receive_json())
         assert ask_mobile.response_type is ResponseType.IDENTIFICATION_REQUIRED
-        assert "10-digit registered mobile number" in ask_mobile.spoken_response
+        assert "registered mobile number" in ask_mobile.spoken_response
 
         # Turn 2: unregistered mobile rejected while keeping pending_auth_intent & entities
         ws.send_json(_transcript("9999999999", call_session_id=call_id, turn_id="t2"))

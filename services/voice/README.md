@@ -21,7 +21,7 @@ Run `npm test` for the state machine checks, `npm run build` to create `dist/`, 
 | Flow | Steps |
 | --- | --- |
 | Public FAQ | Start a call. Use **English** for FD rates or **Kannada** for branch timings. With live audio, try asking about EMI rules. |
-| Balance | Choose **Hinglish**, click **Show demo T-PIN**, enter the displayed code on the keypad, and press `#`. The transcript displays the demo balance and masked debit card. |
+| Balance | Choose **Hinglish**, click **Show demo T-PIN**, enter the displayed code on the keypad, and press `#`. The transcript displays the demo balance and masked debit card. After verification, the simulated bank panel shows the masked accounts, cards, deposits and loan. |
 | Block debit card | Choose **Block card**, use the keypad if prompted, and look for `ACT-9081` in the confirmation card. **Yes · 78%** gives a clarify turn. **Yes** or **Haan** within 60 seconds blocks the card and opens the Fraud & Disputes screen-pop. |
 | Change a channel | In a fresh call choose **Disable ATM** or **Disable ECOM**, verify on the keypad, then use **Yes** and **Approve**. **Deny** or expiry leaves the channel on. |
 | Low confidence | Choose **Unclear · 58%** to trigger `CLARIFY`. |

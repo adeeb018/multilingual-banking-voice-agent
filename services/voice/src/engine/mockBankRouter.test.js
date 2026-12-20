@@ -17,7 +17,9 @@ test('public queries, low confidence, and keypad verification', () => {
   assert.equal(route(state, { type: 'pin', verified: false }).action, 'PIN_REJECTED')
   const verified = pin(state)
   assert.equal(verified.state.auth_level, 'L2')
-  assert.match(verified.text, /₹1,42,850\.00.*XXXX-4512/)
+  assert.match(verified.text, /₹13,86,108\.00.*3257/)
+  assert.equal(verified.state.profile.cards[0].last4, '3257')
+  assert.equal(verified.state.profile.accounts[0].masked_account_no, 'XXXXXX0001')
 })
 
 test('card block commits only on an unexpired, high-confidence explicit confirmation', () => {
@@ -47,7 +49,8 @@ test('channel change requires both voice confirmation and app approval', () => {
   assert.equal(route(confirmed, { ...approve, approved: false }, 3000).state.channels.ECOM, true)
   const executed = route(confirmed, approve, 3000)
   assert.equal(executed.state.auth_level, 'L3')
-  assert.deepEqual(executed.state.channels, { ATM: true, ECOM: false })
+  assert.deepEqual(executed.state.channels, { ATM: true, POS: true, ECOM: false })
+  assert.equal(executed.state.profile.cards[0].controls.ECOM, false)
 })
 
 test('every language sample routes and stored transcript redacts PIN-like sequences', () => {

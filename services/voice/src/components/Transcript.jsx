@@ -59,7 +59,7 @@ export default function Transcript({ turns, active }) {
                 <div className="bubble agent-bubble">{outgoing.spoken_response}</div>
                 <div className="tags"><span className="pill green">{outgoing.decision || outgoing.action}</span></div>
               </div>
-            </div> : <p className="muted small">{failed ? 'Section B did not return a reply.' : 'Waiting for Section B…'}</p>}
+            </div> : <p className="muted small">{failed ? 'The agent did not return a reply.' : 'Waiting for reply…'}</p>}
           </div>
         ))}
       </div>

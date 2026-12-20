@@ -80,6 +80,20 @@ class SessionStatus(BaseModel):
     attempts_left: int
 
 
+class OperatorSnapshot(SessionStatus):
+    """Masked customer details for the Section A operator console.
+
+    Financial fields stay empty until the caller is verified. Names, CIF IDs
+    and full account numbers are never included.
+    """
+
+    accounts: list[dict[str, Any]] | None = None
+    total_balance: str | None = None
+    cards: list[dict[str, Any]] | None = None
+    fds: list[dict[str, Any]] | None = None
+    loans: list[dict[str, Any]] | None = None
+
+
 class TpinResult(BaseModel):
     call_session_id: str
     auth_id: str | None = None
@@ -204,6 +218,73 @@ class ControlService:
     def status(self, call_session_id: str) -> SessionStatus:
         with self._lock:
             return self._status(self._sessions.get(call_session_id))
+
+    def snapshot(self, call_session_id: str) -> OperatorSnapshot:
+        """Read the verified customer's masked profile for the voice console."""
+        with self._lock:
+            session = self._sessions.get(call_session_id)
+            status = self._status(session)
+            revealed = (
+                session.customer_id is not None
+                and meets(session.auth_level, AuthLevel.L2_VERIFIED)
+                and not session.locked
+            )
+            if not revealed:
+                return OperatorSnapshot(**status.model_dump())
+
+            customer_id = session.customer_id
+            assert customer_id is not None
+            try:
+                accounts = self._bank.get_accounts(customer_id)
+                cards = self._bank.get_cards(customer_id)
+                fds = self._bank.get_fds(customer_id)
+                loans = self._bank.get_loans(customer_id)
+            except BankUnavailable:
+                self._try_record(
+                    session,
+                    policy_decision=PolicyDecision.DENIED,
+                    policy_rule="operator_snapshot",
+                    bank_result=BankResult.FAILED,
+                )
+                raise
+
+            self._record(
+                session,
+                policy_decision=PolicyDecision.ALLOWED,
+                policy_rule="operator_snapshot",
+                bank_result=BankResult.SUCCESS,
+            )
+            return OperatorSnapshot(
+                **status.model_dump(),
+                accounts=[
+                    {
+                        "account_type": account.account_type,
+                        "masked_account_no": mask_account(account.account_no),
+                        "balance": _money(account.balance),
+                    }
+                    for account in accounts
+                ],
+                total_balance=_money(sum((account.balance for account in accounts), start=0)),
+                cards=[self._display_card(card) for card in cards],
+                fds=[
+                    {
+                        "amount": _money(fd.amount),
+                        "interest_rate": _money(fd.interest_rate),
+                        "maturity_date": fd.maturity_date.isoformat(),
+                    }
+                    for fd in fds
+                ],
+                loans=[
+                    {
+                        "outstanding": _money(loan.outstanding),
+                        "emi_amount": _money(loan.emi_amount),
+                        "emis_paid": loan.emis_paid,
+                        "emis_left": loan.emis_left,
+                        "next_emi_date": loan.next_emi_date.isoformat(),
+                    }
+                    for loan in loans
+                ],
+            )
 
     def submit_dtmf(self, event: DtmfEvent) -> TpinResult:
         with self._lock:
@@ -558,9 +639,8 @@ class ControlService:
 
         return ControlResponse(status=ControlStatus.SUCCESS, data=data)
 
-    def _card(self, session: CallSession, card) -> dict[str, Any]:
+    def _display_card(self, card: Card) -> dict[str, Any]:
         out: dict[str, Any] = {
-            "card_ref": session.ref_for("card", card.card_id),
             "card_type": card.card_type,
             "variant": card.variant,
             "last4": card.last4,
@@ -576,11 +656,17 @@ class ControlService:
             out.update(
                 credit_limit=_money(card.credit_limit),
                 outstanding=_money(card.outstanding),
-                available_limit=_money(card.credit_limit - card.outstanding),
+                available_limit=_money(
+                    None if card.credit_limit is None or card.outstanding is None
+                    else card.credit_limit - card.outstanding
+                ),
                 bill_date=card.bill_date.isoformat() if card.bill_date else None,
                 due_date=card.due_date.isoformat() if card.due_date else None,
             )
         return out
+
+    def _card(self, session: CallSession, card) -> dict[str, Any]:
+        return {"card_ref": session.ref_for("card", card.card_id), **self._display_card(card)}
 
     def _transactions(self, session: CallSession, args: dict[str, Any]) -> dict[str, Any]:
         customer_id = session.customer_id
@@ -739,8 +825,8 @@ class ControlService:
     def _transfer(self, session: CallSession, args: dict[str, Any]) -> ControlResponse:
         """Hand the call to a human team, with a masked summary of what happened.
 
-        The summary is built from what the control layer knows. Section B's
-        arguments only pick from fixed values, so free text never reaches the agent.
+        The summary is built from what the control layer knows. Section B also
+        provides a call_summary with conversation context for the human agent.
         """
         if session.handoff is None:
             reason = args.get("reason")
@@ -754,6 +840,7 @@ class ControlService:
             queue = transfer_queue(known, flagged=flagged, locked=session.locked, unresolved=unresolved)
 
             intent, language = args.get("intent"), args.get("language")
+            call_summary = args.get("call_summary")
             session.handoff = {
                 "handoff_id": f"HO-{secrets.token_hex(4).upper()}",
                 "queue": queue.value,
@@ -767,6 +854,7 @@ class ControlService:
                 },
                 "intent": intent if isinstance(intent, str) and _INTENT.fullmatch(intent) else None,
                 "language": language if isinstance(language, str) and _LANGUAGE.fullmatch(language) else None,
+                "call_summary": call_summary if isinstance(call_summary, str) else None,
                 "actions": [
                     {
                         "action_id": a.action_id,

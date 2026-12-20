@@ -135,6 +135,8 @@ class ResponseKey(StrEnum):
     RESUME_PENDING_WORKFLOW_NOTE = "resume_pending_workflow_note"
     CLARIFICATION_CHOOSE_OPTION = "clarification_choose_option"
     CLARIFICATION_DESCRIPTOR_UNVERIFIED = "clarification_descriptor_unverified"
+    FAREWELL = "farewell"
+    ACKNOWLEDGMENT = "acknowledgment"
 
 SUPPORTED_LANGUAGES = tuple(language.value for language in SupportedLanguage)
 EMERGENCY_RESPONSE = "I'm sorry, I can't provide that response right now."

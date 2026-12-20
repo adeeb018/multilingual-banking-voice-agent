@@ -14,7 +14,7 @@ export default defineConfig(({ mode }) => {
     },
   } : {}
   if (controlApi) {
-    proxy['^/api/control/(sessions(?:/[^/?]+)?|dtmf)$'] = {
+    proxy['^/api/control/(sessions(?:/[^/?]+(?:/snapshot)?)?|dtmf)$'] = {
       target: controlApi,
       changeOrigin: true,
       rewrite: (path) => path.slice('/api/control'.length),

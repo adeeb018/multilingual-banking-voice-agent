@@ -383,3 +383,113 @@ def build_sanitized_local_handoff_context(
         "backend_failures": state.backend_failures,
         "has_pending_action": state.pending_action is not None,
     }
+
+
+# Map internal reasons to human-readable descriptions for the call summary
+_REASON_DESCRIPTIONS = {
+    "customer_request": "Customer requested to speak with a human agent",
+    "not_understood": "Agent could not understand customer's request",
+    "fraud": "Customer reported potential fraud",
+    "unauthorised_transaction": "Customer reported an unauthorized transaction",
+    "dispute": "Customer has a transaction dispute",
+    "complaint": "Customer wishes to file a complaint",
+    "lost_or_stolen": "Customer reported lost or stolen card",
+    "card_issue": "Customer has a card-related issue",
+    "account_issue": "Customer has an account-related issue",
+    "loan": "Customer has a loan-related inquiry",
+    "unsupported_request": "Customer request is not supported by the voice agent",
+}
+
+_INTENT_DESCRIPTIONS = {
+    "GREETING": "Greeted",
+    "KB_QUERY": "Asked banking information",
+    "PERSONAL_BANKING_QUERY": "Requested personal account details",
+    "BLOCK_CARD": "Requested to block a card",
+    "CARD_CONTROL": "Requested card control changes",
+    "OTHER_BANKING_ACTION": "Requested other banking action",
+    "HUMAN_TRANSFER": "Requested human support",
+}
+
+
+def build_call_summary(
+    state: ConversationState,
+    *,
+    reason: str,
+    language: str,
+) -> str:
+    """Build a human-readable call summary for handoff to human agents.
+
+    This summary helps the human agent understand the context of the call
+    before they take over. It includes what the customer asked about,
+    verification status, and why the call is being transferred.
+    """
+    lines: list[str] = []
+
+    # Header
+    lines.append("=== CALL SUMMARY FOR AGENT ===")
+    lines.append("")
+
+    # Customer verification status
+    if state.identified:
+        masked = state.masked_mobile or "verified"
+        lines.append(f"Customer Status: Identified (Mobile: {masked})")
+        if state.auth_status == "verified":
+            lines.append("T-PIN Verification: Completed")
+        elif state.verification_locked:
+            lines.append("T-PIN Verification: Locked (too many attempts)")
+        else:
+            lines.append("T-PIN Verification: Not completed")
+    else:
+        lines.append("Customer Status: Not identified")
+
+    lines.append("")
+
+    # Transfer reason
+    reason_desc = _REASON_DESCRIPTIONS.get(reason, f"Transfer requested ({reason})")
+    lines.append(f"Transfer Reason: {reason_desc}")
+    lines.append("")
+
+    # Conversation summary from history
+    if state.conversation_history:
+        lines.append("Conversation Summary:")
+        # Get last few meaningful exchanges (up to 5)
+        recent = state.conversation_history[-5:]
+        for i, exchange in enumerate(recent, 1):
+            customer_text = exchange.get("customer_transcript", "")
+            # Truncate long messages
+            if len(customer_text) > 100:
+                customer_text = customer_text[:97] + "..."
+            if customer_text:
+                lines.append(f"  {i}. Customer: {customer_text}")
+    else:
+        lines.append("Conversation Summary: No prior exchanges")
+
+    lines.append("")
+
+    # Current context
+    if state.current_intent:
+        intent_desc = _INTENT_DESCRIPTIONS.get(
+            state.current_intent, state.current_intent
+        )
+        lines.append(f"Last Intent: {intent_desc}")
+
+    # Pending actions
+    if state.pending_action is not None:
+        lines.append(f"Pending Action: Yes (confirmation was in progress)")
+
+    # Failure indicators
+    failures = []
+    if state.understanding_failures > 0:
+        failures.append(f"understanding issues ({state.understanding_failures})")
+    if state.backend_failures > 0:
+        failures.append(f"backend errors ({state.backend_failures})")
+    if state.kb_failures > 0:
+        failures.append(f"KB lookup failures ({state.kb_failures})")
+    if failures:
+        lines.append(f"Issues During Call: {', '.join(failures)}")
+
+    lines.append("")
+    lines.append(f"Language: {language.upper()}")
+    lines.append("================================")
+
+    return "\n".join(lines)

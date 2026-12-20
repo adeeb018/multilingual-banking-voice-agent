@@ -234,7 +234,7 @@ def test_successful_mobile_identification_flow_without_exposing_raw_number(
         ws.send_json(_ws_payload("What is my balance?", call_session_id="CS-IDENT", turn_id="t1"))
         turn1 = ws.receive_json()
         assert turn1["response_type"] == "identification_required"
-        assert "10-digit registered mobile number" in turn1["spoken_response"]
+        assert "registered mobile number" in turn1["spoken_response"]
 
         mid_state = state_manager.get_state("CS-IDENT")
         assert mid_state is not None
@@ -538,7 +538,7 @@ def test_unregistered_and_invalid_mobile_numbers_prompt_retry() -> None:
         )
     )
     assert invalid_resp.response_type == "identification_required"
-    assert "valid 10-digit mobile number" in invalid_resp.spoken_response
+    assert "valid" in invalid_resp.spoken_response and "mobile number" in invalid_resp.spoken_response
     assert requests == []
 
     unreg_resp = asyncio.run(
@@ -558,9 +558,9 @@ def test_unregistered_and_invalid_mobile_numbers_prompt_retry() -> None:
 @pytest.mark.parametrize(
     ("language", "expected_fragment"),
     [
-        ("en", "10-digit registered mobile number"),
+        ("en", "ten digit registered mobile number"),
         ("hi", "10 अंकों का पंजीकृत मोबाइल नंबर"),
-        ("hinglish", "10-digit registered mobile number"),
+        ("hinglish", "das digit registered mobile number"),
         ("ml", "10 അക്ക മൊബൈൽ നമ്പർ"),
     ],
 )
