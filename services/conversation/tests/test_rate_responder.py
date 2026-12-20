@@ -816,3 +816,281 @@ def test_11_stage3b3_savings_slab_semantic_boundary_mapping() -> None:
         )
     )
     assert res_no_bounds.success is False and res_no_bounds.use_fallback is True
+
+
+def test_12_stage41_negated_slab_boundaries_and_unrelated_negation() -> None:
+    open_ctrl = _open_ended_savings_ctrl()
+
+    # 1. Negated boundary statements -> rejected across all four languages
+    for lang, bad_text in (
+        ("en", "Not below ₹1,00,000 earns 3%, and ₹1,00,000 and above earns 5%."),
+        ("en", "Deposits not below ₹1,00,000 earn 3%, and deposits not above ₹1,00,000 earn 5%."),
+        ("en", "Deposits below ₹1,00,000 do not earn 3%, while ₹1,00,000 and above earn 5%."),
+        ("hi", "₹1,00,000 से कम नहीं पर 3% ब्याज है, और ₹1,00,000 और उससे अधिक पर 5% है।"),
+        ("hinglish", "₹1,00,000 se kam nahi par 3% milta hai, aur ₹1,00,000 aur usse upar par 5% hai."),
+        ("ml", "₹1,00,000-ൽ താഴെ അല്ല 3%, കൂടാതെ ₹1,00,000 ഉം അതിന് മുകളിലും 5% ആണ്."),
+    ):
+        res = asyncio.run(
+            RateResponseGenerator(
+                _StubProvider(
+                    RateGroundedAnswer(
+                        answer=bad_text,
+                        grounded=True,
+                        rate_category="savings_slab",
+                    ).model_dump_json()
+                )
+            ).generate_rate_answer(
+                question="What are the savings interest rates?",
+                control_response=open_ctrl,
+                language=lang,
+                rate_context=RateQueryContext(all_details_requested=True),
+            )
+        )
+        assert res.success is False and res.use_fallback is True, f"Expected negation rejection for {lang}: {bad_text}"
+
+    # 2. Single-slab negated boundary -> rejected
+    res_single_neg = asyncio.run(
+        RateResponseGenerator(
+            _StubProvider(
+                RateGroundedAnswer(
+                    answer="Deposits not below ₹1,00,000 earn 3%.",
+                    grounded=True,
+                    primary_rate_pct="3",
+                    rate_category="savings_slab",
+                ).model_dump_json()
+            )
+        ).generate_rate_answer(
+            question="Savings rate for 50000?",
+            control_response=open_ctrl,
+            language="en",
+            rate_context=RateQueryContext(amount_inr=50000.0),
+        )
+    )
+    assert res_single_neg.success is False and res_single_neg.use_fallback is True
+
+    # 3. Positive boundary statements across all 4 languages -> accepted
+    for lang, ok_text in (
+        ("en", "Below ₹1,00,000 earns 3%, and ₹1,00,000 and above earns 5%."),
+        ("hi", "₹1,00,000 से कम पर 3% और ₹1,00,000 और उससे अधिक पर 5% ब्याज है।"),
+        ("hinglish", "₹1,00,000 se kam par 3% aur ₹1,00,000 aur usse upar par 5% hai."),
+        ("ml", "₹1,00,000-ൽ താഴെ 3% ഉം ₹1,00,000 ഉം അതിന് മുകളിലും 5% ഉം ആണ്."),
+    ):
+        res_ok = asyncio.run(
+            RateResponseGenerator(
+                _StubProvider(
+                    RateGroundedAnswer(
+                        answer=ok_text,
+                        grounded=True,
+                        rate_category="savings_slab",
+                    ).model_dump_json()
+                )
+            ).generate_rate_answer(
+                question="What are the savings interest rates?",
+                control_response=open_ctrl,
+                language=lang,
+                rate_context=RateQueryContext(all_details_requested=True),
+            )
+        )
+        assert res_ok.success is True, f"Expected positive acceptance for {lang}: {ok_text}"
+
+    # 4. Unrelated negative word ("no lock-in" / "no penalty") -> accepted
+    res_unrelated_neg = asyncio.run(
+        RateResponseGenerator(
+            _StubProvider(
+                RateGroundedAnswer(
+                    answer="There is no lock-in period; below ₹1,00,000 earns 3% and ₹1,00,000 and above earns 5%.",
+                    grounded=True,
+                    rate_category="savings_slab",
+                ).model_dump_json()
+            )
+        ).generate_rate_answer(
+            question="What are the savings interest rates?",
+            control_response=open_ctrl,
+            language="en",
+            rate_context=RateQueryContext(all_details_requested=True),
+        )
+    )
+    assert res_unrelated_neg.success is True
+
+
+def test_13_stage41_hindi_and_malayalam_effective_dates() -> None:
+    fd_ctrl = _fd_ctrl(senior_applied=False)
+    open_ctrl = _open_ended_savings_ctrl()
+
+    # 1. Valid Hindi, Malayalam, English, ISO, and numeric effective dates ("2026-01-01") -> accepted
+    for lang, ok_text in (
+        ("hi", "1 जनवरी 2026 से 2 Years FD की दर 7.25% है (3 करोड़ से कम)।"),
+        ("ml", "2026 ജനുവരി 1 മുതൽ 2 Years FD നിരക്ക് 7.25% ആണ് (3 കോടിക്ക് താഴെ)."),
+        ("ml", "1 ജനുവരി 2026 മുതൽ 2 Years FD നിരക്ക് 7.25% ആണ് (3 കോടിക്ക് താഴെ)."),
+        ("en", "The 2 Years FD rate is 7.25% below 3 crore, effective 1 January 2026."),
+        ("en", "The 2 Years FD rate is 7.25% below 3 crore, effective 2026-01-01."),
+        ("en", "The 2 Years FD rate is 7.25% below 3 crore, effective 01/01/2026."),
+    ):
+        res = asyncio.run(
+            RateResponseGenerator(
+                _StubProvider(
+                    RateGroundedAnswer(
+                        answer=ok_text,
+                        grounded=True,
+                        primary_rate_pct="7.25",
+                        rate_category="regular_callable",
+                    ).model_dump_json()
+                )
+            ).generate_rate_answer(
+                question="2 year FD rate?",
+                control_response=fd_ctrl,
+                language=lang,
+                rate_context=RateQueryContext(),
+            )
+        )
+        assert res.success is True, f"Expected date acceptance for {lang}: {ok_text}"
+
+    # 2. Incorrect localized month with the same year (Feb vs Jan 2026) -> rejected
+    for lang, bad_date_text in (
+        ("hi", "1 फरवरी 2026 से 2 Years FD की दर 7.25% है (3 करोड़ से कम)।"),
+        ("ml", "1 ഫെബ്രുവരി 2026 മുതൽ 2 Years FD നിരക്ക് 7.25% ആണ് (3 കോടിക്ക് താഴെ)."),
+        ("ml", "2026 ഫെബ്രുവരി 1 മുതൽ 2 Years FD നിരക്ക് 7.25% ആണ് (3 കോടിക്ക് താഴെ)."),
+    ):
+        res = asyncio.run(
+            RateResponseGenerator(
+                _StubProvider(
+                    RateGroundedAnswer(
+                        answer=bad_date_text,
+                        grounded=True,
+                        primary_rate_pct="7.25",
+                        rate_category="regular_callable",
+                    ).model_dump_json()
+                )
+            ).generate_rate_answer(
+                question="2 year FD rate?",
+                control_response=fd_ctrl,
+                language=lang,
+                rate_context=RateQueryContext(),
+            )
+        )
+        assert res.success is False and res.use_fallback is True, f"Expected bad-month rejection for {lang}: {bad_date_text}"
+
+    # 3. Localized Hindi/Malayalam dates alongside multi-slab savings explanations -> accepted
+    for lang, multi_date_text in (
+        ("hi", "1 जनवरी 2026 से ₹1,00,000 से कम पर 3% और ₹1,00,000 और उससे अधिक पर 5% ब्याज है।"),
+        ("ml", "2026 ജനുവരി 1 മുതൽ ₹1,00,000-ൽ താഴെ 3% ഉം ₹1,00,000 ഉം അതിന് മുകളിലും 5% ഉം ആണ്."),
+    ):
+        res = asyncio.run(
+            RateResponseGenerator(
+                _StubProvider(
+                    RateGroundedAnswer(
+                        answer=multi_date_text,
+                        grounded=True,
+                        rate_category="savings_slab",
+                    ).model_dump_json()
+                )
+            ).generate_rate_answer(
+                question="What are the savings interest rates?",
+                control_response=open_ctrl,
+                language=lang,
+                rate_context=RateQueryContext(all_details_requested=True),
+            )
+        )
+        assert res.success is True, f"Expected multi-slab localized date acceptance for {lang}: {multi_date_text}"
+
+
+def test_14_stage411_hindi_negation_token_boundaries_and_indic_dates() -> None:
+    open_ctrl = _open_ended_savings_ctrl()
+    fd_ctrl = _fd_ctrl(senior_applied=False)
+
+    # 1. Valid Hindi words containing 'ना' / 'मत' substrings (सालाना, कीमत) must NOT be rejected
+    for ok_hi in (
+        "₹1,00,000 से कम पर 3% सालाना और ₹1,00,000 और उससे अधिक पर 5% सालाना ब्याज है।",
+        "कीमत के आधार पर नहीं, बल्कि ₹1,00,000 से कम पर 3% और ₹1,00,000 और उससे अधिक पर 5% ब्याज है।",
+    ):
+        res_ok = asyncio.run(
+            RateResponseGenerator(
+                _StubProvider(
+                    RateGroundedAnswer(
+                        answer=ok_hi,
+                        grounded=True,
+                        rate_category="savings_slab",
+                    ).model_dump_json()
+                )
+            ).generate_rate_answer(
+                question="What are the savings interest rates?",
+                control_response=open_ctrl,
+                language="hi",
+                rate_context=RateQueryContext(all_details_requested=True),
+            )
+        )
+        assert res_ok.success is True, f"Expected valid Hindi wording acceptance: {ok_hi}"
+
+    # 2. Standalone Hindi negation tokens (नहीं, न, ना, मत, बगैर, बिना) near boundary or rate -> rejected
+    for bad_hi in (
+        "₹1,00,000 से कम नहीं पर 3% और ₹1,00,000 और उससे अधिक पर 5% है।",
+        "₹1,00,000 से कम पर 3% न मानें और ₹1,00,000 और उससे अधिक पर 5% है।",
+        "₹1,00,000 से कम पर ना 3% और ₹1,00,000 और उससे अधिक पर 5% है।",
+        "₹1,00,000 से कम पर 3% मत समझें और ₹1,00,000 और उससे अधिक पर 5% है।",
+        "₹1,00,000 से कम बगैर 3% और ₹1,00,000 और उससे अधिक पर 5% है।",
+        "₹1,00,000 से कम बिना 3% और ₹1,00,000 और उससे अधिक पर 5% है।",
+    ):
+        res_bad = asyncio.run(
+            RateResponseGenerator(
+                _StubProvider(
+                    RateGroundedAnswer(
+                        answer=bad_hi,
+                        grounded=True,
+                        rate_category="savings_slab",
+                    ).model_dump_json()
+                )
+            ).generate_rate_answer(
+                question="What are the savings interest rates?",
+                control_response=open_ctrl,
+                language="hi",
+                rate_context=RateQueryContext(all_details_requested=True),
+            )
+        )
+        assert res_bad.success is False and res_bad.use_fallback is True, f"Expected Hindi negation rejection: {bad_hi}"
+
+    # 3. Indic-digit effective dates (Devanagari & Malayalam digits): valid accepted, invalid rejected
+    for lang, ok_indic_date in (
+        ("hi", "१ जनवरी २०२६ से 2 Years FD की दर 7.25% है (3 करोड़ से कम)।"),
+        ("ml", "൧ ജനുവരി ൨൦൨൬ മുതൽ 2 Years FD നിരക്ക് 7.25% ആണ് (3 കോടിക്ക് താഴെ)."),
+    ):
+        res_date_ok = asyncio.run(
+            RateResponseGenerator(
+                _StubProvider(
+                    RateGroundedAnswer(
+                        answer=ok_indic_date,
+                        grounded=True,
+                        primary_rate_pct="7.25",
+                        rate_category="regular_callable",
+                    ).model_dump_json()
+                )
+            ).generate_rate_answer(
+                question="2 year FD rate?",
+                control_response=fd_ctrl,
+                language=lang,
+                rate_context=RateQueryContext(),
+            )
+        )
+        assert res_date_ok.success is True, f"Expected Indic-digit date acceptance for {lang}: {ok_indic_date}"
+
+    for lang, bad_indic_date in (
+        ("hi", "१ फरवरी २०२६ से 2 Years FD की दर 7.25% है (3 करोड़ से कम)।"),
+        ("ml", "൧ ഫെബ്രുവരി ൨൦൨൬ മുതൽ 2 Years FD നിരക്ക് 7.25% ആണ് (3 കോടിക്ക് താഴെ)."),
+    ):
+        res_date_bad = asyncio.run(
+            RateResponseGenerator(
+                _StubProvider(
+                    RateGroundedAnswer(
+                        answer=bad_indic_date,
+                        grounded=True,
+                        primary_rate_pct="7.25",
+                        rate_category="regular_callable",
+                    ).model_dump_json()
+                )
+            ).generate_rate_answer(
+                question="2 year FD rate?",
+                control_response=fd_ctrl,
+                language=lang,
+                rate_context=RateQueryContext(),
+            )
+        )
+        assert res_date_bad.success is False and res_date_bad.use_fallback is True, f"Expected Indic-digit bad date rejection for {lang}: {bad_indic_date}"

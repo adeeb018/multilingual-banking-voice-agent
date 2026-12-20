@@ -43,13 +43,28 @@ _MONTH_MAP = {
     "apr": 4, "april": 4, "may": 5, "jun": 6, "june": 6,
     "jul": 7, "july": 7, "aug": 8, "august": 8, "sep": 9, "sept": 9, "september": 9,
     "oct": 10, "october": 10, "nov": 11, "november": 11, "dec": 12, "december": 12,
+    # Hindi month names
+    "जनवरी": 1, "फरवरी": 2, "फ़रवरी": 2, "मार्च": 3, "अप्रैल": 4,
+    "मई": 5, "जून": 6, "जुलाई": 7, "अगस्त": 8,
+    "सितंबर": 9, "सितम्बर": 9, "अक्टूबर": 10, "अक्तूबर": 10,
+    "नवंबर": 11, "नवम्बर": 11, "दिसंबर": 12, "दिसम्बर": 12,
+    # Malayalam month names
+    "ജനുവരി": 1, "ഫെബ്രുവരി": 2, "മാർച്ച്": 3, "ഏപ്രിൽ": 4,
+    "മെയ്": 5, "മേയ്": 5, "ജൂൺ": 6, "ജൂലൈ": 7,
+    "ഓഗസ്റ്റ്": 8, "ആഗസ്റ്റ്": 8, "സെപ്റ്റംബർ": 9, "സെപ്തംബർ": 9,
+    "ഒക്ടോബർ": 10, "നവംബർ": 11, "ഡിസംബർ": 12,
 }
+_MONTH_ALTERNATION = "|".join(sorted((re.escape(k) for k in _MONTH_MAP), key=len, reverse=True))
 _TEXT_DATE_DMY_RE = re.compile(
-    r"\b(\d{1,2})\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{4})\b",
+    rf"(?<!\d)(\d{{1,2}})\s+({_MONTH_ALTERNATION}),?\s+(\d{{4}})(?!\d)",
     flags=re.IGNORECASE,
 )
 _TEXT_DATE_MDY_RE = re.compile(
-    r"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2}),?\s+(\d{4})\b",
+    rf"(?<![A-Za-z])({_MONTH_ALTERNATION})\s+(\d{{1,2}}),?\s+(\d{{4}})(?!\d)",
+    flags=re.IGNORECASE,
+)
+_TEXT_DATE_YMD_RE = re.compile(
+    rf"(?<!\d)(\d{{4}})\s+({_MONTH_ALTERNATION})\s+(\d{{1,2}})(?!\d)",
     flags=re.IGNORECASE,
 )
 _NON_CALLABLE_TEXT_RE = re.compile(
@@ -98,6 +113,16 @@ _SLAB_LOWER_BOUND_RE = re.compile(
     r"|\b(?:aur|ya)\s+usse\s+(?:upar|zyada|jyada|adhik)\b|\bse\s+(?:upar|zyada|jyada|adhik)\b"
     r"|ഉം\s*അതിന്\s*മുകളിലും|-?ന്\s*മുകളിൽ|അതിന്\s*മുകളിൽ|മുകളിൽ|മുതൽ\s*മുകളിലേക്ക്|അതിൽ\s*കൂടുതൽ"
     r"|>=|>"
+    r")",
+    flags=re.IGNORECASE,
+)
+_SLAB_NEGATION_RE = re.compile(
+    r"(?:"
+    r"\b(?:not|never|cannot|can't|won't|don't|doesn't|isn't|aren't|neither|nor)\b"
+    r"|\bno\s+(?:less|more|above|below|under|higher|lower|longer)\b"
+    r"|(?<![\u0900-\u097F])(?:नहीं|न|ना|मत|बगैर|बिना)(?![\u0900-\u097F])"
+    r"|\b(?:nahi|nahin|na|mat)\b"
+    r"|അല്ല|ഇല്ല|അല്ലാത്ത|കുറയാത്ത|കൂടാത്ത"
     r")",
     flags=re.IGNORECASE,
 )
@@ -478,26 +503,34 @@ def _allowed_fact_numbers(facts: PreparedRateFacts) -> set[str]:
 
 def _extract_answer_dates(answer_text: str) -> list[str]:
     """Extract ISO and localized numeric/month-name dates from answer text."""
-    found: list[str] = list(_DATE_RE.findall(answer_text))
-    for day_s, month_s, year_s in _DMY_NUMERIC_DATE_RE.findall(answer_text):
+    normalized = strip_zero_width_chars(answer_text).translate(_ASCII_TRANSLATION)
+    found: list[str] = list(_DATE_RE.findall(normalized))
+    for day_s, month_s, year_s in _DMY_NUMERIC_DATE_RE.findall(normalized):
         try:
             found.append(date(int(year_s), int(month_s), int(day_s)).isoformat())
         except ValueError:
             found.append(f"invalid:{day_s}-{month_s}-{year_s}")
-    for day_s, month_name, year_s in _TEXT_DATE_DMY_RE.findall(answer_text):
+    for day_s, month_name, year_s in _TEXT_DATE_DMY_RE.findall(normalized):
         month_num = _MONTH_MAP.get(month_name.lower())
         if month_num:
             try:
                 found.append(date(int(year_s), month_num, int(day_s)).isoformat())
             except ValueError:
                 found.append(f"invalid:{day_s}-{month_name}-{year_s}")
-    for month_name, day_s, year_s in _TEXT_DATE_MDY_RE.findall(answer_text):
+    for month_name, day_s, year_s in _TEXT_DATE_MDY_RE.findall(normalized):
         month_num = _MONTH_MAP.get(month_name.lower())
         if month_num:
             try:
                 found.append(date(int(year_s), month_num, int(day_s)).isoformat())
             except ValueError:
                 found.append(f"invalid:{month_name}-{day_s}-{year_s}")
+    for year_s, month_name, day_s in _TEXT_DATE_YMD_RE.findall(normalized):
+        month_num = _MONTH_MAP.get(month_name.lower())
+        if month_num:
+            try:
+                found.append(date(int(year_s), month_num, int(day_s)).isoformat())
+            except ValueError:
+                found.append(f"invalid:{year_s}-{month_name}-{day_s}")
     return found
 
 
@@ -507,6 +540,7 @@ def _strip_dates_for_slab_check(text: str) -> str:
     cleaned = _DMY_NUMERIC_DATE_RE.sub(" ", cleaned)
     cleaned = _TEXT_DATE_DMY_RE.sub(" ", cleaned)
     cleaned = _TEXT_DATE_MDY_RE.sub(" ", cleaned)
+    cleaned = _TEXT_DATE_YMD_RE.sub(" ", cleaned)
     return cleaned
 
 
@@ -556,12 +590,33 @@ def _extract_clause_amounts(clause_text: str, rate_span: tuple[int, int]) -> lis
     return amounts
 
 
+def _has_negated_slab_cue(clause_text: str, rate_span: tuple[int, int] | None = None) -> bool:
+    """Detect negation immediately around a slab boundary cue or rate mention."""
+    spans: list[tuple[int, int]] = []
+    for regex in (_SLAB_UPPER_BOUND_RE, _SLAB_LOWER_BOUND_RE):
+        for match in regex.finditer(clause_text):
+            spans.append((match.start(), match.end()))
+    if rate_span is not None:
+        spans.append(rate_span)
+
+    for start, end in spans:
+        before_raw = clause_text[max(0, start - 25) : start]
+        after_raw = clause_text[end : min(len(clause_text), end + 25)]
+        before_seg = re.split(r"[;,.।]", before_raw)[-1]
+        after_seg = re.split(r"[;,.।]", after_raw)[0]
+        if _SLAB_NEGATION_RE.search(before_seg) or _SLAB_NEGATION_RE.search(after_seg):
+            return True
+    return False
+
+
 def _clause_matches_slab(
     clause_text: str,
     rate_span: tuple[int, int],
     slab: PreparedSavingsSlab,
 ) -> bool:
     """Verify that a clause's boundary numbers and direction cues match the given slab."""
+    if _has_negated_slab_cue(clause_text, rate_span):
+        return False
     amounts = _extract_clause_amounts(clause_text, rate_span)
     if not amounts:
         return False
@@ -689,6 +744,11 @@ def _validate_rate_answer(
             if not extract_numeric_tokens(slab.rate_pct).issubset(answer_numbers):
                 logger.warning("Rate grounded answer omitted savings slab rate.")
                 return None
+        if len(facts.slabs) == 1 and _has_negated_slab_cue(
+            strip_zero_width_chars(answer_text).translate(_ASCII_TRANSLATION)
+        ):
+            logger.warning("Rate grounded answer negated single-slab boundary.")
+            return None
         if len(facts.slabs) > 1 and not _validate_multi_slab_mapping(answer_text, facts.slabs):
             logger.warning("Rate grounded answer failed multi-slab rate mapping.")
             return None
