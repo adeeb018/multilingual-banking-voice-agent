@@ -7,6 +7,7 @@ import { openCapture } from './services/capture.js'
 import { synthesize, transcribe } from './services/sarvamClient.js'
 
 import { createTranscriptEvent, createVerificationResultEvent, openConversation, responseLocale } from './services/conversationClient.js'
+import { createKbWaitingController } from './services/kbWaiting.js'
 import { createDemoPin } from './engine/demoPin.js'
 
 const clock = () => new Date().toISOString()
@@ -40,7 +41,15 @@ export default function useVoiceDesk() {
   const [sample, setSample] = useState('')
   const [seconds, setSeconds] = useState(0)
   const audio = useRef(null)
-  const rt = useRef({ bank: initialBank(), session: 0, status: 'idle', pin: '', sequence: 0, awaitingMobile: false, awaitingAccountSelection: false }).current
+  const rt = useRef({ bank: initialBank(), session: 0, status: 'idle', pin: '', sequence: 0, awaitingMobile: false, awaitingAccountSelection: false, activeTurnId: null, kbWaiting: null }).current
+  if (!rt.kbWaiting) {
+    rt.kbWaiting = createKbWaitingController({
+      isOffline: () => latest.current.offline,
+      getAudio: () => audio.current,
+      synthesizeSpeech: synthesize,
+      isTurnActive: (turnId) => rt.status === 'waiting' && rt.activeTurnId === turnId,
+    })
+  }
   const latest = useRef({})
   latest.current = { offline, auto, sample, tick, beginRecording }
 
@@ -53,6 +62,7 @@ export default function useVoiceDesk() {
     setAudit((items) => [item, ...items])
   }
   function stopSpeech(interrupt = false, speechOnset) {
+    rt.kbWaiting?.cancel()
     const interruptedText = interrupt && rt.status === 'speaking' ? rt.playback?.text : null
     audio.current?.pause()
     const detectionToPauseMs = speechOnset == null ? null : elapsed(speechOnset)
@@ -128,7 +138,7 @@ export default function useVoiceDesk() {
     controller.signal.addEventListener('abort', () => clearTimeout(timeout), { once: true })
     try {
       const source = await synthesize(text, language, controller.signal)
-      if (controller.signal.aborted) return
+      if (controller.signal.aborted || rt.playback !== playback) return
       const player = audio.current
       player.onplaying = began
       player.onended = done
@@ -154,6 +164,8 @@ export default function useVoiceDesk() {
   }
 
   function presentRemote(id, incoming, reply, start, interruption) {
+    rt.activeTurnId = null
+    stopSpeech(false)
     rt.awaitingMobile = reply.response_type === 'identification_required'
     rt.awaitingAccountSelection = reply.response_type === 'account_selection_required'
     if (requestOnlyPin && rt.controlId && requestsVerification(reply) && canOpenControlKeypad(rt.controlStatus, true, true)) {
@@ -191,6 +203,7 @@ export default function useVoiceDesk() {
     const accountSuffix = spokenAccountSuffix(event.transcript, rt.awaitingAccountSelection)
     rt.awaitingMobile = false
     rt.awaitingAccountSelection = false
+    rt.activeTurnId = String(id)
     phase('waiting')
     try {
       if (!rt.conversation) throw new Error('Section B is disconnected. End the call and reconnect.')
@@ -204,6 +217,8 @@ export default function useVoiceDesk() {
       if (rt.session === session) presentRemote(id, packet, reply, start, interruption)
     } catch (cause) {
       if (rt.session !== session) return
+      rt.activeTurnId = null
+      rt.kbWaiting?.cancel(String(id))
       setError(cause.message)
       setTurns((items) => items.map((item) => item.id === id ? { ...item, failed: true } : item))
       log('CONVERSATION_ERROR', { turn_id: id })
@@ -243,7 +258,16 @@ export default function useVoiceDesk() {
     phase('waiting')
     const start = performance.now()
     try {
-      const connection = openConversation(conversationUrl, rt.callId)
+      const connection = openConversation(conversationUrl, rt.callId, {
+        onKbProcessingStarted(reply) {
+          if (rt.session !== session) return
+          void rt.kbWaiting.startWaiting({
+            turnId: reply.turn_id,
+            language: reply.response_language,
+            locale: responseLocale(reply.response_language, rt.language),
+          })
+        },
+      })
       rt.conversation = connection
       const greeting = await connection.greeting
       if (rt.session === session) presentRemote(++rt.sequence, null, greeting, start)
@@ -389,6 +413,8 @@ export default function useVoiceDesk() {
     rt.verificationTurnId = null
     rt.awaitingMobile = false
     rt.awaitingAccountSelection = false
+    rt.activeTurnId = null
+    rt.kbWaiting?.reset()
     rt.pinRequested = false
     rt.pinBusy = false
     rt.conversation?.close()
