@@ -62,6 +62,17 @@ class CardDisplay(BaseModel):
     reference_id: str | None = None
 
 
+class WarmTransfer(BaseModel):
+    """Details of a human handoff for display in the simulated bank panel."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    queue: str
+    reason: str
+    handoff_id: str | None = None
+    call_summary: str | None = None
+
+
 class AgentResponseEvent(EventEnvelope):
     """Response payload with distinct high-level and specific classifications.
 
@@ -76,11 +87,12 @@ class AgentResponseEvent(EventEnvelope):
     decision: Decision
     response_type: ResponseType
     card_display: CardDisplay | None = None
+    warm_transfer: WarmTransfer | None = None
 
     @model_serializer(mode="wrap")
     def serialize_response(self, handler):
         data = handler(self)
-        for name in ("card_display",):
+        for name in ("card_display", "warm_transfer"):
             if data.get(name) is None:
                 data.pop(name, None)
         return data

@@ -35,6 +35,7 @@ from .events import (
     KbProcessingStartedEvent,
     UserTranscriptEvent,
     VerificationResultEvent,
+    WarmTransfer,
 )
 
 __all__ = [
@@ -65,5 +66,6 @@ __all__ = [
 	"ResponseType",
 	"UserTranscriptEvent",
 	"VerificationResultEvent",
+	"WarmTransfer",
 	"meets",
 ]
