@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -41,6 +42,7 @@ from app.sanitization import (
 
 logger = logging.getLogger(__name__)
 
+_DEFAULT_KB_GENERATION_TIMEOUT_SECONDS = 6.0
 _MAX_QUESTION_LENGTH = 500
 _REDACTED_ONLY_RE = re.compile(r"\[REDACTED\]|\W+")
 _LEAKAGE_MARKERS = (
@@ -119,17 +121,20 @@ CRITICAL RULES:
    - `hi`: Natural Hindi (Devanagari script)
    - `hinglish`: Conversational Roman-script Hinglish
    - `ml`: Natural Malayalam
-2. Strict grounding:
+2. Strict grounding and query-relevant detail selection:
    - Use ONLY information explicitly supported by `passages`.
    - NEVER invent, extrapolate, or guess interest rates, fees, charges, eligibility
      criteria, product features, limits, or banking policies.
-   - Include important rates, interest-rate slabs, deposit conditions, eligibility
-     requirements, fees, charges, limits, effective dates, and qualifications when
-     relevant, keeping numeric values, currency amounts, percentages, and timelines exact.
+   - Query relevance governs detail selection: include ONLY the rates, slabs,
+     deposit conditions, eligibility requirements, fees, charges, limits,
+     effective dates, and qualifications that directly answer `question` or are
+     necessary so the answer is not misleading for the customer's stated product
+     and circumstances. Keep numeric values, currency amounts, percentages, and
+     timelines exact.
    - NEVER omit a qualification (such as balance tier, deposit slab, senior-citizen
      condition, callable/non-callable rule, or customer eligibility) that changes the
      meaning of a financial fact, and NEVER quote a rate or condition that does not
-     apply to the customer's stated circumstances.
+     apply to the customer's stated circumstances or was not asked about.
    - Product-specific variants vs. general category questions:
      - When the caller asks a general category question (e.g., benefits or features of
        a savings account, deposit, or loan) and `passages` only describe specific named
@@ -481,7 +486,10 @@ class KBResponseGenerator:
         *,
         formatter: BankingResponseFormatter | None = None,
         response_service: ResponseService | None = None,
+        timeout_seconds: float = _DEFAULT_KB_GENERATION_TIMEOUT_SECONDS,
     ) -> None:
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be positive.")
         self._provider_client = provider_client
         self._formatter = (
             formatter if formatter is not None else default_banking_formatter
@@ -489,6 +497,7 @@ class KBResponseGenerator:
         self._response_service = (
             response_service if response_service is not None else default_response_service
         )
+        self._timeout_seconds = timeout_seconds
 
     def _get_provider(self) -> StructuredLLMProvider:
         if self._provider_client is None:
@@ -518,17 +527,42 @@ class KBResponseGenerator:
         passages: Sequence[RetrievedKBPassage],
         language: str,
     ) -> KBResponseResult:
-        if detect_conflicting_passages([p.text for p in passages]):
+        selected_passages: list[RetrievedKBPassage] = []
+        sanitized_texts: list[str] = []
+        seen_texts: set[str] = set()
+        for passage in passages:
+            safe_text = sanitize_kb_passage_text(passage.text)
+            if safe_text is None:
+                continue
+            dedupe_key = re.sub(r"\s+", " ", safe_text).strip().lower()
+            if dedupe_key in seen_texts:
+                continue
+            seen_texts.add(dedupe_key)
+            sanitized_texts.append(safe_text)
+            selected_passages.append(passage)
+
+        if not selected_passages:
+            return self._fallback_unavailable(language)
+        if detect_conflicting_passages(sanitized_texts):
             return self._fallback_empty(language)
+
+        rendered_passages = selected_passages[:2]
         localized = self._formatter.format_knowledge_search(
-            {"passages": [p.model_dump() for p in passages]},
+            {"passages": [p.model_dump() for p in selected_passages]},
             language,
         )
+        source_refs: list[str] = []
+        for passage in rendered_passages:
+            label = _format_source_label(passage)
+            if label and label not in source_refs:
+                source_refs.append(label)
         return KBResponseResult(
             text=localized.text,
             language=localized.language,
             used_fallback=True,
             insufficient_evidence=False,
+            source_ids=[p.source_id for p in rendered_passages],
+            source_references=source_refs,
             spoken_text=format_spoken_text(localized.text, localized.language),
         )
 
@@ -657,22 +691,31 @@ class KBResponseGenerator:
 
         try:
             provider = self._get_provider()
-            raw_output = await provider.generate_structured(
-                system_instruction=KB_GENERATION_INSTRUCTIONS,
-                user_content=generation_input.model_dump_json(exclude_none=True),
-                response_model=KBGroundedAnswer,
-                schema_name="KBGroundedAnswer",
+            raw_output = await asyncio.wait_for(
+                provider.generate_structured(
+                    system_instruction=KB_GENERATION_INSTRUCTIONS,
+                    user_content=generation_input.model_dump_json(exclude_none=True),
+                    response_model=KBGroundedAnswer,
+                    schema_name="KBGroundedAnswer",
+                ),
+                timeout=self._timeout_seconds,
             )
             parsed = (
                 raw_output
                 if isinstance(raw_output, KBGroundedAnswer)
                 else KBGroundedAnswer.model_validate_json(raw_output)
             )
+        except TimeoutError:
+            logger.warning("KB response generation timed out; using deterministic fallback.")
+            return self._fallback_with_passages(passages, target_lang)
         except NLUServiceError as exc:
             logger.warning("KB response generation provider error (%s); using deterministic fallback.", type(exc).__name__)
             return self._fallback_with_passages(passages, target_lang)
         except (ValidationError, json.JSONDecodeError, TypeError, ValueError):
             logger.warning("KB response generation returned malformed output; using deterministic fallback.")
+            return self._fallback_with_passages(passages, target_lang)
+        except Exception as exc:
+            logger.warning("Unexpected KB response generation failure (%s); using deterministic fallback.", type(exc).__name__)
             return self._fallback_with_passages(passages, target_lang)
 
         if parsed.insufficient_evidence or parsed.contradictory or not parsed.grounded:
@@ -685,7 +728,7 @@ class KBResponseGenerator:
             language=target_lang,
         )
         if verified is None:
-            return self._fallback_empty(target_lang)
+            return self._fallback_with_passages(passages, target_lang)
         return verified
 
 

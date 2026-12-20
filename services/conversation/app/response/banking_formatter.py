@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any
 
@@ -993,7 +994,13 @@ def _format_slab_range(from_inr: Any, to_inr_exclusive: Any, language: str) -> s
     return f"{low} to below {high}"
 
 
-def _localize_applies_to(text: str | None, language: str, *, fallback_key: str = "deposits below 3 crore") -> str:
+def _localize_applies_to(
+    text: str | None,
+    language: str,
+    *,
+    fallback_key: str = "deposits below 3 crore",
+    senior_citizen: bool = False,
+) -> str:
     if text is None:
         text = fallback_key
     lowered = text.lower()
@@ -1005,13 +1012,39 @@ def _localize_applies_to(text: str | None, language: str, *, fallback_key: str =
             "ml": "1 കോടി മുതൽ 3 കോടിക്ക് താഴെയുള്ള നോൺ-കോളബിൾ നിക്ഷേപങ്ങൾക്ക്",
         }[language]
     if "below 3 crore" in lowered:
+        if senior_citizen:
+            return {
+                "en": f"senior citizens on {text}",
+                "hi": "सीनियर सिटीज़न के लिए 3 करोड़ से कम जमा पर लागू",
+                "hinglish": "senior citizens ke liye 3 crore se kam deposits par laagu",
+                "ml": "മുതിർന്ന പൗരന്മാർക്ക് 3 കോടിക്ക് താഴെയുള്ള നിക്ഷേപങ്ങൾക്ക് ബാധകം",
+            }[language]
         return {
             "en": text,
             "hi": "3 करोड़ से कम जमा पर लागू",
             "hinglish": "3 crore se kam deposits par laagu",
             "ml": "3 കോടിക്ക് താഴെയുള്ള നിക്ഷേപങ്ങൾക്ക് ബാധകം",
         }[language]
+    if senior_citizen:
+        return {
+            "en": f"senior citizens ({text})",
+            "hi": f"सीनियर सिटीज़न ({text})",
+            "hinglish": f"senior citizens ({text})",
+            "ml": f"മുതിർന്ന പൗരന്മാർക്ക് ({text})",
+        }[language]
     return text
+
+
+@dataclass(frozen=True)
+class RateQueryContext:
+    """Query-scope hints extracted from the caller's request and retained state."""
+
+    senior_citizen_requested: bool = False
+    non_callable_requested: bool = False
+    comparison_requested: bool = False
+    all_details_requested: bool = False
+    fees_requested: bool = False
+    amount_inr: float | None = None
 
 
 class BankingResponseFormatter:
@@ -1045,6 +1078,8 @@ class BankingResponseFormatter:
         operation: Operation,
         response: ControlResponse | None,
         language: str,
+        *,
+        rate_context: RateQueryContext | None = None,
     ) -> LocalizedResponse:
         """Dispatch a ControlResponse safely for its operation and status."""
         if not isinstance(response, ControlResponse):
@@ -1084,7 +1119,7 @@ class BankingResponseFormatter:
         if operation is Operation.GET_TRANSACTIONS:
             return self.format_transactions(response, language)
         if operation is Operation.GET_RATE:
-            return self.format_rate(response, language)
+            return self.format_rate(response, language, rate_context=rate_context)
         if operation is Operation.TRANSFER_TO_AGENT:
             return self.format_human_handoff(response, language)
         return self.format_action_outcome(response, language)
@@ -1395,6 +1430,7 @@ class BankingResponseFormatter:
         language: str,
         *,
         spoken: bool = False,
+        rate_context: RateQueryContext | None = None,
     ) -> LocalizedResponse:
         if isinstance(data, ControlResponse) and data.status is not ControlStatus.SUCCESS:
             if data.error_code == "no_rate":
@@ -1406,11 +1442,11 @@ class BankingResponseFormatter:
 
         product = _safe_str(payload.get("product"))
         if product in _RATE_PRODUCT_LABELS:
-            result = self._format_fd_rate(payload, product, language)
+            result = self._format_fd_rate(payload, product, language, rate_context=rate_context)
         elif product == "savings":
-            result = self._format_savings_rate(payload, language)
+            result = self._format_savings_rate(payload, language, rate_context=rate_context)
         elif product == "loan":
-            result = self._format_loan_rate(payload, language)
+            result = self._format_loan_rate(payload, language, rate_context=rate_context)
         else:
             return self._render(ResponseKey.RATE_UNAVAILABLE, language)
         if spoken:
@@ -1427,6 +1463,8 @@ class BankingResponseFormatter:
         payload: Mapping[str, Any],
         product: str,
         language: str,
+        *,
+        rate_context: RateQueryContext | None = None,
     ) -> LocalizedResponse:
         used_lang = self._lang(language)
         tenure = _safe_text_value(payload.get("tenure"))
@@ -1434,7 +1472,12 @@ class BankingResponseFormatter:
         if tenure is None or rate_pct is None:
             return self._render(ResponseKey.RATE_UNAVAILABLE, language)
 
-        applies_to = _localize_applies_to(_safe_text_value(payload.get("applies_to")), used_lang)
+        senior_applied = payload.get("senior_citizen_rate_applied") is True
+        applies_to = _localize_applies_to(
+            _safe_text_value(payload.get("applies_to")),
+            used_lang,
+            senior_citizen=bool(rate_context is not None and senior_applied),
+        )
         product_name = _lookup_label(_RATE_PRODUCT_LABELS, product, used_lang, product)
         main = self._render(
             ResponseKey.FD_RATE_RESPONSE,
@@ -1448,7 +1491,21 @@ class BankingResponseFormatter:
         used_lang = main.language
 
         senior_pct = _format_rate_pct(payload.get("senior_citizen_rate_pct"))
-        if senior_pct is not None:
+        include_senior_detail = (
+            senior_pct is not None
+            and (
+                rate_context is None
+                or (
+                    not senior_applied
+                    and (
+                        rate_context.senior_citizen_requested
+                        or rate_context.comparison_requested
+                        or rate_context.all_details_requested
+                    )
+                )
+            )
+        )
+        if include_senior_detail:
             parts.append(
                 self._render(
                     ResponseKey.FD_RATE_SENIOR_DETAIL,
@@ -1458,7 +1515,16 @@ class BankingResponseFormatter:
             )
 
         non_callable_pct = _format_rate_pct(payload.get("non_callable_rate_pct"))
-        if non_callable_pct is not None:
+        include_non_callable = (
+            non_callable_pct is not None
+            and (
+                rate_context is None
+                or rate_context.non_callable_requested
+                or rate_context.comparison_requested
+                or rate_context.all_details_requested
+            )
+        )
+        if include_non_callable:
             non_callable_applies = _localize_applies_to(
                 _safe_text_value(payload.get("non_callable_applies_to")),
                 used_lang,
@@ -1488,14 +1554,35 @@ class BankingResponseFormatter:
         self,
         payload: Mapping[str, Any],
         language: str,
+        *,
+        rate_context: RateQueryContext | None = None,
     ) -> LocalizedResponse:
         raw_slabs = payload.get("slabs")
         if not isinstance(raw_slabs, list) or not raw_slabs:
             return self._render(ResponseKey.RATE_UNAVAILABLE, language)
 
+        selected_slabs = raw_slabs
+        if (
+            rate_context is not None
+            and rate_context.amount_inr is not None
+            and not rate_context.all_details_requested
+            and not rate_context.comparison_requested
+        ):
+            matched_slabs = []
+            for slab in raw_slabs:
+                if not isinstance(slab, Mapping):
+                    continue
+                low = _to_decimal(slab.get("from_inr"))
+                high = _to_decimal(slab.get("to_inr_exclusive"))
+                amt = _to_decimal(rate_context.amount_inr)
+                if low is not None and amt is not None and amt >= low and (high is None or amt < high):
+                    matched_slabs.append(slab)
+            if matched_slabs:
+                selected_slabs = matched_slabs
+
         used_lang = self._lang(language)
         slab_texts: list[str] = []
-        for slab in raw_slabs:
+        for slab in selected_slabs:
             if not isinstance(slab, Mapping):
                 continue
             rate_pct = _format_rate_pct(slab.get("rate_pct"))
@@ -1526,7 +1613,16 @@ class BankingResponseFormatter:
         parts = [header.text]
         used_lang = header.language
 
-        if payload.get("same_for_senior_citizens") is True:
+        include_senior_note = (
+            payload.get("same_for_senior_citizens") is True
+            and (
+                rate_context is None
+                or rate_context.senior_citizen_requested
+                or rate_context.comparison_requested
+                or rate_context.all_details_requested
+            )
+        )
+        if include_senior_note:
             parts.append(self._render(ResponseKey.SAVINGS_RATE_SENIOR_SAME, used_lang).text)
 
         effective_date = _safe_text_value(payload.get("effective_date"))
@@ -1544,6 +1640,8 @@ class BankingResponseFormatter:
         self,
         payload: Mapping[str, Any],
         language: str,
+        *,
+        rate_context: RateQueryContext | None = None,
     ) -> LocalizedResponse:
         used_lang = self._lang(language)
         loan_name = (
@@ -1575,7 +1673,15 @@ class BankingResponseFormatter:
         used_lang = main.language
 
         fee = _safe_text_value(payload.get("processing_fee_as_printed"))
-        if fee is not None:
+        include_fee = (
+            fee is not None
+            and (
+                rate_context is None
+                or rate_context.fees_requested
+                or rate_context.all_details_requested
+            )
+        )
+        if include_fee:
             parts.append(
                 self._render(
                     ResponseKey.LOAN_FEE_DETAIL,

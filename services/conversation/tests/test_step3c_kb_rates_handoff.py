@@ -264,6 +264,14 @@ def test_kb_query_sanitizes_credentials_and_mobile_before_control(
 def test_l0_interest_rate_fd_two_turn_tenure_savings_and_loan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from app.nlu.errors import NLUServiceError
+    from app.response.rate_responder import rate_responder
+
+    class _FallbackRateProvider:
+        async def generate_structured(self, **kwargs: Any) -> Any:
+            raise NLUServiceError("force deterministic fallback")
+
+    monkeypatch.setattr(rate_responder, "_provider_client", _FallbackRateProvider())
     results = iter(
         [
             # Turn 1: FD rate missing tenure
@@ -396,6 +404,14 @@ def test_l0_interest_rate_fd_two_turn_tenure_savings_and_loan(
 def test_rate_no_rate_refused_malformed_timeout_and_formatter_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from app.nlu.errors import NLUServiceError
+    from app.response.rate_responder import rate_responder
+
+    class _FallbackRateProvider:
+        async def generate_structured(self, **kwargs: Any) -> Any:
+            raise NLUServiceError("force deterministic fallback")
+
+    monkeypatch.setattr(rate_responder, "_provider_client", _FallbackRateProvider())
     async def fake_analyze(*args: Any, **kwargs: Any) -> NLUResult:
         return _make_result(
             Intent.KB_QUERY,
@@ -504,9 +520,9 @@ def test_rate_no_rate_refused_malformed_timeout_and_formatter_call(
     calls: list[Operation] = []
     orig_format = banking_formatter.format_control_response
 
-    def spy_format(op: Operation, resp: ControlResponse | None, lang: str) -> Any:
+    def spy_format(op: Operation, resp: ControlResponse | None, lang: str, **kwargs: Any) -> Any:
         calls.append(op)
-        return orig_format(op, resp, lang)
+        return orig_format(op, resp, lang, **kwargs)
 
     monkeypatch.setattr(banking_formatter, "format_control_response", spy_format)
     client_ok, _ = _mock_control(
