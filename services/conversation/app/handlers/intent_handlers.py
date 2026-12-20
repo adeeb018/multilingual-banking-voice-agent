@@ -380,30 +380,20 @@ def format_account_selection_options(
     language: str = "en",
 ) -> str:
     """Format safe account options using only account_type and final 4 digits."""
+    from app.response.banking_formatter import format_account_display
+
     lang = language if language in {"en", "hi", "hinglish", "ml"} else "en"
     labels: list[str] = []
     for item in accounts:
         acct_type = str(item.get("account_type", "")).strip()
-        last4 = _extract_last4_from_masked(str(item.get("masked_account_no", "")).strip())
         type_label = acct_type.title() if acct_type else ""
-        if type_label and last4:
-            if lang == "hi":
-                labels.append(f"{type_label} खाता, अंतिम चार अंक {last4}")
-            elif lang == "hinglish":
-                labels.append(f"{type_label} account, last four digits {last4}")
-            elif lang == "ml":
-                labels.append(f"{type_label} അക്കൗണ്ട്, അവസാന അക്കങ്ങൾ {last4}")
-            else:
-                labels.append(f"{type_label} account ending in {last4}")
-        elif last4:
-            if lang == "hi":
-                labels.append(f"अंतिम चार अंक {last4} वाला खाता")
-            elif lang == "hinglish":
-                labels.append(f"last four digits {last4} wala account")
-            elif lang == "ml":
-                labels.append(f"അവസാന അക്കങ്ങൾ {last4} ഉള്ള അക്കൗണ്ട്")
-            else:
-                labels.append(f"account ending in {last4}")
+        formatted = format_account_display(
+            item.get("masked_account_no"),
+            language=lang,
+            account_type=type_label or None,
+        )
+        if formatted is not None:
+            labels.append(formatted)
         elif type_label:
             if lang == "hi":
                 labels.append(f"{type_label} खाता")

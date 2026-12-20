@@ -1,14 +1,22 @@
+# syntax=docker/dockerfile:1
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HF_HOME=/cache/huggingface
 WORKDIR /srv
 
 # The CPU build of torch, so sentence-transformers doesn't pull in the CUDA wheels.
-RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install torch --index-url https://download.pytorch.org/whl/cpu
+
+# Install third-party dependencies separately from shared contracts so contract edits
+# do not invalidate the heavy ML/web dependency layer.
+COPY services/control/requirements.txt .
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install -r requirements.txt
 
 COPY packages/contracts /packages/contracts
-COPY services/control/requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt /packages/contracts
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install /packages/contracts
 
 COPY services/control/ .
 

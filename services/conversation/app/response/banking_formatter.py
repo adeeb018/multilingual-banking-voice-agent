@@ -887,15 +887,45 @@ def _safe_last4(value: Any) -> str | None:
     return ascii_text if _FOUR_DIGITS_RE.fullmatch(ascii_text) else None
 
 
-def _safe_masked_account(value: Any) -> str | None:
+def extract_account_last4(value: Any) -> str | None:
+    """Return only the trailing 4 digits from a masked or raw account number."""
     text = _safe_str(value)
     if text is None:
         return None
     ascii_text = text.translate(_ASCII_TRANSLATION)
-    if _LONG_DIGIT_SEQUENCE_PATTERN.search(ascii_text) or _SPOKEN_MOBILE_SPAN_PATTERN.search(ascii_text):
-        digits = re.sub(r"\D", "", ascii_text)
-        return f"XXXXXX{digits[-4:]}" if len(digits) >= 4 else "XXXXXX"
-    return text
+    digits = re.sub(r"\D", "", ascii_text)
+    if len(digits) >= 4:
+        return digits[-4:]
+    return None
+
+
+def format_account_display(
+    value: Any,
+    language: str = "en",
+    *,
+    account_type: str | None = None,
+) -> str | None:
+    """Format a customer-facing account reference with only the last four digits."""
+    last4 = extract_account_last4(value)
+    if last4 is None:
+        return None
+    lang = language if language in {"en", "hi", "hinglish", "ml"} else "en"
+    type_label = _safe_str(account_type)
+    if type_label:
+        if lang == "hi":
+            return f"{type_label} खाता, अंतिम चार अंक {last4}"
+        if lang == "hinglish":
+            return f"{type_label} account ending in {last4}"
+        if lang == "ml":
+            return f"{type_label} അക്കൗണ്ട്, അവസാന അക്കങ്ങൾ {last4}"
+        return f"{type_label} account ending in {last4}"
+    if lang == "hi":
+        return f"खाता, अंतिम चार अंक {last4}"
+    if lang == "hinglish":
+        return f"account ending in {last4}"
+    if lang == "ml":
+        return f"അവസാന അക്കങ്ങൾ {last4} ഉള്ള അക്കൗണ്ട്"
+    return f"account ending in {last4}"
 
 
 def _safe_text_value(value: Any) -> str | None:
@@ -1081,9 +1111,8 @@ class BankingResponseFormatter:
         for account in raw_accounts:
             if not isinstance(account, Mapping):
                 continue
-            masked_no = _safe_masked_account(account.get("masked_account_no"))
             balance = _format_inr(account.get("balance"))
-            if masked_no is None or balance is None:
+            if balance is None:
                 continue
             account_type = _lookup_label(
                 _ACCOUNT_TYPE_LABELS,
@@ -1091,11 +1120,17 @@ class BankingResponseFormatter:
                 used_lang,
                 _ACCOUNT_TYPE_LABELS["savings"][used_lang],
             )
+            account_display = format_account_display(
+                account.get("masked_account_no"),
+                used_lang,
+                account_type=account_type,
+            )
+            if account_display is None:
+                continue
             item_resp = self._render(
                 ResponseKey.ACCOUNT_SUMMARY_ITEM,
                 used_lang,
-                account_type=account_type,
-                masked_account_no=masked_no,
+                account_display=account_display,
                 balance=balance,
             )
             used_lang = item_resp.language
@@ -1298,18 +1333,18 @@ class BankingResponseFormatter:
         if not isinstance(raw_txns, list):
             return self._render(ResponseKey.PERSONAL_DATA_UNAVAILABLE, language)
 
-        masked_account_no = _safe_masked_account(payload.get("masked_account_no"))
+        used_lang = self._lang(language)
+        account_display = format_account_display(payload.get("masked_account_no"), used_lang)
         if not raw_txns:
-            if masked_account_no is not None:
+            if account_display is not None:
                 return self._render(
                     ResponseKey.TRANSACTIONS_EMPTY,
-                    language,
-                    masked_account_no=masked_account_no,
+                    used_lang,
+                    account_display=account_display,
                 )
-            return self._render(ResponseKey.TRANSACTIONS_EMPTY_GENERIC, language)
+            return self._render(ResponseKey.TRANSACTIONS_EMPTY_GENERIC, used_lang)
 
         rendered_items: list[str] = []
-        used_lang = self._lang(language)
         for txn in raw_txns[:MAX_TRANSACTIONS_DISPLAY]:
             if not isinstance(txn, Mapping):
                 continue
@@ -1336,20 +1371,20 @@ class BankingResponseFormatter:
             rendered_items.append(item_resp.text)
 
         if not rendered_items:
-            if masked_account_no is not None:
+            if account_display is not None:
                 return self._render(
                     ResponseKey.TRANSACTIONS_EMPTY,
-                    language,
-                    masked_account_no=masked_account_no,
+                    used_lang,
+                    account_display=account_display,
                 )
-            return self._render(ResponseKey.TRANSACTIONS_EMPTY_GENERIC, language)
+            return self._render(ResponseKey.TRANSACTIONS_EMPTY_GENERIC, used_lang)
 
         items_text = " ".join(rendered_items)
-        if masked_account_no is not None:
+        if account_display is not None:
             return self._render(
                 ResponseKey.TRANSACTIONS_HEADER,
                 used_lang,
-                masked_account_no=masked_account_no,
+                account_display=account_display,
                 items=items_text,
             )
         return self._render(ResponseKey.TRANSACTIONS_HEADER_GENERIC, used_lang, items=items_text)
