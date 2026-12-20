@@ -5,7 +5,7 @@ import { samples, shortcuts } from '../engine/mockBankRouter.js'
 const bars = [8, 13, 20, 12, 26, 32, 19, 36, 44, 27, 37, 29, 43, 20, 32, 23, 13, 25, 16, 9]
 const statuses = {
   idle: 'Microphone idle', ready: 'Ready for caller', connecting: 'Waiting for microphone',
-  waiting: 'Waiting for Section B', recording: 'Listening', transcribing: 'Transcribing', synthesizing: 'Preparing reply', speaking: 'Agent speaking',
+  waiting: 'Waiting for reply', recording: 'Listening', transcribing: 'Transcribing', synthesizing: 'Preparing reply', speaking: 'Agent speaking',
 }
 
 export default function CallerConsole({ desk }) {
@@ -32,13 +32,13 @@ export default function CallerConsole({ desk }) {
               animationDelay: index * -55 + 'ms',
             }} />)}
           </div>
-          <button type="button" className="button mic-button" disabled={!recording && (!desk.canInput || !desk.micAvailable)} onClick={desk.mic}
+          {/* Show push-to-talk only in offline mode; live calls use continuous listening */}
+          {desk.offline && <button type="button" className="button mic-button" disabled={!recording && (!desk.canInput || !desk.micAvailable)} onClick={desk.mic}
             aria-pressed={recording}>
-            {recording ? <Square size={15} /> : <Mic size={16} />}{recording ? 'Stop recording' : desk.offline ? 'Test mic with sample' : 'Push to talk'}
-          </button>
-          {desk.offline ? <p className="muted small">Offline uses sample transcripts. Turn off Mock Mode to transcribe your voice.</p>
-            : <label className="switch-row compact"><input type="checkbox" role="switch" checked={desk.auto}
-              onChange={(event) => desk.setAuto(event.target.checked)} /> Auto-VAD</label>}
+            {recording ? <Square size={15} /> : <Mic size={16} />}{recording ? 'Stop recording' : 'Test mic with sample'}
+          </button>}
+          {desk.offline && <p className="muted small">Offline uses sample transcripts. Turn off Mock Mode to transcribe your voice.</p>}
+          {!desk.offline && desk.active && <p className="muted small"><Mic size={14} /> Listening continuously — speak naturally like a phone call.</p>}
         </div>
         {desk.barge && <div className="barge barge-active">
           <Zap size={14} /><span>Barge-in · {desk.barge.trigger}{desk.barge.detection_to_pause_ms != null && ` · detection to pause call ${desk.barge.detection_to_pause_ms} ms`}</span><p>{desk.barge.interrupted_text}</p>
