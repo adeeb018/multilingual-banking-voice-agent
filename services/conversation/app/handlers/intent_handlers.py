@@ -78,6 +78,7 @@ _DECISION_BY_RESPONSE_TYPE: dict[ResponseType, Decision] = {
     ResponseType.CONFIRMATION_CLARIFICATION: Decision.CLARIFY,
     ResponseType.MISSING_INFORMATION: Decision.CLARIFY,
     ResponseType.IDENTIFICATION_REQUIRED: Decision.CLARIFY,
+    ResponseType.ACCOUNT_SELECTION_REQUIRED: Decision.CLARIFY,
     ResponseType.VERIFICATION_REQUIRED: Decision.CLARIFY,
     ResponseType.WORKFLOW_UNAVAILABLE: Decision.WORKFLOW_UNAVAILABLE,
     ResponseType.KB_QUERY: Decision.KB_QUERY,
@@ -309,6 +310,47 @@ _ACCOUNT_TYPE_SYNONYMS: dict[str, frozenset[str]] = {
 }
 
 
+_ORDINAL_ACCOUNT_PATTERNS: tuple[tuple[int, re.Pattern[str]], ...] = (
+    (
+        0,
+        re.compile(
+            r"(?<!\w)(?:first|1st|pahla|pehla|pahli|pehli"
+            r"|पहला|पहली|प्रथम|ഒന്നാമത്തെ|ആദ്യത്തെ|ഒന്നാമത്)(?!\w)",
+            flags=re.IGNORECASE,
+        ),
+    ),
+    (
+        1,
+        re.compile(
+            r"(?<!\w)(?:second|2nd|doosra|dusra|doosri|dusri"
+            r"|दूसरा|दूसरी|द्वितीय|രണ്ടാമത്തെ|രണ്ടാമത്)(?!\w)",
+            flags=re.IGNORECASE,
+        ),
+    ),
+    (
+        2,
+        re.compile(
+            r"(?<!\w)(?:third|3rd|teesra|tisra|teesri|tisri"
+            r"|तीसरा|तीसरी|तृतीय|മൂന്നാമത്തെ|മൂന്നാമത്)(?!\w)",
+            flags=re.IGNORECASE,
+        ),
+    ),
+)
+
+
+def extract_account_ordinal(text: str) -> int | None:
+    """Deterministically extract a 0-based account ordinal (1st/2nd/3rd) in supported languages."""
+    if contains_credential_keyword(text) or contains_explicit_credential(text):
+        return None
+    matches: list[int] = []
+    for index, pattern in _ORDINAL_ACCOUNT_PATTERNS:
+        if pattern.search(text):
+            matches.append(index)
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
 def extract_account_type_hint(text: str) -> str | None:
     """Deterministically detect an account type keyword in multilingual transcripts."""
     lowered = text.lower()
@@ -372,11 +414,57 @@ def format_account_selection_options(
     return ", ".join(labels)
 
 
+def _match_account_type_from_transcript(
+    transcript: str | None,
+    valid_accounts: list[dict[str, Any]],
+) -> str | None:
+    """Data-driven match of a unique account_type from Section C's returned accounts."""
+    if not isinstance(transcript, str) or not transcript.strip():
+        return None
+    norm = re.sub(r"[^\w\s]", " ", transcript.lower())
+    norm = re.sub(r"\s+", " ", norm).strip()
+    if not norm:
+        return None
+
+    distinct_types: list[str] = []
+    seen_types: set[str] = set()
+    for item in valid_accounts:
+        raw_type = str(item.get("account_type", "")).strip().lower()
+        if raw_type and raw_type not in seen_types:
+            seen_types.add(raw_type)
+            distinct_types.append(raw_type)
+
+    if not distinct_types:
+        return None
+
+    # 1. Match full normalized account_type names returned by Section C
+    matched_types: list[str] = []
+    for acct_type in distinct_types:
+        if re.search(rf"(?<!\w){re.escape(acct_type)}(?!\w)", norm):
+            matched_types.append(acct_type)
+    if len(matched_types) == 1:
+        return matched_types[0]
+    if len(matched_types) > 1:
+        return None
+
+    # 2. Match distinctive non-generic tokens from Section C account_type names
+    stop_tokens = {"account", "acct", "the", "one", "my", "au", "bank"}
+    token_matched: list[str] = []
+    for acct_type in distinct_types:
+        tokens = [t for t in re.split(r"[\s_-]+", acct_type) if len(t) >= 3 and t not in stop_tokens]
+        if any(re.search(rf"(?<!\w){re.escape(tok)}(?!\w)", norm) for tok in tokens):
+            token_matched.append(acct_type)
+    if len(token_matched) == 1:
+        return token_matched[0]
+    return None
+
+
 def match_account_ref_from_summary(
     summary_data: Any,
     *,
     account_type: str | None = None,
     last4: str | None = None,
+    transcript: str | None = None,
 ) -> tuple[str | None, str, list[dict[str, Any]]]:
     """Match a unique Section C opaque `account_ref` from a GET_ACCOUNTS_SUMMARY payload."""
     if not isinstance(summary_data, dict):
@@ -399,9 +487,11 @@ def match_account_ref_from_summary(
         account_type.strip().lower()
         if isinstance(account_type, str)
         and account_type.strip()
-        and account_type.strip().upper() != "UNKNOWN"
+        and account_type.strip().upper() not in {"UNKNOWN", "OTHER"}
         else None
     )
+    if expected_type is None and transcript:
+        expected_type = _match_account_type_from_transcript(transcript, valid_accounts)
     expected_last4 = (
         last4.strip()
         if isinstance(last4, str) and last4.strip()
@@ -746,7 +836,7 @@ def apply_non_auth_control_response(
                 state,
                 text=prompt.text,
                 language=prompt.language,
-                response_type=ResponseType.MISSING_INFORMATION,
+                response_type=ResponseType.ACCOUNT_SELECTION_REQUIRED,
             )
 
         handoff_reason = derive_handoff_reason(state, explicit_reason="fraud")
@@ -1031,6 +1121,8 @@ def build_personal_banking_request(
         if value == "UNKNOWN":
             continue
         if preserving_tx_selection and key == "personal_query_type":
+            continue
+        if preserving_tx_selection and key == "account_type" and value == "OTHER":
             continue
         merged[key] = value
     if preserving_tx_selection:

@@ -342,6 +342,19 @@ _ACCOUNT_SUFFIX_PATTERNS = (
         rf"\b(?:account|savings|current|checking)\s+(?:ending\s+(?:in|with)?|last\s+(?:four|4)\s*(?:digits?)?)\s*{_FOUR_DIGITS}",
         flags=re.IGNORECASE,
     ),
+    # English: "account 0001", "the 0001 one", "0001 account"
+    re.compile(
+        rf"\b(?:account|savings|current|checking)\s+{_FOUR_DIGITS}",
+        flags=re.IGNORECASE,
+    ),
+    re.compile(
+        rf"\bthe\s+{_FOUR_DIGITS}\s+one\b",
+        flags=re.IGNORECASE,
+    ),
+    re.compile(
+        rf"(?<!{_DIGIT_CHAR}){_FOUR_DIGITS}\s+(?:account|one)\b",
+        flags=re.IGNORECASE,
+    ),
     # Hinglish: "4821 wala account", "4821 wali savings account"
     re.compile(
         rf"(?<!{_DIGIT_CHAR}){_FOUR_DIGITS}\s*(?:wala|wali|wale)\s*(?:(?:savings|current|checking)\s+)?account\b",
@@ -359,6 +372,10 @@ _ACCOUNT_SUFFIX_PATTERNS = (
     ),
 )
 
+_BARE_OR_SPACED_FOUR_DIGITS_RE = re.compile(
+    rf"^\s*(?:({_DIGIT_CHAR}{{4}})|((?:{_DIGIT_CHAR}\s+){{3}}{_DIGIT_CHAR}))\s*[.,!?।]*\s*$"
+)
+
 
 def extract_account_suffix(
     text: str,
@@ -368,9 +385,14 @@ def extract_account_suffix(
     """Deterministically extract a 4-digit account suffix from safe selection phrases."""
     if contains_credential_keyword(text) or contains_explicit_credential(text):
         return None
-    if is_ambiguous_four_digit_input(text):
-        if allow_bare_four_digits:
-            return text.strip().translate(_ASCII_TRANSLATION)
+    if allow_bare_four_digits:
+        bare_match = _BARE_OR_SPACED_FOUR_DIGITS_RE.fullmatch(text)
+        if bare_match:
+            raw = bare_match.group(1) or bare_match.group(2) or ""
+            digits = re.sub(r"\s+", "", raw).translate(_ASCII_TRANSLATION)
+            if len(digits) == 4:
+                return digits
+    elif is_ambiguous_four_digit_input(text):
         return None
     card_like = extract_card_suffix(text)
     if card_like is not None:

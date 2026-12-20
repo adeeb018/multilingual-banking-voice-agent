@@ -1,4 +1,4 @@
-import { spokenMobileNumber } from './services/spokenIdentification.js'
+import { spokenAccountSuffix, spokenMobileNumber } from './services/spokenIdentification.js'
 import { canOpenControlKeypad, requestsVerification } from './services/verificationPrompt.js'
 import { endControlSession, startControlSession, verifyControlPin } from './services/controlClient.js'
 import { useEffect, useRef, useState } from 'react'
@@ -40,7 +40,7 @@ export default function useVoiceDesk() {
   const [sample, setSample] = useState('')
   const [seconds, setSeconds] = useState(0)
   const audio = useRef(null)
-  const rt = useRef({ bank: initialBank(), session: 0, status: 'idle', pin: '', sequence: 0 }).current
+  const rt = useRef({ bank: initialBank(), session: 0, status: 'idle', pin: '', sequence: 0, awaitingMobile: false, awaitingAccountSelection: false }).current
   const latest = useRef({})
   latest.current = { offline, auto, sample, tick, beginRecording }
 
@@ -155,6 +155,7 @@ export default function useVoiceDesk() {
 
   function presentRemote(id, incoming, reply, start, interruption) {
     rt.awaitingMobile = reply.response_type === 'identification_required'
+    rt.awaitingAccountSelection = reply.response_type === 'account_selection_required'
     if (requestOnlyPin && rt.controlId && requestsVerification(reply) && canOpenControlKeypad(rt.controlStatus, true, true)) {
       setVerificationPrompt(true, reply.turn_id)
     }
@@ -185,13 +186,18 @@ export default function useVoiceDesk() {
       language: event.language_code,
       bargeIn: Boolean(interruption),
     })
-    // Keep the raw mobile out of React state, the inspector, and the audit feed.
+    // Keep the raw mobile or account suffix out of React state, the inspector, and the audit feed.
     const mobile = spokenMobileNumber(event.transcript, rt.awaitingMobile)
+    const accountSuffix = spokenAccountSuffix(event.transcript, rt.awaitingAccountSelection)
     rt.awaitingMobile = false
+    rt.awaitingAccountSelection = false
     phase('waiting')
     try {
       if (!rt.conversation) throw new Error('Section B is disconnected. End the call and reconnect.')
-      const replyPending = rt.conversation.send(mobile ? { ...packet, transcript: mobile } : packet)
+      const forwardedTranscript = mobile ?? accountSuffix
+      const replyPending = rt.conversation.send(
+        forwardedTranscript ? { ...packet, transcript: forwardedTranscript } : packet
+      )
       const stamp = clock()
       setTurns((items) => [...items, { id, stamp, incoming: packet, outgoing: null, interruption }])
       const reply = await replyPending
@@ -382,6 +388,7 @@ export default function useVoiceDesk() {
     rt.controlStatus = null
     rt.verificationTurnId = null
     rt.awaitingMobile = false
+    rt.awaitingAccountSelection = false
     rt.pinRequested = false
     rt.pinBusy = false
     rt.conversation?.close()

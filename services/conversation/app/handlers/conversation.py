@@ -59,6 +59,7 @@ from app.handlers.intent_handlers import (
     classify_confirmation_utterance,
     clear_pending_control_state,
     collect_card_operation_inputs,
+    extract_account_ordinal,
     extract_account_type_hint,
     format_account_selection_options,
     handle_requires_auth_level,
@@ -449,7 +450,7 @@ async def retry_pending_control_request(
                             event,
                             state,
                             ResponseKey.ASK_ACCOUNT_SELECTION_UNMATCHED,
-                            ResponseType.MISSING_INFORMATION,
+                            ResponseType.ACCOUNT_SELECTION_REQUIRED,
                             options=options_text,
                         )
                     if options_text:
@@ -457,14 +458,14 @@ async def retry_pending_control_request(
                             event,
                             state,
                             ResponseKey.ASK_ACCOUNT_SELECTION_WITH_OPTIONS,
-                            ResponseType.MISSING_INFORMATION,
+                            ResponseType.ACCOUNT_SELECTION_REQUIRED,
                             options=options_text,
                         )
                     return build_localized_event_response(
                         event,
                         state,
                         ResponseKey.ASK_ACCOUNT_TYPE_OR_LAST_FOUR,
-                        ResponseType.MISSING_INFORMATION,
+                        ResponseType.ACCOUNT_SELECTION_REQUIRED,
                     )
                 _complete_workflow(state)
                 return build_localized_event_response(
@@ -927,6 +928,7 @@ async def _resolve_account_and_submit_transactions(
     *,
     arguments: dict[str, Any],
     language: str,
+    ordinal_index: int | None = None,
 ) -> AgentResponseEvent:
     """Fetch GET_ACCOUNTS_SUMMARY, match account_ref, and submit GET_TRANSACTIONS or clarify."""
     try:
@@ -972,7 +974,19 @@ async def _resolve_account_and_submit_transactions(
         summary_resp.data,
         account_type=state.entities.get("account_type"),
         last4=state.entities.get("last4"),
+        transcript=event.transcript,
     )
+    ordinal_out_of_range = False
+    if (
+        match_status == "ambiguous"
+        and ordinal_index is not None
+        and matched_accounts
+    ):
+        if 0 <= ordinal_index < len(matched_accounts):
+            account_ref = str(matched_accounts[ordinal_index]["account_ref"])
+            match_status = "matched"
+        else:
+            ordinal_out_of_range = True
     if match_status == "matched" and account_ref is not None:
         submit_args = {**arguments, "account_ref": account_ref}
         return await submit_control_for_operation(
@@ -1003,7 +1017,7 @@ async def _resolve_account_and_submit_transactions(
     state.entities["personal_query_type"] = PersonalQueryType.TRANSACTIONS.value
     options_text = format_account_selection_options(matched_accounts, language=language)
 
-    if match_status == "not_found":
+    if match_status == "not_found" or ordinal_out_of_range:
         state.entities.pop("account_type", None)
         state.entities.pop("last4", None)
         if options_text:
@@ -1011,7 +1025,7 @@ async def _resolve_account_and_submit_transactions(
                 event,
                 state,
                 ResponseKey.ASK_ACCOUNT_SELECTION_UNMATCHED,
-                ResponseType.MISSING_INFORMATION,
+                ResponseType.ACCOUNT_SELECTION_REQUIRED,
                 nlu_language=language,
                 options=options_text,
             )
@@ -1019,7 +1033,7 @@ async def _resolve_account_and_submit_transactions(
             event,
             state,
             ResponseKey.ASK_ACCOUNT_TYPE_OR_LAST_FOUR,
-            ResponseType.MISSING_INFORMATION,
+            ResponseType.ACCOUNT_SELECTION_REQUIRED,
             nlu_language=language,
         )
 
@@ -1029,7 +1043,7 @@ async def _resolve_account_and_submit_transactions(
             event,
             state,
             ResponseKey.ASK_ACCOUNT_LAST_FOUR,
-            ResponseType.MISSING_INFORMATION,
+            ResponseType.ACCOUNT_SELECTION_REQUIRED,
             nlu_language=language,
         )
 
@@ -1038,7 +1052,7 @@ async def _resolve_account_and_submit_transactions(
             event,
             state,
             ResponseKey.ASK_ACCOUNT_SELECTION_WITH_OPTIONS,
-            ResponseType.MISSING_INFORMATION,
+            ResponseType.ACCOUNT_SELECTION_REQUIRED,
             nlu_language=language,
             options=options_text,
         )
@@ -1046,7 +1060,7 @@ async def _resolve_account_and_submit_transactions(
         event,
         state,
         ResponseKey.ASK_ACCOUNT_TYPE_OR_LAST_FOUR,
-        ResponseType.MISSING_INFORMATION,
+        ResponseType.ACCOUNT_SELECTION_REQUIRED,
         nlu_language=language,
     )
 
@@ -1088,7 +1102,7 @@ async def _handle_personal_banking_query_turn(
                 event,
                 state,
                 ResponseKey.SECURITY_WARNING,
-                ResponseType.MISSING_INFORMATION,
+                ResponseType.ACCOUNT_SELECTION_REQUIRED,
                 nlu_language=language,
             )
 
@@ -1103,6 +1117,9 @@ async def _handle_personal_banking_query_turn(
             inferred_type = extract_account_type_hint(event.transcript)
             if inferred_type is not None:
                 state.entities["account_type"] = inferred_type
+        ordinal_index: int | None = None
+        if extracted_suffix is None and "last4" not in state.entities and "account_type" not in state.entities:
+            ordinal_index = extract_account_ordinal(event.transcript)
         return await _resolve_account_and_submit_transactions(
             event,
             result,
@@ -1110,6 +1127,7 @@ async def _handle_personal_banking_query_turn(
             client,
             arguments=arguments,
             language=language,
+            ordinal_index=ordinal_index,
         )
 
     operation, arguments = build_personal_banking_request(
