@@ -472,6 +472,7 @@ export default function useVoiceDesk() {
   }
 
   async function submitControlPin(digits) {
+    stopSpeech(false)
     const session = rt.session
     const verificationTurnId = rt.verificationTurnId
     const turnId = ++rt.sequence
@@ -487,10 +488,15 @@ export default function useVoiceDesk() {
             : 'Control could not verify the T-PIN.'
       const resolved = result.verified || result.verification_locked || result.reason === 'not_identified'
       updateControl(result, message)
-      if (resolved) setVerificationPrompt(false)
+      if (resolved) {
+        setVerificationPrompt(false)
+      }
       log(result.verified ? 'PIN_VERIFIED' : result.verification_locked ? 'PIN_LOCKED' : 'PIN_NOT_VERIFIED',
         { turn_id: turnId, auth_level: result.auth_level })
-      if (resolved && verificationTurnId != null) {
+      if (
+        (resolved || result.reason === 'wrong_pin') &&
+        verificationTurnId != null
+      ) {
         await forwardVerification(result, session, verificationTurnId)
       }
     } catch {
